@@ -1,0 +1,6 @@
+[Unit]
+Description=Expire encrypted Open Dating Protocol backups after 30 days
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/odp-offsite-receive --prune

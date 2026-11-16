@@ -1,0 +1,8 @@
+[Unit]
+Description=Encrypt and copy Open Dating Protocol backup off host
+After=network-online.target odp-pds-backup.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/open-dating-protocol-pds/offsite-send.sh

@@ -48,6 +48,14 @@ PY
 
 install -m 0755 "$SOURCE/deploy/self-host/backup.sh" "$PDS/backup.sh"
 install -m 0755 "$SOURCE/deploy/self-host/verify-backup.sh" "$PDS/verify-backup.sh"
+install -m 0755 "$SOURCE/deploy/self-host/health.sh" "$PDS/health.sh"
+if [[ -f "$CONFIG/offsite-backup.env" ]]; then
+  install -m 0755 "$SOURCE/deploy/self-host/offsite-send.sh" "$PDS/offsite-send.sh"
+  install -m 0644 "$SOURCE/deploy/self-host/systemd/odp-pds-offsite.service" /etc/systemd/system/
+  install -m 0644 "$SOURCE/deploy/self-host/systemd/odp-pds-offsite.timer" /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl enable --now odp-pds-offsite.timer >/dev/null
+fi
 docker compose --env-file "$CONFIG/deploy.env" -f "$PDS/compose.yaml" up --detach --force-recreate --no-deps pds >/dev/null
 for _ in {1..60}; do
   if curl --silent --fail --max-time 2 http://127.0.0.1:31338/xrpc/_health >/dev/null; then break; fi

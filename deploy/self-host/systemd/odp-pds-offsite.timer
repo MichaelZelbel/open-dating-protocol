@@ -1,0 +1,9 @@
+[Unit]
+Description=Copy encrypted Open Dating Protocol backup off host each day
+
+[Timer]
+OnCalendar=*-*-* 03:45:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
