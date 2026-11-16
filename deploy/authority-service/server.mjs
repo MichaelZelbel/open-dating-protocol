@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { P256Keypair } from '@atproto/crypto'
 import { createSpaceSigHeaders, isP256DidKey, parseSpaceToken, verifySpaceToken, spaceHostAud } from '@atproto/space'
+import { membershipStore } from './membership-store.mjs'
 
 const config = {
   port: Number(process.env.ODP_ADMISSION_PORT || 31342),
@@ -59,18 +60,12 @@ db.exec(`CREATE TABLE IF NOT EXISTS issuances (sub TEXT NOT NULL, issued_at INTE
 CREATE TABLE IF NOT EXISTS admissions (sub TEXT PRIMARY KEY, did TEXT UNIQUE NOT NULL, admitted_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active');
 CREATE TABLE IF NOT EXISTS used_tokens (jti_hash TEXT PRIMARY KEY, used_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS pending_admissions (sub TEXT PRIMARY KEY, did TEXT UNIQUE NOT NULL, jti_hash TEXT UNIQUE NOT NULL, started_at INTEGER NOT NULL);`)
-if(!db.prepare('PRAGMA table_info(admissions)').all().some(column=>column.name==='status')){
-  db.exec("ALTER TABLE admissions ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
-}
+const memberships=membershipStore(db)
 db.exec(`CREATE TABLE IF NOT EXISTS feed_clients (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS writer_state (did TEXT PRIMARY KEY, repo_rev TEXT, space_rev TEXT, active INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS writer_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, did TEXT NOT NULL, repo_rev TEXT, space_rev TEXT, removed INTEGER NOT NULL, changed_at INTEGER NOT NULL);`)
 const issueCount = db.prepare('SELECT COUNT(*) AS n FROM issuances WHERE sub=? AND issued_at>?')
 const insertIssue = db.prepare('INSERT INTO issuances (sub, issued_at) VALUES (?, ?)')
-const getAdmission = db.prepare('SELECT did,status FROM admissions WHERE sub=?')
-const getDidAdmission = db.prepare('SELECT sub,status FROM admissions WHERE did=?')
-const saveAdmission = db.prepare("INSERT INTO admissions (sub,did,admitted_at,status) VALUES (?,?,?,'active') ON CONFLICT(sub) DO UPDATE SET admitted_at=excluded.admitted_at,status='active' WHERE admissions.did=excluded.did AND admissions.status!='suspended'")
-const withdrawAdmission = db.prepare("UPDATE admissions SET status='withdrawn' WHERE did=? AND status='active'")
 const usedToken = db.prepare('SELECT 1 FROM used_tokens WHERE jti_hash=?')
 const saveToken = db.prepare('INSERT INTO used_tokens (jti_hash,used_at) VALUES (?,?)')
 const pendingAdmission = db.prepare('INSERT INTO pending_admissions (sub,did,jti_hash,started_at) VALUES (?,?,?,?)')
@@ -237,11 +232,10 @@ async function admit(sub, token) {
   db.exec('BEGIN IMMEDIATE')
   try {
     db.prepare('DELETE FROM pending_admissions WHERE started_at<?').run(Date.now()-300000)
-    const existing = getAdmission.get(sub)
+    const existing = memberships.getGrant(sub)
     if (existing && existing.did !== did) throw new ApiError(409, 'This account is linked to another AT identity')
-    const other = getDidAdmission.get(did)
-    if (other && other.sub !== sub) throw new ApiError(409, 'This AT identity is already linked to another account')
-    if(existing?.status==='suspended')throw new ApiError(403,'This AT identity is suspended from the Space')
+    const member = memberships.getMember(did)
+    if(member?.status==='suspended')throw new ApiError(403,'This AT identity is suspended from the Space')
     if (usedToken.get(jtiHash)) throw new ApiError(409, 'Delegation token has already been used')
     try { pendingAdmission.run(sub,did,jtiHash,Date.now()) }
     catch { throw new ApiError(409, 'Admission is already in progress') }
@@ -254,7 +248,7 @@ async function admit(sub, token) {
     }]}, `Bearer ${session.accessJwt}`)
     db.exec('BEGIN IMMEDIATE')
     try {
-      saveAdmission.run(sub,did,Date.now())
+      memberships.admit(sub,did,Date.now())
       saveToken.run(jtiHash,Date.now())
       removePending.run(sub,did,jtiHash)
       db.exec('COMMIT')
@@ -268,13 +262,13 @@ async function admit(sub, token) {
 async function withdraw(token) {
   const proof=await validateDelegation(token)
   const did=proof.iss
-  const admission=getDidAdmission.get(did)
+  const admission=memberships.getMember(did)
   if(!admission||admission.status!=='active')throw new ApiError(409,'This AT identity is not an active member')
   const jtiHash=createHash('sha256').update(proof.jti).digest('hex')
   db.exec('BEGIN IMMEDIATE')
   try {
     if(usedToken.get(jtiHash))throw new ApiError(409,'Delegation token has already been used')
-    try { pendingAdmission.run(admission.sub,did,jtiHash,Date.now()) }
+    try { pendingAdmission.run(`@withdraw:${did}`,did,jtiHash,Date.now()) }
     catch { throw new ApiError(409,'Membership change is already in progress') }
     db.exec('COMMIT')
   }catch(error){db.exec('ROLLBACK');throw error}
@@ -289,9 +283,9 @@ async function withdraw(token) {
     await checkEmpty()
     db.exec('BEGIN IMMEDIATE')
     try {
-      withdrawAdmission.run(did)
+      memberships.withdraw(did)
       saveToken.run(jtiHash,Date.now())
-      removePending.run(admission.sub,did,jtiHash)
+      removePending.run(`@withdraw:${did}`,did,jtiHash)
       db.exec('COMMIT')
     }catch(error){db.exec('ROLLBACK');throw error}
   }catch(error){
@@ -303,7 +297,7 @@ async function withdraw(token) {
         }]},`Bearer ${session.accessJwt}`)
       }catch(restoreError){console.error('Membership restoration after failed withdrawal also failed',restoreError)}
     }
-    removePending.run(admission.sub,did,jtiHash)
+    removePending.run(`@withdraw:${did}`,did,jtiHash)
     throw error
   }
   return {did,spaceUri:config.space,withdrawn:true}

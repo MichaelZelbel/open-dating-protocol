@@ -44,6 +44,8 @@ jobs:
           npx --yes @atproto/lex@0.4.8 build --lexicons /tmp/odp-record-lexicons --out /tmp/odp-lexicon-build
       - name: Validate Spaces alpha type declaration
         run: python3 tests/check-space-lexicon.py
+      - name: Verify DID-centric admission migration and grants
+        run: node --test deploy/authority-service/membership-store.test.mjs
       - name: Validate the draft profile example and boundaries
         run: |
           python3 -m pip install 'jsonschema==4.25.1'

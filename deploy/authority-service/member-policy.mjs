@@ -10,20 +10,20 @@ if(!['suspend','allow-readmission'].includes(action)||!/^did:plc:[a-z2-7]{24}$/.
 const lines=fs.readFileSync(process.env.ODP_ADMISSION_ENV_FILE||'/etc/open-dating-protocol/admission.env','utf8').split(/\r?\n/)
 const values=Object.fromEntries(lines.filter(x=>x.includes('=')).map(x=>{const i=x.indexOf('=');return [x.slice(0,i),x.slice(i+1)]}))
 const db=new DatabaseSync(values.ODP_ADMISSION_DB||'/var/lib/open-dating-protocol/admission/admission.sqlite')
-const row=db.prepare('SELECT sub,status FROM admissions WHERE did=?').get(did)
+const row=db.prepare('SELECT status FROM memberships WHERE did=?').get(did)
 if(!row)throw Error('No admitted member with that DID')
 db.exec('CREATE TABLE IF NOT EXISTS member_actions (did TEXT NOT NULL, action TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL)')
 const claim=randomUUID()
 db.exec('BEGIN IMMEDIATE')
 try{
   db.prepare('INSERT INTO pending_admissions (sub,did,jti_hash,started_at) VALUES (?,?,?,?)')
-    .run(row.sub,did,claim,Date.now())
+    .run(`@policy:${did}`,did,claim,Date.now())
   db.exec('COMMIT')
 }catch(error){db.exec('ROLLBACK');throw Error('Membership change is already in progress',{cause:error})}
 try{
 if(action==='allow-readmission'){
   if(row.status!=='suspended')throw Error('Member is not suspended')
-  db.prepare("UPDATE admissions SET status='withdrawn' WHERE did=?").run(did)
+  db.prepare("UPDATE memberships SET status='withdrawn' WHERE did=?").run(did)
   db.prepare('INSERT INTO member_actions VALUES (?,?,?,?)').run(did,action,reason,Date.now())
   console.log('Member may request admission again through a trusted adult client')
 }else{
@@ -44,12 +44,12 @@ if(action==='allow-readmission'){
   if(!removal.ok)throw Error(`Membership removal HTTP ${removal.status}`)
   db.exec('BEGIN IMMEDIATE')
   try{
-    db.prepare("UPDATE admissions SET status='suspended' WHERE did=?").run(did)
+    db.prepare("UPDATE memberships SET status='suspended' WHERE did=?").run(did)
     db.prepare('INSERT INTO member_actions VALUES (?,?,?,?)').run(did,action,reason,Date.now())
     db.exec('COMMIT')
   }catch(error){db.exec('ROLLBACK');throw error}
   console.log('Member suspended and removed from the dating Space')
 }
 }finally{
-  db.prepare('DELETE FROM pending_admissions WHERE sub=? AND did=? AND jti_hash=?').run(row.sub,did,claim)
+  db.prepare('DELETE FROM pending_admissions WHERE sub=? AND did=? AND jti_hash=?').run(`@policy:${did}`,did,claim)
 }
