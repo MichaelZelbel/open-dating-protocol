@@ -43,6 +43,11 @@ if [[ "$admission_running" == 'true' ]]; then
 fi
 entries=(pds)
 [[ ! -d "$DATA_PARENT/admission" ]] || entries+=(admission)
+# The fictional did:web examples keep the only copy of each example account
+# password and signing key in examples/state.json, and their published
+# documents under examples/did. Without both a restored home cannot serve or
+# sign for those ten identities again.
+[[ ! -d "$DATA_PARENT/examples" ]] || entries+=(examples)
 tar -C "$DATA_PARENT" -czf "$temporary" "${entries[@]}" \
   -C /etc open-dating-protocol
 chmod 0600 "$temporary"

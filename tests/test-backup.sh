@@ -13,28 +13,95 @@ fi
 
 created='false'
 cleanup() {
+  # Keep the failing status: an EXIT trap otherwise reports its own last command.
+  local result=$?
   if [[ "$created" == 'true' && -f /var/lib/open-dating-protocol/.synthetic-backup-test ]]; then
     rm -rf -- /etc/open-dating-protocol /opt/open-dating-protocol-pds /var/lib/open-dating-protocol /var/backups/open-dating-protocol
   fi
+  exit "$result"
 }
 trap cleanup EXIT
 
-install -d -m 0700 /var/lib/open-dating-protocol/pds
+install -d -m 0700 /var/lib/open-dating-protocol/pds /var/lib/open-dating-protocol/admission
 touch /var/lib/open-dating-protocol/.synthetic-backup-test
 created='true'
 install -d -m 0700 /etc/open-dating-protocol /opt/open-dating-protocol-pds /var/backups/open-dating-protocol
 cp "$ROOT/deploy/self-host/compose.yaml" /opt/open-dating-protocol-pds/compose.yaml
 printf 'PDS_HOSTNAME=pds.example.org\n' >/etc/open-dating-protocol/pds.env
 printf 'PDS_LOCAL_PORT=31338\n' >/etc/open-dating-protocol/deploy.env
+printf 'ODP_SPACE_AUTHORITY_PASSWORD=synthetic\n' >/etc/open-dating-protocol/authority.env
+printf 'ODP_ADMISSION_PORT=31339\n' >/etc/open-dating-protocol/admission.env
 python3 - <<'PY'
 import sqlite3
-with sqlite3.connect('/var/lib/open-dating-protocol/pds/accounts.sqlite') as connection:
-    connection.execute('CREATE TABLE synthetic (value TEXT)')
-    connection.execute('INSERT INTO synthetic VALUES (?)', ('test',))
+for path in ('/var/lib/open-dating-protocol/pds/accounts.sqlite',
+             '/var/lib/open-dating-protocol/admission/membership.sqlite'):
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute('CREATE TABLE synthetic (value TEXT)')
+        connection.execute('INSERT INTO synthetic VALUES (?)', ('test',))
+        connection.commit()
+    finally:
+        connection.close()
 PY
 
-bash "$ROOT/deploy/self-host/backup.sh"
-archive="$(find /var/backups/open-dating-protocol -maxdepth 1 -type f -name 'odp-pds-*.tar.gz' -print -quit)"
-[[ -n "$archive" ]] || { echo 'Backup archive was not created.' >&2; exit 1; }
+run_backup() {
+  local reported
+  reported="$(bash "$ROOT/deploy/self-host/backup.sh" | tail -n 1)"
+  [[ "$reported" == 'Backup written: '* ]] || { echo "Backup reported no archive: $reported" >&2; exit 1; }
+  archive="${reported#Backup written: }"
+  [[ -f "$archive" ]] || { echo 'Backup archive was not created.' >&2; exit 1; }
+}
+
+# A home without the optional fictional examples: the older archive shape.
+run_backup
 bash "$ROOT/deploy/self-host/verify-backup.sh" "$archive"
-echo 'Synthetic backup and restore test passed.'
+if tar -tzf "$archive" | grep -q '^examples/'; then
+  echo 'Backup invented an examples directory that this home does not have.' >&2
+  exit 1
+fi
+
+# The same home once the ten fictional did:web examples are loaded. Their
+# passwords, signing keys and published documents exist nowhere else.
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+host = 'pds.example.org'
+root = Path('/var/lib/open-dating-protocol/examples')
+accounts = []
+for index in range(1, 11):
+    identifier = f'{index:02d}'
+    handle = f'demo-{identifier}.{host}'
+    accounts.append({'id': identifier, 'did': f'did:web:{handle}', 'handle': handle,
+                     'email': f'demo-{identifier}@examples.{host}',
+                     'password': f'synthetic-password-{identifier}',
+                     'initialPublicKey': f'did:key:zSynthetic{identifier}',
+                     'initialPrivateKeyHex': 'ab' * 32})
+    document = root / 'did' / handle
+    document.mkdir(parents=True, exist_ok=True)
+    (document / 'did.json').write_text(json.dumps({'id': f'did:web:{handle}'}) + '\n')
+state = {'version': 1, 'host': host, 'spaceUri': f'at://did:web:authority.{host}/space',
+         'fixtureDigest': 'cd' * 32, 'accounts': accounts}
+(root / 'state.json').write_text(json.dumps(state) + '\n')
+os.chmod(root / 'state.json', 0o600)
+PY
+
+run_backup
+tar -tzf "$archive" | grep -qx 'examples/state.json' || {
+  echo 'Backup left out the example credential state.' >&2; exit 1; }
+for index in 01 02 03 04 05 06 07 08 09 10; do
+  tar -tzf "$archive" | grep -qx "examples/did/demo-$index.pds.example.org/did.json" || {
+    echo "Backup left out the did:web document of demo-$index." >&2; exit 1; }
+done
+bash "$ROOT/deploy/self-host/verify-backup.sh" "$archive"
+
+# An incomplete examples directory must not pass as a recoverable backup.
+rm -f -- /var/lib/open-dating-protocol/examples/did/demo-07.pds.example.org/did.json
+run_backup
+if bash "$ROOT/deploy/self-host/verify-backup.sh" "$archive" >/dev/null 2>&1; then
+  echo 'Verification accepted a backup missing an example did:web document.' >&2
+  exit 1
+fi
+
+echo 'Synthetic backup and restore test passed, with and without fictional examples.'
