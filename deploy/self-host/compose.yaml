@@ -1,0 +1,24 @@
+name: open-dating-protocol-pds
+services:
+  pds:
+    container_name: odp-pds
+    image: ${PDS_IMAGE:?Set a reviewed image digest}
+    env_file:
+      - ${PDS_ENV_FILE:?Set the private PDS environment file}
+    volumes:
+      - type: bind
+        source: ${PDS_DATA_DIR:?Set the persistent PDS data directory}
+        target: /pds
+    ports:
+      - "127.0.0.1:${PDS_LOCAL_PORT:?Set a free local port}:3000"
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/xrpc/_health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"
+      interval: 1m
+      timeout: 10s
+      retries: 2
+      start_period: 1m

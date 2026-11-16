@@ -4,14 +4,15 @@ Open Dating Protocol is a draft set of shared rules for dating apps built on AT 
 
 **Status: private design draft, 16 November 2026.** No dating service, Spaces authority, or shared profile network is running from this repository yet. Cherishly is the intended first client, not the owner of the standard.
 
+The first test PDS is live at `pds.cherishly.date` with Spaces alpha and no real accounts. It is a hosting pilot, not a usable dating service.
+
 ## What runs where
 
 | Part | Job |
 | --- | --- |
-| Personal Data Server (PDS) | Hosts an AT Protocol account and its records. This is standard AT Protocol software, not a dating server. |
+| Personal Data Server (PDS) | Hosts an AT Protocol account and its records. With Spaces, it can also host a space and its access rules. |
 | Spaces | Expected to hold dating data with permissioned access. Spaces is in alpha today; the public beta is scheduled for 1 December 2026. |
-| Dating service | Implements the shared profile rules, grants access, finds eligible profiles, and applies its own safety rules. This part still needs software and a stable Spaces beta. |
-| Client | Shows and edits profiles. Cherishly would be one client; other apps could join on the same terms. |
+| Dating client | Shows and edits profiles, follows the shared rules, and applies its own matching and safety rules. Cherishly would be one client; other apps could join. |
 
 Two independently operated PDS hosts would give people a choice of where to keep their accounts. They would not, by themselves, make two independent dating services or guarantee that every client deletes its copies of data.
 
@@ -19,23 +20,23 @@ Two independently operated PDS hosts would give people a choice of where to keep
 
 - [Protocol draft](spec/PROTOCOL.md): profile, access, portability, deletion, and client rules.
 - [Profile example](spec/examples/profile.json) and [draft schema](spec/profile.schema.json): a small starting format, not an AT Protocol Lexicon yet.
-- [Home server guide](docs/HOSTING.md) and [installer wrapper](install/install-pds.sh): install a standard PDS using the upstream installer. This does **not** install Spaces alpha or a dating service.
-- [Spaces alpha lab](docs/SPACES-ALPHA.md) and [lab script](install/spaces-alpha-lab.sh): run a separate test PDS locally with synthetic data only.
+- [Durable self-host setup](deploy/self-host/README.md): the recommended installer for a persistent PDS with a pinned image, health recovery, backups, and a separate reverse proxy. It uses the Spaces alpha image for fictional data now.
+- [Upstream PDS guide](docs/HOSTING.md) and [wrapper](install/install-pds.sh): the official standard PDS installer for a fresh Linux server with free ports 80/443.
+- [Disposable Spaces alpha lab](docs/SPACES-ALPHA.md): a small local test container, separate from the durable setup.
 
-## Host a standard PDS
+## Install the durable PDS
 
-On a supported Linux server with a public IPv4 address, a domain, and ports 80 and 443 available:
+On a Linux server with Docker and a domain you control:
 
 ```sh
-bash install/install-pds.sh --check
-bash install/install-pds.sh --install
+sudo bash deploy/self-host/install.sh --hostname pds.example.org --contact admin@example.org
 ```
 
-Read [the hosting guide](docs/HOSTING.md) for DNS, home-network requirements, and what the installer actually does.
+The installer uses a local port and leaves existing web services alone. Read the [self-host guide](deploy/self-host/README.md) for DNS, TLS, backups, and the alpha data limit. It does not make Cherishly a working decentralized dating client yet.
 
 ## Before a dating service can launch
 
-The Spaces public beta must ship, the permissioned record format must be checked against its final documentation, and the dating authority and discovery service must be built and tested. The namespaced AT Protocol Lexicons also need a neutral domain controlled by this project. This draft intentionally does not claim any of those steps are complete.
+The Spaces public beta must ship, and the permissioned record format must be checked against its final documentation. A PDS can handle a space's basic access rules and list its writers. Each dating app can use that list or build its own search and matching. The namespaced AT Protocol Lexicons also need a neutral domain controlled by this project. This draft intentionally does not claim any of those steps are complete.
 
 ## Sources
 

@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+exec 9>/run/odp-pds.lock
+flock -w 120 9
+
+CONFIG='/etc/open-dating-protocol/deploy.env'
+COMPOSE='/opt/open-dating-protocol-pds/compose.yaml'
+BACKUPS='/var/backups/open-dating-protocol'
+DATA_PARENT='/var/lib/open-dating-protocol'
+[[ -f "$CONFIG" && -f "$COMPOSE" && -d "$DATA_PARENT/pds" ]] || { echo 'PDS installation is incomplete.' >&2; exit 1; }
+install -d -m 0700 "$BACKUPS"
+
+archive="$BACKUPS/odp-pds-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+temporary="$(mktemp "$BACKUPS/.odp-pds-backup.XXXXXX")"
+was_running='false'
+if docker inspect odp-pds >/dev/null 2>&1; then
+  was_running="$(docker inspect --format '{{.State.Running}}' odp-pds)"
+fi
+
+finish() {
+  local result=$?
+  if [[ "$was_running" == 'true' ]]; then
+    docker compose --env-file "$CONFIG" -f "$COMPOSE" up --detach >/dev/null || result=1
+  fi
+  [[ ! -f "$temporary" ]] || rm -f -- "$temporary"
+  exit "$result"
+}
+trap finish EXIT
+
+if [[ "$was_running" == 'true' ]]; then
+  docker compose --env-file "$CONFIG" -f "$COMPOSE" stop pds >/dev/null
+fi
+tar -C "$DATA_PARENT" -czf "$temporary" pds \
+  -C /etc/open-dating-protocol pds.env deploy.env
+chmod 0600 "$temporary"
+tar -tzf "$temporary" >/dev/null
+mv -- "$temporary" "$archive"
+(cd "$BACKUPS" && sha256sum "$(basename "$archive")" >"$(basename "$archive").sha256")
+chmod 0600 "$archive" "$archive.sha256"
+
+# Keep a short local history. A separate off-host copy is required for real recovery.
+find "$BACKUPS" -maxdepth 1 -type f -name 'odp-pds-*.tar.gz' -mtime +7 -delete
+find "$BACKUPS" -maxdepth 1 -type f -name 'odp-pds-*.tar.gz.sha256' -mtime +7 -delete
+printf 'Backup written: %s\n' "$archive"

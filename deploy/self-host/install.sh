@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+BASE='/opt/open-dating-protocol-pds'
+CONFIG='/etc/open-dating-protocol'
+DATA='/var/lib/open-dating-protocol/pds'
+DATA_PARENT='/var/lib/open-dating-protocol'
+BACKUPS='/var/backups/open-dating-protocol'
+IMAGE='ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741'
+SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+hostname=''
+contact=''
+port='31338'
+resume='false'
+initializing='false'
+configured='false'
+
+usage() {
+  cat <<'EOF'
+Install a persistent Open Dating Protocol PDS on a Linux server with Docker.
+
+Usage: sudo bash deploy/self-host/install.sh --hostname pds.example.org --contact admin@example.org [--port 31338]
+       sudo bash deploy/self-host/install.sh --resume
+
+The PDS uses the pinned Spaces alpha image for synthetic data only.
+It binds to localhost and does not change DNS, Caddy, or ports 80/443.
+The alpha database may not migrate to the beta. Real accounts must wait.
+Use --resume after a failed first start; it reuses the existing secrets.
+EOF
+}
+
+cleanup_incomplete() {
+  local result=$?
+  if [[ "$result" -ne 0 && "$initializing" == 'true' && "$configured" == 'false' ]]; then
+    # These exact paths were absent in preflight and no container was started.
+    rm -rf -- /opt/open-dating-protocol-pds /etc/open-dating-protocol /var/lib/open-dating-protocol /var/backups/open-dating-protocol
+  fi
+}
+trap cleanup_incomplete EXIT
+
+while (($#)); do
+  case "$1" in
+    --hostname) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; hostname="$2"; shift 2 ;;
+    --contact) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; contact="$2"; shift 2 ;;
+    --port) [[ $# -ge 2 ]] || { usage >&2; exit 2; }; port="$2"; shift 2 ;;
+    --resume) [[ $# -eq 1 ]] || { usage >&2; exit 2; }; resume='true'; shift ;;
+    --help|-h) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+
+[[ "${EUID:-$(id -u)}" -eq 0 ]] || { echo 'Run this installer with sudo.' >&2; exit 1; }
+[[ "$(uname -s)" == 'Linux' ]] || { echo 'Linux is required.' >&2; exit 1; }
+for command in docker openssl systemctl python3 tar flock curl sha256sum; do
+  command -v "$command" >/dev/null 2>&1 || { printf 'Missing required command: %s\n' "$command" >&2; exit 1; }
+done
+docker info >/dev/null 2>&1 || { echo 'Docker is not running.' >&2; exit 1; }
+docker compose version >/dev/null 2>&1 || { echo 'The Docker Compose plugin is required.' >&2; exit 1; }
+if [[ "$resume" == 'true' ]]; then
+  if [[ ! -f "$BASE/compose.yaml" || ! -f "$CONFIG/deploy.env" || ! -f "$CONFIG/pds.env" || ! -d "$DATA" ]]; then
+    echo 'No complete first-install configuration exists to resume.' >&2
+    exit 1
+  fi
+else
+  [[ "$hostname" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || { echo 'Use a full domain name for --hostname.' >&2; exit 2; }
+  [[ "$contact" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || { echo 'Use an email address for --contact.' >&2; exit 2; }
+  if [[ ! "$port" =~ ^[0-9]+$ ]] || (( 10#$port < 1024 || 10#$port > 65535 || 10#$port == 31340 )); then
+    echo 'Choose a local port from 1024 to 65535, other than the TLS check port 31340.' >&2
+    exit 2
+  fi
+if [[ -e "$BASE" || -e "$CONFIG" || -e "$DATA_PARENT" || -e "$BACKUPS" ]]; then
+  echo 'An Open Dating Protocol PDS installation already exists. This installer will not overwrite it.' >&2
+  exit 1
+fi
+if docker inspect odp-pds >/dev/null 2>&1; then
+  echo 'A Docker container named odp-pds already exists.' >&2
+  exit 1
+fi
+if ! python3 - "$port" <<'PY'
+import socket, sys
+with socket.socket() as sock:
+    sock.bind(('127.0.0.1', int(sys.argv[1])))
+PY
+then
+  echo 'The chosen localhost port is already in use.' >&2
+  exit 1
+fi
+if ! python3 - <<'PY'
+import socket
+with socket.socket() as sock:
+    sock.bind(('127.0.0.1', 31340))
+PY
+then
+  echo 'The TLS check port 31340 is already in use.' >&2
+  exit 1
+fi
+
+echo 'Pulling the pinned Spaces alpha PDS image.'
+docker pull "$IMAGE" >/dev/null
+initializing='true'
+install -d -m 0755 "$BASE"
+install -d -m 0700 "$CONFIG" "$BACKUPS"
+install -d -m 0700 "$DATA_PARENT"
+install -d -m 0700 "$DATA"
+chown 1000:1000 "$DATA"
+install -m 0644 "$SOURCE/compose.yaml" "$BASE/compose.yaml"
+cat >"$CONFIG/deploy.env" <<EOF
+PDS_IMAGE=$IMAGE
+PDS_ENV_FILE=$CONFIG/pds.env
+PDS_DATA_DIR=$DATA
+PDS_LOCAL_PORT=$port
+EOF
+chmod 0600 "$CONFIG/deploy.env"
+cat >"$CONFIG/pds.env" <<EOF
+PDS_HOSTNAME=$hostname
+PDS_PORT=3000
+PDS_DATA_DIRECTORY=/pds
+PDS_BLOBSTORE_DISK_LOCATION=/pds/blocks
+PDS_JWT_SECRET=$(openssl rand -hex 32)
+PDS_ADMIN_PASSWORD=$(openssl rand -hex 32)
+PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX=$(openssl rand -hex 32)
+PDS_CONTACT_EMAIL_ADDRESS=$contact
+PDS_INVITE_REQUIRED=true
+PDS_DID_PLC_URL=https://plc.directory
+PDS_CRAWLERS=https://bsky.network
+PDS_EMAIL_SMTP_URL=
+PDS_EMAIL_FROM_ADDRESS=
+EOF
+chmod 0600 "$CONFIG/pds.env"
+configured='true'
+fi
+
+install -m 0755 "$SOURCE/health.sh" "$BASE/health.sh"
+install -m 0755 "$SOURCE/backup.sh" "$BASE/backup.sh"
+install -m 0755 "$SOURCE/verify-backup.sh" "$BASE/verify-backup.sh"
+install -m 0755 "$SOURCE/tls-ask.py" "$BASE/tls-ask.py"
+docker compose --env-file "$CONFIG/deploy.env" -f "$BASE/compose.yaml" config --quiet
+docker compose --env-file "$CONFIG/deploy.env" -f "$BASE/compose.yaml" up --detach
+install -m 0644 "$SOURCE/systemd/odp-pds-health.service" /etc/systemd/system/odp-pds-health.service
+install -m 0644 "$SOURCE/systemd/odp-pds-health.timer" /etc/systemd/system/odp-pds-health.timer
+install -m 0644 "$SOURCE/systemd/odp-pds-backup.service" /etc/systemd/system/odp-pds-backup.service
+install -m 0644 "$SOURCE/systemd/odp-pds-backup.timer" /etc/systemd/system/odp-pds-backup.timer
+install -m 0644 "$SOURCE/systemd/odp-pds-tls-ask.service" /etc/systemd/system/odp-pds-tls-ask.service
+systemctl daemon-reload
+systemctl enable --now odp-pds-health.timer odp-pds-backup.timer odp-pds-tls-ask.service >/dev/null
+
+if [[ "$resume" == 'true' ]]; then
+  port="$(sed -n 's/^PDS_LOCAL_PORT=//p' "$CONFIG/deploy.env")"
+fi
+for _ in {1..60}; do
+  if curl --silent --fail --max-time 2 "http://127.0.0.1:${port}/xrpc/_health" >/dev/null; then
+    break
+  fi
+  sleep 1
+done
+if ! curl --silent --fail --max-time 2 "http://127.0.0.1:${port}/xrpc/_health" >/dev/null; then
+  echo 'The container started but its health endpoint did not respond. Inspect docker logs odp-pds.' >&2
+  exit 1
+fi
+space_reply="$(curl --silent --max-time 2 "http://127.0.0.1:${port}/xrpc/com.atproto.space.getRepo")"
+[[ "$space_reply" == *'Invalid com.atproto.space.getRepo params'* ]] || { echo 'PDS is healthy but the Spaces endpoint did not respond as expected.' >&2; exit 1; }
+if [[ "$resume" == 'true' ]]; then
+  hostname="$(sed -n 's/^PDS_HOSTNAME=//p' "$CONFIG/pds.env")"
+fi
+[[ "$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 2 "http://127.0.0.1:31340/?domain=${hostname}")" == '200' ]] || { echo 'The TLS permission service did not approve the PDS hostname.' >&2; exit 1; }
+echo "Spaces-capable PDS is running on 127.0.0.1:${port}. Health and backup timers are enabled."
+echo 'No public route was created. Use synthetic data only while the image is alpha.'

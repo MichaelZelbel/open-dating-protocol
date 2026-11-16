@@ -1,0 +1,8 @@
+[Unit]
+Description=Back up Open Dating Protocol PDS data and configuration
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/open-dating-protocol-pds/backup.sh

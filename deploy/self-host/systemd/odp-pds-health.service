@@ -1,0 +1,8 @@
+[Unit]
+Description=Check and recover Open Dating Protocol PDS container
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/open-dating-protocol-pds/health.sh

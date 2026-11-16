@@ -1,0 +1,6 @@
+pds.cherishly.date, *.pds.cherishly.date {
+  tls {
+    on_demand
+  }
+  reverse_proxy 127.0.0.1:31338
+}

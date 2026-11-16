@@ -1,0 +1,21 @@
+[Unit]
+Description=Allow TLS certificates only for active local PDS handles
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/open-dating-protocol-pds/tls-ask.py
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,110 @@
+# Durable self-hosted PDS
+
+This is the long-lived server layout for an Open Dating Protocol host. It runs the standard AT Protocol PDS with a pinned Spaces-capable image. **The current image is Spaces alpha. Use fictional accounts and test data only.** The server layout can remain, but alpha databases may need to be discarded when the beta arrives.
+
+The PDS itself can host a Space and its basic membership rules. It can list accounts that have written in a Space. Open Dating Protocol adds shared dating record rules. Each dating app may build its own matching and search; there is no required central dating index.
+
+**Pilot status, 16 November 2026:** The first host, `pds.cherishly.date`, runs this layout on AX41 with public HTTPS and the Godspeed Caddy adapter. Its PDS and Spaces endpoints respond, local backup restore and watchdog recovery have been checked, and the old disposable lab was removed. There are no real accounts. The Spaces image remains alpha, so this host is for synthetic testing only. A second independent host is still planned.
+
+## What the installer does
+
+- Keeps PDS data in `/var/lib/open-dating-protocol/pds` and private settings in `/etc/open-dating-protocol`.
+- Runs one pinned Docker image on a chosen localhost port, with Docker restart after a crash or server reboot.
+- Checks container health every minute. A system timer checks every five minutes and restarts only an unhealthy PDS container.
+- Makes a consistent local backup each day at 03:15 UTC. It stops the PDS briefly, includes data and settings, keeps about one week of local backups, then restarts it.
+- Installs a command that extracts a backup into a temporary directory and checks its SQLite databases.
+- Runs a localhost TLS permission service for account handle certificates. It does not change the public reverse proxy.
+
+It does not change Caddy, DNS, ports 80/443, another PDS, or another Docker container. It does not install Cherishly or publish a dating service. The local backups share the same server and are not a substitute for encrypted off-host copies.
+
+## Requirements
+
+A Linux server with Docker, Docker Compose, systemd, Python 3, OpenSSL, curl, tar, flock, and enough disk for PDS data plus backups. Ubuntu 24.04 is the first tested target. Pick a domain under a **different registrable domain from the dating app**. The [AT Protocol production guide](https://atproto.com/guides/going-to-production) recommends this separation for credentials. The installer accepts the domain before DNS points to the server, but do not create real accounts or announce a public host before routing and email are working.
+
+## Install
+
+On the server, from this repository:
+
+```sh
+sudo bash deploy/self-host/install.sh \
+  --hostname pds.example.org \
+  --contact admin@example.org \
+  --port 31338
+```
+
+Replace the example names with a domain and contact address you control. The script refuses an existing Open Dating Protocol installation or occupied local port. It does not accept an IP address as the PDS hostname. It creates secrets on the server and never prints them.
+
+Verify the local service:
+
+```sh
+curl -fsS http://127.0.0.1:31338/xrpc/_health
+docker inspect odp-pds --format '{{.State.Status}} {{.State.Health.Status}}'
+systemctl list-timers 'odp-pds-*'
+```
+
+The existing reverse proxy must later route the chosen hostname and account handle subdomains to this localhost port. The [official PDS setup](https://github.com/bluesky-social/pds#self-hosting-a-pds) uses wildcard DNS and on-demand TLS with a `/tls-check` policy. The current Spaces alpha image did not serve `/tls-check` in our test, so this repository runs a small replacement permission service on `127.0.0.1:31340`. It allows the PDS hostname and active account handles found in the local PDS database. A root-host route alone is enough to check the service but not enough for new user handles.
+
+The PDS uses the official PLC directory and crawler settings. It still cannot participate in public federation until its DNS and HTTPS route are working. A reverse proxy that regenerates its global config needs a durable extension point, not a manual edit that its next update will erase. Do not open this alpha host to real users.
+
+For Caddy, check the local permission service first:
+
+```sh
+curl -i 'http://127.0.0.1:31340/?domain=pds.example.org'
+curl -i 'http://127.0.0.1:31340/?domain=unknown.pds.example.org'
+```
+
+The first request should return 200 and the second 403. Then merge the following permission rule into Caddy's **existing global block**, and add a site block. Replace the example domain and port, and validate a copy before reloading. Do not create a second global block in an existing Caddyfile.
+
+```caddyfile
+{
+  on_demand_tls {
+    ask http://127.0.0.1:31340/
+  }
+}
+
+pds.example.org, *.pds.example.org {
+  tls {
+    on_demand
+  }
+  reverse_proxy 127.0.0.1:31338
+}
+```
+
+Point both `pds.example.org` and `*.pds.example.org` A records at the server's public IPv4 address. This does not require changing the root domain's existing DNS or mail records.
+
+### AX41 with Godspeed's Caddy
+
+Godspeed regenerates its Caddyfile. The narrow [adapter](integrations/godspeed-caddy-ask.py) adds the TLS permission rule to that file's global block and installs the [site snippet](integrations/pds.cherishly.date.caddy) at `/etc/caddy/godspeed-addons/open-dating-protocol.caddy`. It routes the PDS hostname and account subdomains to port 31338. Install the adapter and snippet source in a root-owned path and run the adapter as an `ExecStartPre` for `godspeed-https.service`, so it runs after each regeneration. If Godspeed changes its global block, the adapter disables only the dating site snippet and lets Godspeed's own site start. Check a temporary copy and validate the full Caddyfile before changing the live proxy. This environment-specific step is separate from the PDS installer.
+
+After that validation, install the [systemd drop-in](integrations/godspeed-https-odp.conf) with the two integration files and restart Godspeed's proxy:
+
+```sh
+sudo install -d -m 0755 /opt/open-dating-protocol-pds/integrations /etc/systemd/system/godspeed-https.service.d
+sudo install -m 0755 deploy/self-host/integrations/godspeed-caddy-ask.py /opt/open-dating-protocol-pds/integrations/
+sudo install -m 0644 deploy/self-host/integrations/pds.cherishly.date.caddy /opt/open-dating-protocol-pds/integrations/
+sudo install -m 0644 deploy/self-host/integrations/godspeed-https-odp.conf /etc/systemd/system/godspeed-https.service.d/odp.conf
+sudo systemctl daemon-reload
+sudo systemctl restart godspeed-https.service
+sudo systemctl is-active godspeed-https.service
+```
+
+Before real users, configure `PDS_EMAIL_SMTP_URL` and `PDS_EMAIL_FROM_ADDRESS` in the private `/etc/open-dating-protocol/pds.env` and prove account and recovery emails arrive. Follow the [official PDS email and federation guidance](https://github.com/bluesky-social/pds). The installer leaves SMTP empty during the alpha test. Local backups are not enough for real accounts; configure and test encrypted off-host copies first.
+
+## Backups and restore test
+
+The daily timer writes root-only archives to `/var/backups/open-dating-protocol`. The archives include account data and server secrets. They must be encrypted before being copied off-host. After any new install or update, run a backup and a non-destructive restore test:
+
+```sh
+sudo /opt/open-dating-protocol-pds/backup.sh
+sudo /opt/open-dating-protocol-pds/verify-backup.sh /var/backups/open-dating-protocol/odp-pds-YYYYMMDDTHHMMSSZ.tar.gz
+```
+
+The verify command checks the checksum, extracts into a temporary directory, and checks each SQLite database. It does not replace the running server. To recover a real server, use a fresh isolated host, install the same image and hostname, stop its new container, verify the archive, then restore the archive's `pds/` directory and both environment files to their original paths before starting it. Keep the restored server private until its health and identity are checked. Do not restore an alpha archive into a beta image; the [AT Protocol beta announcement](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta) warns that alpha migration will not be smooth.
+
+## Updates
+
+The Docker image is pinned by digest in `/etc/open-dating-protocol/deploy.env`. There is no watchtower and no automatic image update. Before a reviewed change to that digest, test the new image on a separate host, make a backup, verify that it restores, and keep a copy off-host. Then change the digest in the private deployment file and run `docker compose --env-file /etc/open-dating-protocol/deploy.env -f /opt/open-dating-protocol-pds/compose.yaml up --detach`. Check health and a Spaces endpoint afterward. An alpha image can change its database schema without a downgrade path. Moving from alpha to beta should start with fresh test data unless a migration is proven against the released beta.
+
+## Current limits
+
+The dating Lexicons, group consent, client integration, and two independent host pilot are still drafts. A healthy PDS alone does not make Cherishly use decentralized profiles. This installer makes the hosting layer durable while those parts are built and tested.

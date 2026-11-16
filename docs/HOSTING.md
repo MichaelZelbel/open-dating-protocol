@@ -1,6 +1,6 @@
 # Host an AT Protocol account server
 
-This guide installs a **standard Personal Data Server (PDS)**. It does not install a dating service, a Spaces authority, or the Spaces alpha. A PDS can join the existing AT Protocol network now. Permissioned dating profiles must wait for the Spaces public beta and software built against it.
+This guide installs a **standard Personal Data Server (PDS)**. It does not install a dating app or the Spaces alpha. A PDS can join the existing AT Protocol network now. A Spaces-capable PDS can also host a space and basic access rules, but the dating profile format and client work are still drafts.
 
 ## What the server needs
 
@@ -38,15 +38,15 @@ There is no separate Open Dating Protocol network to register with. A publicly r
 3. Create an account on the PDS, or migrate an existing account using the [official migration guide](https://atproto.com/guides/account-migration). Never wipe a live PDS and recreate its accounts as an update.
 4. Keep the PDS current with the [official update path](https://github.com/bluesky-social/pds#updating-your-pds) and back up `/pds`.
 
-This gives a user a choice of AT Protocol host. It does **not** yet let Cherishly or another dating client read a private Open Dating Protocol profile. That requires the Spaces beta, a completed record format, and a dating service that issues access and indexes profiles.
+This gives a user a choice of AT Protocol host. It does **not** yet let Cherishly or another dating client read a private Open Dating Protocol profile. That requires a completed record format and a client that uses Spaces. A PDS can handle a basic space's access and raw writer list; richer search is up to each app.
 
 ## Two-host pilot
 
 The intended pilot is two PDS hosts operated independently, each with its own domain, administrator, backups, and account users. One may be offered under a neutral Open Dating Protocol brand; the other should have a separate operator. Cherishly should accept accounts from both and from other compatible PDS hosts.
 
-Neither host is deployed by this repository today. The dating authority and index are also not deployed. Installing two copies of the PDS alone does not make a working decentralized dating service. The pilot must prove account portability, access to the same profile from two clients, and what happens when one host goes away before any resilience claim is made.
+The first pilot host is live at `pds.cherishly.date` on the Spaces alpha image, with no real accounts. A second independently operated host has not been installed. Installing two copies of the PDS alone does not make a working dating app. The pilot must prove account portability, access to the same profile from two clients, and what happens when one host goes away before any resilience claim is made.
 
-The authority and index also need independent operation or a recovery plan. Two PDS hosts alone do not remove those possible single points of failure.
+If the dating space or an app's search depends on one operator, that operator needs a recovery plan. Two PDS hosts alone do not remove every possible single point of failure.
 
 ## Spaces timing
 

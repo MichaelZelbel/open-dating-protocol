@@ -13,11 +13,12 @@ This draft describes how independent dating apps could share a person's dating p
 
 - **Person:** controls an AT Protocol account identified by a DID.
 - **PDS:** hosts that person's account and, once supported, their permissioned Spaces records.
-- **Dating authority:** decides which authenticated clients and people receive access to a dating space. Its operator and governance are not settled.
-- **Dating index:** finds profiles that a person is allowed to discover. It must obey access grants and removals. Its design is not settled.
+- **Space authority:** the DID that controls a space. Its PDS can keep a member list and grant access. A space can also delegate access decisions to a managing app.
+- **Writer list:** the space authority's `listWriters` method lists accounts with records in the space. It is the starting point for discovery, not a dating search engine.
+- **Optional app index:** an app may build richer search and matching from records it is allowed to read. No single index run by this project is required.
 - **Client:** an app such as Cherishly that reads and edits records with the person's permission.
 
-The dating authority and index are not a new PDS. No one needs a special PDS build merely to use an Open Dating Protocol client once their host supports the needed Spaces features.
+A standard Spaces-capable PDS can host the authority for a basic member space. No one needs a special PDS build merely to use an Open Dating Protocol client once their host supports the needed Spaces features.
 
 ## Profile record
 
@@ -33,7 +34,7 @@ A group profile may represent a couple or a larger group. Each represented adult
 
 ## Access and discovery
 
-Profiles are intended for permissioned Spaces records, not public AT Protocol records. A client must request access through the account holder and any dating authority required by Spaces. It must show who can see the profile and let the person stop sharing it. Search results may show only records the requester is allowed to read.
+Profiles are intended for permissioned Spaces records, not public AT Protocol records. A client must request access through the space authority and the account holder where required. It must show who can see the profile and let the person stop sharing it. Search results may show only records the requester is allowed to read. The space authority's `listWriters` method can provide a raw list; an app may build its own search on top.
 
 A dating app can reject or hide profiles under its own safety rules. That does not change the person's source record. A service may keep the minimum temporary index needed for discovery, but it must not treat that copy as the canonical profile.
 
@@ -59,7 +60,7 @@ Moving an AT Protocol account between PDS hosts should preserve its DID and reco
 - Choose a neutral domain and register namespaced Lexicons.
 - Define group-member consent and revocation.
 - Define photo storage and removal without exposing sensitive data publicly.
-- Define what the neutral dating authority and index do, who operates them, and how a second operator can interoperate.
+- Choose an initial Spaces policy and show two independent clients reading the same profile. Decide whether richer search needs an app index.
 - Test two independent PDS hosts and two independent clients on the same profile.
 - Set retention and safety rules that a real service can enforce.
 
