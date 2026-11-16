@@ -8,6 +8,8 @@ The PDS itself can host a Space and its basic membership rules. It can list acco
 
 **Live status, 16 November 2026:** The first host is live at `pds.opendatingprotocol.com` on AX41. It has a permanent authority account and private dating Space, published Lexicons, 16 MiB uploads, neutral mail, a client admission service, and a local backup and health timer. The first real account has been created. A same-DID private Space migration with media and a user-held recovery key passed in the isolated lab; a second public host is still pending.
 
+Michael decided on 16 November 2026 to treat this host as production for Cherishly. The Spaces image remains alpha, so a later beta upgrade may require a difficult account and data migration. The HTTPS proxy denies public `com.atproto.sync.getBlob` requests because an upstream alpha issue can expose private Space media through that endpoint. Verify this rule on the live proxy before enabling member media; the authenticated `com.atproto.space.getBlob` path remains available.
+
 This pilot's public contact is `support@opendatingprotocol.com`, which currently forwards to the existing support inbox. A new independently operated host uses its own hostname and contact.
 
 ## What the installer does
