@@ -2,6 +2,7 @@
 """Decrypt an off-host copy in temporary local storage and verify a restore."""
 
 import argparse
+import os
 from pathlib import Path, PurePosixPath
 import sqlite3
 import subprocess
@@ -10,6 +11,8 @@ import tempfile
 
 
 def verify(archive: Path, identity: Path) -> int:
+    if os.name == 'nt':
+        raise SystemExit('Run the restore check in Linux or WSL on drive C; AT DID paths contain colons that Windows cannot extract.')
     with tempfile.TemporaryDirectory(prefix='odp-offsite-restore-') as work:
         work = Path(work)
         clear = work / 'backup.tar.gz'
