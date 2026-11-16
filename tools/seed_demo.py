@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""Seed ten fictional accounts into the disposable localhost Spaces alpha lab.
+
+This command accepts no URL. It refuses any container except our labeled, local-only,
+development-mode lab and refuses accounts it cannot authenticate as demo accounts.
+"""
+
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+import struct
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "fixtures" / "demo-profiles.json"
+NAME = "odp-spaces-alpha-safe-pds"
+BRIDGE = "odp-spaces-alpha-safe-bridge"
+PLC = "odp-spaces-alpha-safe-plc"
+PG = "odp-spaces-alpha-safe-pg"
+NETWORK = "odp-spaces-alpha-safe-net"
+VOLUME = "odp-spaces-alpha-safe-data"
+IMAGE = "ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741"
+SPACE_TYPE = "com.opendatingprotocol.datingSpace"
+PROFILE = "com.opendatingprotocol.profile"
+LISTING = "com.opendatingprotocol.listing"
+TID_ALPHABET = "234567abcdefghijklmnopqrstuvwxyz"
+
+
+class SeedError(Exception):
+    pass
+
+
+class ApiError(SeedError):
+    def __init__(self, status, body):
+        self.status = status
+        try:
+            detail = json.loads(body)
+        except ValueError:
+            detail = {}
+        self.code = detail.get("error")
+        self.message = detail.get("message", body)
+        super().__init__(f"HTTP {status}: {self.code or 'error'}: {self.message}")
+
+
+def inspect_lab(require_running=True):
+    try:
+        result = subprocess.run(["docker", "inspect", NAME, BRIDGE, PLC, PG], capture_output=True, text=True, check=True)
+        network_result = subprocess.run(["docker", "network", "inspect", NETWORK], capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise SeedError("Start the disposable lab with bash install/spaces-alpha-lab.sh start") from exc
+    containers = {item["Name"].lstrip("/"): item for item in json.loads(result.stdout)}
+    container = containers[NAME]
+    bridge = containers[BRIDGE]
+    plc = containers[PLC]
+    pg = containers[PG]
+    network = json.loads(network_result.stdout)[0]
+    labels = container["Config"].get("Labels") or {}
+    env = dict(item.split("=", 1) for item in container["Config"]["Env"] if "=" in item)
+    ports = (bridge["HostConfig"].get("PortBindings") or {}).get("3001/tcp") or []
+    mounts = container.get("Mounts", [])
+    if labels.get("org.opendatingprotocol.alpha-safe-lab") != "true" or container["Config"]["Image"] != IMAGE:
+        raise SeedError("Refusing a container that is not our pinned disposable lab")
+    if any(item["Config"].get("Labels", {}).get("org.opendatingprotocol.alpha-safe-lab") != "true" for item in (bridge, plc, pg)):
+        raise SeedError("Refusing a bridge, PLC or database not owned by this lab")
+    if not network.get("Internal") or network.get("Labels", {}).get("org.opendatingprotocol.alpha-safe-lab") != "true":
+        raise SeedError("Refusing a lab network with outbound access")
+    if require_running and not container["State"]["Running"]:
+        raise SeedError("Start the disposable lab before seeding")
+    if env.get("PDS_HOSTNAME") != "localhost" or env.get("PDS_DEV_MODE") != "true":
+        raise SeedError("Refusing a non-development PDS")
+    if env.get("PDS_INVITE_REQUIRED") != "true" or env.get("PDS_CRAWLERS") != "":
+        raise SeedError("Refusing a PDS with changed invite or crawler settings")
+    if env.get("PDS_DID_PLC_URL") != f"http://{PLC}:3000":
+        raise SeedError("Refusing a PDS that does not use the local PLC directory")
+    if any(item["HostConfig"]["NetworkMode"] != NETWORK for item in (container, plc, pg)):
+        raise SeedError("Refusing a lab service outside the internal network")
+    if any(set(item["NetworkSettings"]["Networks"]) != {NETWORK} for item in (container, plc, pg)):
+        raise SeedError("Refusing a lab service attached to an outbound network")
+    if any(binding for item in (container, plc, pg) for binding in (item["HostConfig"].get("PortBindings") or {}).values()):
+        raise SeedError("Refusing a directly published lab service port")
+    if require_running and any(not item["State"]["Running"] for item in (bridge, plc, pg)):
+        raise SeedError("Refusing a lab with a stopped bridge, PLC or database")
+    if set(bridge["NetworkSettings"]["Networks"]) != {NETWORK, "bridge"}:
+        raise SeedError("Refusing a bridge outside the two expected networks")
+    if bridge["Config"]["Entrypoint"] != ["node"] or bridge["Config"]["Cmd"] != ["/proxy.js"]:
+        raise SeedError("Refusing an unexpected local bridge command")
+    proxy_mounts = [mount for mount in bridge.get("Mounts", []) if mount.get("Destination") == "/proxy.js"]
+    if len(proxy_mounts) != 1 or proxy_mounts[0].get("RW") is not False:
+        raise SeedError("Refusing a bridge without its read-only local proxy")
+    data_mounts = [mount for mount in mounts if mount.get("Destination") == "/pds"]
+    if len(data_mounts) != 1 or data_mounts[0].get("Name") != VOLUME:
+        raise SeedError("Refusing a PDS without the disposable lab volume")
+    if any(mount.get("Destination") not in ("/pds", "/app/data") for mount in mounts):
+        raise SeedError("Refusing a PDS with unexpected mounts")
+    if len(ports) != 1 or ports[0].get("HostIp") != "127.0.0.1":
+        raise SeedError("Refusing a PDS that is not bound to localhost only")
+    port = int(ports[0]["HostPort"])
+    if not 1024 <= port <= 65535:
+        raise SeedError("Invalid local lab port")
+    return f"http://127.0.0.1:{port}", env["PDS_ADMIN_PASSWORD"]
+
+
+class PDS:
+    def __init__(self, base):
+        self.base = base
+
+    def call(self, method, nsid, payload=None, token=None, admin=None, params=None, content_type="application/json"):
+        path = nsid + ("?" + urllib.parse.urlencode(params) if params else "")
+        if isinstance(payload, bytes):
+            data = payload
+        elif payload is not None:
+            data = json.dumps(payload, separators=(",", ":")).encode()
+        else:
+            data = None
+        headers = {"content-type": content_type}
+        if token:
+            headers["authorization"] = "Bearer " + token
+        if admin:
+            headers["authorization"] = "Basic " + base64.b64encode(("admin:" + admin).encode()).decode()
+        req = urllib.request.Request(self.base + "/xrpc/" + path, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as response:
+                body = response.read()
+                return json.loads(body) if body else {}
+        except urllib.error.HTTPError as exc:
+            raise ApiError(exc.code, exc.read().decode(errors="replace")) from None
+
+    def ready(self):
+        for attempt in range(30):
+            try:
+                self.call("GET", "_health")
+                server = self.call("GET", "com.atproto.server.describeServer")
+                if server.get("did") != "did:web:localhost" or not server.get("spacesAlpha"):
+                    raise SeedError("Refusing a PDS that is not the local Spaces alpha lab")
+                if server.get("availableUserDomains") != [".test"]:
+                    raise SeedError("Refusing a PDS that does not use test-only handles")
+                return
+            except (OSError, ApiError):
+                if attempt == 29:
+                    raise SeedError("Local lab PDS did not become ready") from None
+                time.sleep(1)
+
+    def repo_dids(self):
+        dids = set()
+        cursor = None
+        while True:
+            params = {"limit": 100}
+            if cursor:
+                params["cursor"] = cursor
+            page = self.call("GET", "com.atproto.sync.listRepos", params=params)
+            dids.update(repo["did"] for repo in page["repos"])
+            cursor = page.get("cursor")
+            if not cursor:
+                return dids
+            if len(dids) > 1000:
+                raise SeedError("Refusing a lab with too many accounts")
+
+    def actor_accounts(self):
+        # The pinned alpha image has no admin account-list endpoint. Read its
+        # local actor table so even a deactivated account blocks the seed.
+        source = (
+            "const D=require('/app/services/pds/node_modules/.pnpm/better-sqlite3@12.9.0/node_modules/better-sqlite3');"
+            "const db=new D('/pds/account.sqlite',{readonly:true});"
+            "process.stdout.write(JSON.stringify(db.prepare('select did,handle from actor').all()));"
+        )
+        try:
+            result = subprocess.run(["docker", "exec", NAME, "node", "-e", source],
+                                    capture_output=True, text=True, check=True)
+            return json.loads(result.stdout)
+        except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+            raise SeedError("Cannot verify all local accounts in the pinned lab database") from exc
+
+
+def demo_password(admin, account_id):
+    return hmac.new(admin.encode(), f"odp-demo-{account_id}".encode(), hashlib.sha256).hexdigest()
+
+
+def get_session(pds, admin, account_id):
+    return pds.call("POST", "com.atproto.server.createSession", {
+        "identifier": f"odp-demo-{account_id}.test", "password": demo_password(admin, account_id),
+    })
+
+
+def preflight_accounts(pds, admin, fixtures):
+    existing = {}
+    for item in fixtures:
+        try:
+            existing[item["id"]] = get_session(pds, admin, item["id"])
+        except ApiError as exc:
+            if exc.status not in (400, 401) or exc.code not in ("AuthenticationRequired", "InvalidRequest"):
+                raise
+    expected = {account["did"]: f"odp-demo-{account_id}.test" for account_id, account in existing.items()}
+    actors = pds.actor_accounts()
+    if any(actor["did"] not in expected or actor["handle"] != expected[actor["did"]] for actor in actors):
+        raise SeedError("Refusing to seed: the lab has accounts outside this fictional fixture set")
+    if pds.repo_dids() - set(expected):
+        raise SeedError("Refusing to seed: the lab has unknown repositories")
+    return existing
+
+
+def create_missing_accounts(pds, admin, fixtures, existing):
+    for item in fixtures:
+        account_id = item["id"]
+        if account_id in existing:
+            continue
+        invite = pds.call("POST", "com.atproto.server.createInviteCode", {"useCount": 1}, admin=admin)["code"]
+        existing[account_id] = pds.call("POST", "com.atproto.server.createAccount", {
+            "handle": f"odp-demo-{account_id}.test",
+            "email": f"odp-demo-{account_id}@example.invalid",
+            "password": demo_password(admin, account_id),
+            "inviteCode": invite,
+        })
+    if {actor["did"] for actor in pds.actor_accounts()} != {account["did"] for account in existing.values()}:
+        raise SeedError("The lab account list changed unexpectedly during seeding")
+    return existing
+
+
+def space_uri(authority):
+    return f"at://{authority}/space/{SPACE_TYPE}/demo"
+
+
+def ensure_space(pds, token, authority):
+    uri = space_uri(authority)
+    try:
+        result = pds.call("GET", "com.atproto.space.getSpace", token=token, params={"space": uri})
+        if result.get("policy", {}).get("$type") != "com.atproto.memberspace.policy":
+            raise SeedError("The demo Space has an unexpected policy")
+    except ApiError as exc:
+        if exc.code not in ("SpaceNotFound", "RecordNotFound") and exc.status != 404:
+            raise
+        result = pds.call("POST", "com.atproto.space.createSpace", {
+            "spaceType": SPACE_TYPE, "skey": "demo",
+            "policy": {"$type": "com.atproto.memberspace.policy"},
+        }, token=token)
+        if result.get("space") != uri:
+            raise SeedError("PDS created an unexpected Space")
+    return uri
+
+
+def ensure_members(pds, token, space, fixtures, accounts):
+    expected = {accounts[item["id"]]["did"] for item in fixtures if item["id"] != "01"}
+    members = {}
+    cursor = None
+    while True:
+        params = {"space": space, "limit": 100}
+        if cursor:
+            params["cursor"] = cursor
+        page = pds.call("GET", "com.atproto.memberspace.listMembers", token=token, params=params)
+        members.update({member["did"]: member for member in page["members"]})
+        cursor = page.get("cursor")
+        if not cursor:
+            break
+    if set(members) - expected - {accounts["01"]["did"]}:
+        raise SeedError("Refusing a demo Space with non-demo members")
+    if any(not member["read"] or not member["write"] for did, member in members.items() if did in expected):
+        raise SeedError("Refusing to overwrite a changed demo membership")
+    missing = expected - set(members)
+    if missing:
+        pds.call("POST", "com.atproto.memberspace.putMembers", {
+            "space": space,
+            "members": [
+                {"$type": "com.atproto.memberspace.defs#member", "did": did, "read": True, "write": True}
+                for did in sorted(missing)
+            ],
+        }, token=token)
+
+
+def png_chunk(kind, content):
+    return struct.pack("!I", len(content)) + kind + content + struct.pack("!I", zlib.crc32(kind + content) & 0xFFFFFFFF)
+
+
+def synthetic_png(account_id, index):
+    """A deterministic abstract image, visibly test data and never a human face."""
+    digest = hashlib.sha256(f"odp-demo-{account_id}-{index}".encode()).digest()
+    colors = [tuple(80 + byte % 150 for byte in digest[offset:offset + 3]) for offset in (0, 3, 6)]
+    rows = []
+    for y in range(64):
+        row = bytearray(b"\x00")
+        for x in range(64):
+            color = colors[((x // 12) + (y // 12)) % len(colors)]
+            row.extend(color)
+        rows.append(bytes(row))
+    return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack("!2I5B", 64, 64, 8, 2, 0, 0, 0))
+            + png_chunk(b"IDAT", zlib.compress(b"".join(rows))) + png_chunk(b"IEND", b""))
+
+
+def upload_image(pds, token, account_id, index):
+    result = pds.call("POST", "com.atproto.repo.uploadBlob", synthetic_png(account_id, index),
+                      token=token, content_type="image/png")
+    return result["blob"]
+
+
+def listing_tid(account_id):
+    number = (1700000000000000 << 10) | int(account_id)
+    chars = []
+    for _ in range(13):
+        chars.append(TID_ALPHABET[number & 31])
+        number >>= 5
+    return "".join(reversed(chars))
+
+
+def record_uri(space, did, collection, rkey):
+    return f"{space}/{did}/{collection}/{rkey}"
+
+
+def put_if_absent(pds, space, did, token, collection, rkey, record):
+    params = {"space": space, "repo": did, "collection": collection, "rkey": rkey}
+    try:
+        old = pds.call("GET", "com.atproto.space.getRecord", token=token, params=params)["value"]
+    except ApiError as exc:
+        if exc.code not in ("RecordNotFound", "RepoNotFound") and exc.status != 404:
+            raise
+        old = None
+    if old is not None:
+        if old != record:
+            raise SeedError(f"Refusing to overwrite an edited demo record: {collection}/{rkey}")
+        return False
+    pds.call("POST", "com.atproto.space.putRecord", {
+        **params, "record": record, "validate": False,
+    }, token=token)
+    stored = pds.call("GET", "com.atproto.space.getRecord", token=token, params=params)["value"]
+    if stored != record:
+        raise SeedError(f"PDS did not return the expected {collection} record")
+    return True
+
+
+def seed(pds, fixtures, accounts):
+    authority = accounts["01"]["did"]
+    owner_token = accounts["01"]["accessJwt"]
+    space = ensure_space(pds, owner_token, authority)
+    ensure_members(pds, owner_token, space, fixtures, accounts)
+    changed = 0
+    for item in fixtures:
+        account_id = item["id"]
+        account = accounts[account_id]
+        did, token = account["did"], account["accessJwt"]
+        profile = dict(item["profile"])
+        images = []
+        for index, kind in enumerate(item["imageKinds"], 1):
+            blob = upload_image(pds, token, account_id, index)
+            images.append({"image": blob, "kind": kind, "alt": f"Abstract fictional test image {index}"})
+        if images:
+            profile["images"] = images
+            profile["picture"] = images[0]["image"]
+            profile["pictureKind"] = images[0]["kind"]
+        changed += put_if_absent(pds, space, did, token, PROFILE, "self", profile)
+        listing = {"$type": LISTING, "profile": record_uri(space, did, PROFILE, "self"), **item["listing"]}
+        changed += put_if_absent(pds, space, did, token, LISTING, listing_tid(account_id), listing)
+    return space, changed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Check the lab and existing accounts without writing")
+    parser.add_argument("--check-config", action="store_true", help="Check stopped lab container settings before restart")
+    args = parser.parse_args()
+    if args.check_config:
+        base, _ = inspect_lab(require_running=False)
+        print(f"Safe lab container settings checked for {base}.")
+        return
+    fixture_pack = json.loads(FIXTURES.read_text(encoding="utf-8"))
+    fixtures = fixture_pack["accounts"]
+    if fixture_pack["version"] != 1 or [item["id"] for item in fixtures] != [f"{i:02d}" for i in range(1, 11)]:
+        raise SeedError("The fixture pack must contain exactly ten numbered demo accounts")
+    base, admin = inspect_lab()
+    pds = PDS(base)
+    pds.ready()
+    accounts = preflight_accounts(pds, admin, fixtures)
+    if args.check:
+        print(f"Safe disposable lab at {base}; {len(accounts)} of 10 demo accounts exist; no other accounts found.")
+        return
+    accounts = create_missing_accounts(pds, admin, fixtures, accounts)
+    space, changed = seed(pds, fixtures, accounts)
+    print(f"Loaded 10 fictional profiles and 10 listings into {space} ({changed} new records).")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (SeedError, KeyError, ValueError, OSError) as exc:
+        print(f"seed-demo: {exc}", file=sys.stderr)
+        sys.exit(1)

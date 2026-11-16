@@ -22,9 +22,20 @@
           "about": { "type": "string", "maxLength": 2000 },
           "homeBase": { "type": "string", "description": "Broad location only; precise location is not part of this record.", "maxLength": 160 },
           "people": { "type": "array", "items": { "type": "ref", "ref": "#person" }, "minLength": 1, "maxLength": 12 },
-          "picture": { "type": "blob", "accept": ["image/webp", "image/jpeg", "image/png"], "maxSize": 1048576 },
-          "pictureKind": { "type": "string", "knownValues": ["photo", "avatar", "game-character"], "maxLength": 40 }
+          "images": { "type": "array", "description": "Ordered profile images; the first is the lead image. Each blob lives on the author's PDS.", "items": { "type": "ref", "ref": "#profileImage" }, "minLength": 1, "maxLength": 12 },
+          "picture": { "type": "blob", "description": "Legacy lead image for clients that do not read images. If both are present, it must equal images[0].image.", "accept": ["image/webp", "image/jpeg", "image/png"], "maxSize": 1048576 },
+          "pictureKind": { "type": "string", "description": "Legacy lead image kind. If both are present, it must equal images[0].kind.", "knownValues": ["photo", "avatar", "game-character"], "maxLength": 40 }
         }
+      }
+    },
+    "profileImage": {
+      "type": "object",
+      "description": "One image in the ordered profile gallery.",
+      "required": ["image"],
+      "properties": {
+        "image": { "type": "blob", "accept": ["image/webp", "image/jpeg", "image/png"], "maxSize": 1048576 },
+        "kind": { "type": "string", "knownValues": ["photo", "avatar", "game-character"], "maxLength": 40 },
+        "alt": { "type": "string", "maxLength": 300 }
       }
     },
     "person": {

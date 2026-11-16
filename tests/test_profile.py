@@ -22,6 +22,13 @@ PROFILE_LEXICON = read("lexicons/com/opendatingprotocol/profile.json")
 LISTING_LEXICON = read("lexicons/com/opendatingprotocol/listing.json")
 DEFS_LEXICON = read("lexicons/com/opendatingprotocol/defs.json")
 SPACE_PROPOSAL = read("spec/dating-space.proposal.json")
+DEMO_FIXTURES = read("fixtures/demo-profiles.json")
+
+
+DEMO_BLOB = {
+    "$type": "blob", "ref": {"$link": "bafkreidemo"},
+    "mimeType": "image/png", "size": 512,
+}
 
 
 class DraftRecordTests(unittest.TestCase):
@@ -59,6 +66,37 @@ class DraftRecordTests(unittest.TestCase):
     def test_unknown_optional_fields_are_accepted_by_draft_schema(self):
         extended = {**SINGLE, "futureSharedField": {"value": "sample"}}
         self.profile.validate(extended)
+
+    def test_ordered_gallery_and_legacy_lead_image(self):
+        gallery = copy.deepcopy(SINGLE)
+        gallery["images"] = [
+            {"image": DEMO_BLOB, "kind": "avatar", "alt": "Fictional test image one"},
+            {"image": DEMO_BLOB, "kind": "game-character", "alt": "Fictional test image two"},
+        ]
+        gallery["picture"] = gallery["images"][0]["image"]
+        gallery["pictureKind"] = gallery["images"][0]["kind"]
+        self.profile.validate(gallery)
+        self.assertEqual(PROFILE_LEXICON["defs"]["main"]["record"]["properties"]["images"]["maxLength"], 12)
+        gallery["images"] *= 7
+        self.assertFalse(self.profile.is_valid(gallery))
+        gallery["images"] = [{"image": {**DEMO_BLOB, "mimeType": "video/mp4"}}]
+        self.assertFalse(self.profile.is_valid(gallery))
+
+    def test_ten_fictional_fixtures_cover_different_profile_shapes(self):
+        items = DEMO_FIXTURES["accounts"]
+        self.assertEqual(len(items), 10)
+        self.assertEqual([item["id"] for item in items], [f"{number:02d}" for number in range(1, 11)])
+        self.assertEqual({item["profile"]["kind"] for item in items}, {"single", "couple", "group"})
+        self.assertTrue(any(len(item["imageKinds"]) > 1 for item in items))
+        self.assertTrue(any(len(item["imageKinds"]) == 0 for item in items))
+        for item in items:
+            self.profile.validate(item["profile"])
+            listing = {
+                "$type": "com.opendatingprotocol.listing",
+                "profile": "at://did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/space/com.opendatingprotocol.datingSpace/demo/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/com.opendatingprotocol.profile/self",
+                **item["listing"],
+            }
+            self.listing.validate(listing)
 
     def test_lexicons_and_design_schemas_name_the_same_fields(self):
         self.assertEqual(PROFILE_LEXICON["id"], "com.opendatingprotocol.profile")

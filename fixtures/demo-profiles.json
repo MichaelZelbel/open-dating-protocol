@@ -1,0 +1,122 @@
+{
+  "version": 1,
+  "accounts": [
+    {
+      "id": "01",
+      "imageKinds": ["avatar", "avatar", "avatar"],
+      "profile": {
+        "$type": "com.opendatingprotocol.profile", "kind": "couple", "displayName": "Sam & Alex",
+        "about": "Fictional test couple. We like quiet VR worlds and long conversations.",
+        "homeBase": "Berlin area",
+        "people": [
+          {"name": "Sam", "memberKey": "sam", "age": 34, "genders": [{"value": "Woman"}], "interests": [{"value": "VR art"}]},
+          {"name": "Alex", "memberKey": "alex", "age": 32, "genders": [{"value": "Non-binary"}], "interests": [{"value": "music"}]}
+        ]
+      },
+      "listing": {"headline": "A slow conversation", "meet": [{"value": "couples"}], "openTo": [{"value": "friendship"}], "where": [{"value": "vrchat"}], "timing": {"kind": "open"}, "status": "on"}
+    },
+    {
+      "id": "02",
+      "imageKinds": ["photo", "photo", "photo", "photo"],
+      "profile": {
+        "$type": "com.opendatingprotocol.profile", "kind": "couple", "displayName": "Mara & Jonas",
+        "about": "Fictional test couple. We enjoy hiking, food and meeting in person.",
+        "homeBase": "Hamburg area",
+        "people": [
+          {"name": "Mara", "memberKey": "mara", "age": 29, "genders": [{"value": "Woman"}], "orientation": "bi"},
+          {"name": "Jonas", "memberKey": "jonas", "age": 31, "genders": [{"value": "Man"}]}
+        ]
+      },
+      "listing": {"headline": "Coffee after a hike", "meet": [{"value": "couples"}], "openTo": [{"value": "dating"}], "where": [{"value": "in-person"}], "city": "Hamburg", "radiusKm": 50, "status": "on"}
+    },
+    {
+      "id": "03",
+      "imageKinds": ["avatar", "avatar"],
+      "profile": {
+        "$type": "com.opendatingprotocol.profile", "kind": "single", "displayName": "Kit",
+        "about": "Fictional test person. I build tiny worlds and collect unusual stories.",
+        "people": [{"name": "Kit", "memberKey": "kit", "age": 26, "genders": [{"value": "Non-binary"}], "pronouns": "they/them", "interests": [{"value": "world building"}]}]
+      },
+      "listing": {"headline": "Meet in a virtual world", "meet": [{"value": "Another word"}], "openTo": [{"value": "talk-flirt"}], "where": [{"value": "resonite"}], "status": "on"}
+    },
+    {
+      "id": "04",
+      "imageKinds": ["photo", "photo", "photo", "photo", "photo", "photo"],
+      "profile": {
+        "$type": "com.opendatingprotocol.profile", "kind": "single", "displayName": "Sol",
+        "about": "Fictional test person. Dancing, cooking and weekend trains.",
+        "homeBase": "Cologne area",
+        "people": [{"name": "Sol", "memberKey": "sol", "age": 41, "genders": [{"value": "Woman"}], "orientation": "queer", "interests": [{"value": "dancing"}]}]
+      },
+      "listing": {"headline": "A real-world date", "meet": [{"value": "Woman"}], "openTo": [{"value": "serious"}], "where": [{"value": "in-person"}], "city": "Cologne", "radiusKm": 25, "status": "on"}
+    },
+    {
+      "id": "05",
+      "imageKinds": ["game-character", "game-character", "avatar"],
+      "profile": {
+        "$type": "com.opendatingprotocol.profile", "kind": "couple", "displayName": "Rook & Wren",
+        "about": "Fictional test couple. We appear as game characters and prefer to talk first.",
+        "people": [
+          {"name": "Rook", "memberKey": "rook", "age": 38, "genders": [{"value": "Man"}]},
+          {"name": "Wren", "memberKey": "wren", "age": 36, "genders": [{"value": "Woman"}]}
+        ]
+      },
+      "listing": {"headline": "An easy game night", "meet": [{"value": "couples"}], "openTo": [{"value": "social"}], "where": [{"value": "game"}], "game": "Minecraft", "status": "on"}
+    },
+    {
+      "id": "06",
+      "imageKinds": ["photo"],
+      "profile": {
+        "$type": "com.opendatingprotocol.profile", "kind": "single", "displayName": "Theo",
+        "about": "Fictional test person. I like museums and patient conversations.",
+        "homeBase": "Munich area",
+        "people": [{"name": "Theo", "memberKey": "theo", "age": 67, "genders": [{"value": "Man"}], "interests": [{"value": "history"}]}]
+      },
+      "listing": {"headline": "A museum afternoon", "meet": [{"value": "Woman"}], "openTo": [{"value": "dating"}], "where": [{"value": "in-person"}], "status": "on"}
+    },
+    {
+      "id": "07",
+      "imageKinds": ["avatar", "avatar", "avatar", "avatar"],
+      "profile": {
+        "$type": "com.opendatingprotocol.profile", "kind": "single", "displayName": "Juniper",
+        "about": "Fictional test person. I prefer voice calls before meeting.",
+        "people": [{"name": "Juniper", "memberKey": "juniper", "age": 23, "genders": [{"value": "Woman"}], "pronouns": "she/her"}]
+      },
+      "listing": {"headline": "A call first", "meet": [{"value": "Man"}], "openTo": [{"value": "friendship"}, {"value": "dating"}], "where": [{"value": "call"}], "status": "on"}
+    },
+    {
+      "id": "08",
+      "imageKinds": ["photo", "photo", "avatar"],
+      "profile": {
+        "$type": "com.opendatingprotocol.profile", "kind": "group", "displayName": "Ade, Lina & Mo",
+        "about": "Fictional test group. Three friends who like to meet other groups together.",
+        "people": [
+          {"name": "Ade", "memberKey": "ade", "age": 30, "genders": [{"value": "Man"}]},
+          {"name": "Lina", "memberKey": "lina", "age": 28, "genders": [{"value": "Woman"}]},
+          {"name": "Mo", "memberKey": "mo", "age": 33, "genders": [{"value": "Non-binary"}]}
+        ]
+      },
+      "listing": {"headline": "Groups together", "meet": [{"value": "groups"}], "openTo": [{"value": "social"}], "where": [{"value": "in-person"}], "status": "on"}
+    },
+    {
+      "id": "09",
+      "imageKinds": ["game-character", "game-character"],
+      "profile": {
+        "$type": "com.opendatingprotocol.profile", "kind": "single", "displayName": "Nyx",
+        "about": "Fictional test person. My profile uses character art and no exact location.",
+        "people": [{"name": "Nyx", "memberKey": "nyx", "age": 35, "genders": [{"value": "Non-binary"}]}]
+      },
+      "listing": {"headline": "Explore a new world", "meet": [{"value": "Another word"}], "openTo": [{"value": "flirting"}], "where": [{"value": "chilloutvr"}], "status": "on"}
+    },
+    {
+      "id": "10",
+      "imageKinds": [],
+      "profile": {
+        "$type": "com.opendatingprotocol.profile", "kind": "single", "displayName": "Priya",
+        "about": "Fictional sparse profile. I have not chosen profile images yet.",
+        "people": [{"name": "Priya", "memberKey": "priya", "age": 48, "genders": [{"value": "Woman"}]}]
+      },
+      "listing": {"headline": "Say hello", "openTo": [{"value": "friendship"}], "status": "off"}
+    }
+  ]
+}
