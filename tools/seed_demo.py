@@ -23,6 +23,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "fixtures" / "demo-profiles.json"
+DEMO_VIDEO = ROOT / "fixtures" / "demo-clip.mp4"
+VIDEO_MAX_BYTES = 16 * 1024 * 1024
 NAME = "odp-spaces-alpha-safe-pds"
 BRIDGE = "odp-spaces-alpha-safe-bridge"
 PLC = "odp-spaces-alpha-safe-plc"
@@ -82,6 +84,8 @@ def inspect_lab(require_running=True):
         raise SeedError("Refusing a PDS with changed invite or crawler settings")
     if env.get("PDS_DID_PLC_URL") != f"http://{PLC}:3000":
         raise SeedError("Refusing a PDS that does not use the local PLC directory")
+    if env.get("PDS_BLOB_UPLOAD_LIMIT") != str(VIDEO_MAX_BYTES):
+        raise SeedError("Refusing a lab without the 16 MiB video upload limit")
     if any(item["HostConfig"]["NetworkMode"] != NETWORK for item in (container, plc, pg)):
         raise SeedError("Refusing a lab service outside the internal network")
     if any(set(item["NetworkSettings"]["Networks"]) != {NETWORK} for item in (container, plc, pg)):
@@ -135,6 +139,18 @@ class PDS:
         except urllib.error.HTTPError as exc:
             raise ApiError(exc.code, exc.read().decode(errors="replace")) from None
 
+    def get_blob(self, space, repo, cid, token):
+        params = urllib.parse.urlencode({"space": space, "repo": repo, "cid": cid})
+        request = urllib.request.Request(
+            self.base + "/xrpc/com.atproto.space.getBlob?" + params,
+            headers={"Authorization": "Bearer " + token},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                return response.read(), response.headers.get_content_type()
+        except urllib.error.HTTPError as exc:
+            raise ApiError(exc.code, exc.read().decode(errors="replace")) from None
+
     def ready(self):
         for attempt in range(30):
             try:
@@ -144,6 +160,8 @@ class PDS:
                     raise SeedError("Refusing a PDS that is not the local Spaces alpha lab")
                 if server.get("availableUserDomains") != [".test"]:
                     raise SeedError("Refusing a PDS that does not use test-only handles")
+                if server.get("blobUploadLimit", 0) < VIDEO_MAX_BYTES:
+                    raise SeedError("The lab must allow 16 MiB video blobs; recreate this disposable lab with the current installer")
                 return
             except (OSError, ApiError):
                 if attempt == 29:
@@ -300,6 +318,17 @@ def upload_image(pds, token, account_id, index):
     return result["blob"]
 
 
+def upload_demo_video(pds, token):
+    data = DEMO_VIDEO.read_bytes()
+    if not (1 <= len(data) <= VIDEO_MAX_BYTES) or data[4:8] != b"ftyp":
+        raise SeedError("The fictional video fixture is missing or invalid")
+    blob = pds.call("POST", "com.atproto.repo.uploadBlob", data,
+                    token=token, content_type="video/mp4")["blob"]
+    if blob.get("mimeType") != "video/mp4" or blob.get("size") != len(data):
+        raise SeedError("PDS returned unexpected video blob metadata")
+    return blob
+
+
 def listing_tid(account_id):
     number = (1700000000000000 << 10) | int(account_id)
     chars = []
@@ -353,10 +382,35 @@ def seed(pds, fixtures, accounts):
             profile["images"] = images
             profile["picture"] = images[0]["image"]
             profile["pictureKind"] = images[0]["kind"]
+        if item.get("demoVideo"):
+            if not images:
+                raise SeedError("A demo video needs a poster image")
+            profile["videos"] = [{
+                "video": upload_demo_video(pds, token),
+                "poster": images[0]["image"],
+                "durationMs": 3000,
+                "alt": "A moving geometric test pattern with no people or speech.",
+            }]
         changed += put_if_absent(pds, space, did, token, PROFILE, "self", profile)
         listing = {"$type": LISTING, "profile": record_uri(space, did, PROFILE, "self"), **item["listing"]}
         changed += put_if_absent(pds, space, did, token, LISTING, listing_tid(account_id), listing)
     return space, changed
+
+
+def verify_demo_video(pds, space, accounts):
+    account = accounts["03"]
+    params = {"space": space, "repo": account["did"], "collection": PROFILE, "rkey": "self"}
+    record = pds.call("GET", "com.atproto.space.getRecord", token=account["accessJwt"], params=params)["value"]
+    items = record.get("videos") or []
+    if len(items) != 1:
+        raise SeedError("The fictional Space profile has no single test video")
+    video = items[0]["video"]
+    expected = DEMO_VIDEO.read_bytes()
+    if video.get("mimeType") != "video/mp4" or video.get("size") != len(expected):
+        raise SeedError("The stored test video metadata differs from the fixture")
+    actual, content_type = pds.get_blob(space, account["did"], video["ref"]["$link"], account["accessJwt"])
+    if actual != expected or content_type != "video/mp4":
+        raise SeedError("The authorized Space video download differs from the uploaded MP4")
 
 
 def main():
@@ -381,7 +435,8 @@ def main():
         return
     accounts = create_missing_accounts(pds, admin, fixtures, accounts)
     space, changed = seed(pds, fixtures, accounts)
-    print(f"Loaded 10 fictional profiles and 10 listings into {space} ({changed} new records).")
+    verify_demo_video(pds, space, accounts)
+    print(f"Loaded 10 fictional profiles and 10 listings into {space} ({changed} new records); video readback verified.")
 
 
 if __name__ == "__main__":

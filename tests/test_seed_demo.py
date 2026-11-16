@@ -1,4 +1,6 @@
 import json
+import base64
+import hashlib
 import struct
 import unittest
 import zlib
@@ -22,11 +24,26 @@ class SeedSafetyTests(unittest.TestCase):
         self.assertEqual(len(set(keys)), 10)
         self.assertTrue(all(len(key) == 13 and set(key) <= set(seed_demo.TID_ALPHABET) for key in keys))
 
+    def test_video_fixture_is_real_mp4_and_upload_uses_video_type(self):
+        data = seed_demo.DEMO_VIDEO.read_bytes()
+        self.assertGreater(len(data), 10000)
+        self.assertEqual(data[4:8], b"ftyp")
+        cid = "b" + base64.b32encode(bytes([1, 85, 18, 32]) + hashlib.sha256(data).digest()).decode().lower().rstrip("=")
+
+        calls = []
+        class FakePDS:
+            def call(self, method, nsid, payload=None, token=None, content_type=None):
+                calls.append((method, nsid, payload, token, content_type))
+                return {"blob": {"$type": "blob", "ref": {"$link": cid}, "mimeType": "video/mp4", "size": len(payload)}}
+
+        self.assertEqual(seed_demo.upload_demo_video(FakePDS(), "token")["ref"]["$link"], cid)
+        self.assertEqual(calls, [("POST", "com.atproto.repo.uploadBlob", data, "token", "video/mp4")])
+
     def test_public_port_binding_is_refused_before_any_api_write(self):
         container = {
             "Config": {"Labels": {"org.opendatingprotocol.alpha-lab": "true"}, "Image": seed_demo.IMAGE,
                        "Env": ["PDS_HOSTNAME=localhost", "PDS_DEV_MODE=true", "PDS_INVITE_REQUIRED=true",
-                               "PDS_CRAWLERS=", "PDS_ADMIN_PASSWORD=test"]},
+                               "PDS_CRAWLERS=", "PDS_ADMIN_PASSWORD=test", "PDS_BLOB_UPLOAD_LIMIT=16777216"]},
             "State": {"Running": True},
             "HostConfig": {"NetworkMode": seed_demo.NETWORK,
                            "PortBindings": {"3000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "31337"}]}},

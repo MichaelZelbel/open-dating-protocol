@@ -32,6 +32,7 @@
     {
       "id": "03",
       "imageKinds": ["avatar", "avatar"],
+      "demoVideo": true,
       "profile": {
         "$type": "com.opendatingprotocol.profile", "kind": "single", "displayName": "Kit",
         "about": "Fictional test person. I build tiny worlds and collect unusual stories.",

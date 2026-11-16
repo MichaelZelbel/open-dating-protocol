@@ -12,6 +12,7 @@ This pilot's public contact is `support@opendatingprotocol.com`, which currently
 
 - Keeps PDS data in `/var/lib/open-dating-protocol/pds` and private settings in `/etc/open-dating-protocol`.
 - Runs one pinned Docker image on a chosen localhost port, with Docker restart after a crash or server reboot.
+- Configures a 16 MiB blob upload limit on new installs for short profile videos. The profile record still limits each video to 30 seconds and 16 MiB; an existing installation keeps its own setting.
 - Checks container health every minute. A system timer checks every five minutes and restarts only an unhealthy PDS container.
 - Makes a consistent local backup each day at 03:15 UTC. It stops the PDS briefly, includes data and settings, keeps about one week of local backups, then restarts it.
 - Installs a command that extracts a backup into a temporary directory and checks its SQLite databases.
@@ -109,4 +110,4 @@ The Docker image is pinned by digest in `/etc/open-dating-protocol/deploy.env`. 
 
 ## Current limits
 
-The dating Lexicons, group consent, client integration, and two independent host pilot are still drafts. A healthy PDS alone does not make Cherishly use decentralized profiles. This installer makes the hosting layer durable while those parts are built and tested.
+The dating Lexicons, group consent, client integration, and two independent host pilot are still drafts. The existing `pds.opendatingprotocol.com` pilot advertises a 5 MiB upload limit; changing this installer does not alter that running server. Apps must read each host's advertised limit and enforce the smaller of the host and record limits. A healthy PDS alone does not make Cherishly use decentralized profiles or provide video processing and playback. This installer makes the hosting layer durable while those parts are built and tested.

@@ -12,6 +12,7 @@
     "homeBase": { "type": "string", "maxLength": 160 },
     "people": { "type": "array", "minItems": 1, "maxItems": 12, "items": { "$ref": "#/$defs/person" } },
     "images": { "type": "array", "minItems": 1, "maxItems": 12, "items": { "$ref": "#/$defs/profileImage" } },
+    "videos": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "$ref": "#/$defs/profileVideo" } },
     "picture": { "$ref": "#/$defs/blob" },
     "pictureKind": { "type": "string", "maxLength": 40, "description": "Known values: photo, avatar, game-character." }
   },
@@ -22,6 +23,17 @@
         "image": { "$ref": "#/$defs/blob" },
         "kind": { "type": "string", "maxLength": 40, "description": "Known values: photo, avatar, game-character." },
         "alt": { "type": "string", "maxLength": 300 }
+      },
+      "additionalProperties": true
+    },
+    "profileVideo": {
+      "type": "object", "required": ["video", "poster", "durationMs"],
+      "properties": {
+        "video": { "$ref": "#/$defs/videoBlob" },
+        "poster": { "$ref": "#/$defs/blob" },
+        "durationMs": { "type": "integer", "minimum": 1, "maximum": 30000 },
+        "alt": { "type": "string", "maxLength": 300 },
+        "captions": { "$ref": "#/$defs/captionsBlob" }
       },
       "additionalProperties": true
     },
@@ -52,6 +64,26 @@
         "ref": { "type": "object", "required": ["$link"], "properties": { "$link": { "type": "string" } }, "additionalProperties": false },
         "mimeType": { "enum": ["image/webp", "image/jpeg", "image/png"] },
         "size": { "type": "integer", "minimum": 1, "maximum": 1048576 }
+      },
+      "additionalProperties": true
+    },
+    "videoBlob": {
+      "type": "object", "required": ["$type", "ref", "mimeType", "size"],
+      "properties": {
+        "$type": { "const": "blob" },
+        "ref": { "type": "object", "required": ["$link"], "properties": { "$link": { "type": "string" } }, "additionalProperties": false },
+        "mimeType": { "enum": ["video/mp4", "video/webm"] },
+        "size": { "type": "integer", "minimum": 1, "maximum": 16777216 }
+      },
+      "additionalProperties": true
+    },
+    "captionsBlob": {
+      "type": "object", "required": ["$type", "ref", "mimeType", "size"],
+      "properties": {
+        "$type": { "const": "blob" },
+        "ref": { "type": "object", "required": ["$link"], "properties": { "$link": { "type": "string" } }, "additionalProperties": false },
+        "mimeType": { "const": "text/vtt" },
+        "size": { "type": "integer", "minimum": 1, "maximum": 262144 }
       },
       "additionalProperties": true
     }

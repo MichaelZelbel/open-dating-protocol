@@ -1,4 +1,6 @@
 import copy
+import base64
+import hashlib
 import json
 import unittest
 from pathlib import Path
@@ -17,6 +19,7 @@ PROFILE_SCHEMA = read("spec/profile.schema.json")
 LISTING_SCHEMA = read("spec/listing.schema.json")
 COUPLE = read("spec/examples/profile.json")
 SINGLE = read("spec/examples/single-profile.json")
+VIDEO_PROFILE = read("spec/examples/video-profile.json")
 LISTING = read("spec/examples/listing.json")
 PROFILE_LEXICON = read("lexicons/com/opendatingprotocol/profile.json")
 LISTING_LEXICON = read("lexicons/com/opendatingprotocol/listing.json")
@@ -46,6 +49,34 @@ class DraftRecordTests(unittest.TestCase):
         self.assertEqual(len(SINGLE["people"]), 1)
         self.assertEqual(len(COUPLE["people"]), 2)
         self.assertTrue(all("did" not in person for person in COUPLE["people"]))
+
+    def test_short_video_example_and_limits(self):
+        self.profile.validate(VIDEO_PROFILE)
+        self.assertNotIn("videos", SINGLE)
+        item = VIDEO_PROFILE["videos"][0]
+        video = (ROOT / "fixtures/demo-clip.mp4").read_bytes()
+        self.assertEqual(video[4:8], b"ftyp")
+        self.assertEqual(item["video"]["size"], len(video))
+        cid = "b" + base64.b32encode(bytes([1, 85, 18, 32]) + hashlib.sha256(video).digest()).decode().lower().rstrip("=")
+        self.assertEqual(item["video"]["ref"]["$link"], cid)
+        self.assertEqual(PROFILE_LEXICON["defs"]["main"]["record"]["properties"]["videos"]["maxLength"], 3)
+        self.assertEqual(PROFILE_LEXICON["defs"]["profileVideo"]["properties"]["video"]["maxSize"], 16777216)
+        for change in (
+            {"durationMs": 30001},
+            {"durationMs": 0},
+            {"video": {**item["video"], "size": 16777217}},
+            {"video": {**item["video"], "mimeType": "text/plain"}},
+            {"poster": {**item["poster"], "mimeType": "video/mp4"}},
+        ):
+            invalid = copy.deepcopy(VIDEO_PROFILE)
+            invalid["videos"][0].update(change)
+            self.assertFalse(self.profile.is_valid(invalid), change)
+        missing_poster = copy.deepcopy(VIDEO_PROFILE)
+        del missing_poster["videos"][0]["poster"]
+        self.assertFalse(self.profile.is_valid(missing_poster))
+        too_many = copy.deepcopy(VIDEO_PROFILE)
+        too_many["videos"] *= 4
+        self.assertFalse(self.profile.is_valid(too_many))
 
     def test_listing_example_covers_current_cherishly_choices(self):
         self.listing.validate(LISTING)
@@ -89,6 +120,7 @@ class DraftRecordTests(unittest.TestCase):
         self.assertEqual({item["profile"]["kind"] for item in items}, {"single", "couple", "group"})
         self.assertTrue(any(len(item["imageKinds"]) > 1 for item in items))
         self.assertTrue(any(len(item["imageKinds"]) == 0 for item in items))
+        self.assertEqual([item["id"] for item in items if item.get("demoVideo")], ["03"])
         for item in items:
             self.profile.validate(item["profile"])
             listing = {

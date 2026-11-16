@@ -1,0 +1,27 @@
+{
+  "$type": "com.opendatingprotocol.profile",
+  "kind": "single",
+  "displayName": "Kit",
+  "about": "Fictional test person who likes building tiny worlds.",
+  "people": [
+    { "name": "Kit", "memberKey": "kit", "age": 26, "genders": [{ "value": "Non-binary" }] }
+  ],
+  "videos": [
+    {
+      "video": {
+        "$type": "blob",
+        "ref": { "$link": "bafkreiam2xcni2wofxi3wvsbmtr7nvzjy6vkyfzyxhtgyeh4rqbvbwbvte" },
+        "mimeType": "video/mp4",
+        "size": 30205
+      },
+      "poster": {
+        "$type": "blob",
+        "ref": { "$link": "bafkreihsrkb2o6o4dv3trzjhb7dv2cdkg3umycji7nvlvn6wpjmqwfccna" },
+        "mimeType": "image/png",
+        "size": 180
+      },
+      "durationMs": 3000,
+      "alt": "A moving geometric test pattern with no people or speech."
+    }
+  ]
+}
