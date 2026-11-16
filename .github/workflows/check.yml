@@ -18,7 +18,8 @@ jobs:
           bash install/spaces-alpha-lab.sh --help | grep -q 'synthetic-data development only'
           bash -n deploy/self-host/install.sh deploy/self-host/health.sh deploy/self-host/backup.sh deploy/self-host/verify-backup.sh
           bash -n deploy/self-host/offsite-send.sh deploy/self-host/install-offsite-sender.sh deploy/self-host/install-offsite-receiver.sh
-          bash -n deploy/self-host/install-home.sh deploy/self-host/authority-health-generic.sh
+          bash -n deploy/self-host/install-home.sh deploy/self-host/check-home-port.sh deploy/self-host/authority-health-generic.sh
+          bash tests/check-home-ports.sh
           bash deploy/self-host/install-home.sh --help | grep -q 'odp-home.env'
           python3 -m py_compile deploy/self-host/render-home-proxy.py
           node --check deploy/authority-service/create-recovery-key.mjs

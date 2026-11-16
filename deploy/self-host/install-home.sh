@@ -14,13 +14,14 @@ source "$home_config"
 ODP_PDS_PORT="${ODP_PDS_PORT:-31338}"
 ODP_AUTHORITY_EMAIL="${ODP_AUTHORITY_EMAIL:-$ODP_CONTACT_EMAIL}"
 export ODP_LAB_PLC_NETWORK ODP_LAB_PLC_HOST_URL
+source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 domain='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
 email='^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
 [[ "$ODP_PDS_HOST" =~ $domain && "$ODP_ACCOUNTS_HOST" =~ $domain && "$ODP_PDS_HOST" != "$ODP_ACCOUNTS_HOST" ]] || exit 2
 [[ "$ODP_CONTACT_EMAIL" =~ $email && "$ODP_AUTHORITY_EMAIL" =~ $email && "$ODP_EMAIL_FROM" =~ $email ]] || exit 2
 [[ "$ODP_SMTP_URL" =~ ^smtps?:// && ${#ODP_AUTHORITY_PASSWORD} -ge 32 && "$ODP_AUTHORITY_PASSWORD" != replace-with* ]] || exit 2
 [[ "$ODP_AUTHORITY_RECOVERY_DID" =~ ^did:key:z[A-Za-z0-9]{20,}$ ]] || { echo 'Use a real public did:key recovery DID.' >&2; exit 2; }
-[[ "$ODP_PDS_PORT" =~ ^[0-9]+$ ]] || exit 2
+bash "$source_dir/deploy/self-host/check-home-port.sh" "$ODP_PDS_PORT"
 if [[ -n "${ODP_LAB_PLC_NETWORK:-}" || -n "${ODP_LAB_PLC_HOST_URL:-}" ]]; then
   [[ "${ODP_LAB_PLC_NETWORK:-}" == 'odp-spaces-alpha-safe-net' &&
      "${ODP_LAB_PLC_HOST_URL:-}" =~ ^http://127\.0\.0\.1:[0-9]+$ &&
@@ -49,7 +50,6 @@ for command in docker npm node caddy python3 systemctl curl setfacl useradd; do
   command -v "$command" >/dev/null || { echo "Missing $command" >&2; exit 1; }
 done
 [[ "$(node -p 'process.versions.node.split(".")[0]')" -ge 24 ]] || { echo 'Node 24 or newer is required.' >&2; exit 1; }
-source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 config=/etc/open-dating-protocol
 pds=/opt/open-dating-protocol-pds
 app=/opt/open-dating-protocol-admission
@@ -67,6 +67,14 @@ for port in (80, 443):
     with socket.socket() as sock:
         try: sock.bind(('0.0.0.0', port))
         except OSError: raise SystemExit(f'Port {port} is occupied; use an existing proxy integration instead')
+PY
+fi
+if [[ ! -f "$config/pds.env" && ! -f /etc/systemd/system/odp-authority-service.service ]]; then
+  python3 - <<'PY'
+import socket
+with socket.socket() as sock:
+    try: sock.bind(('127.0.0.1', 31342))
+    except OSError: raise SystemExit('Account service port 31342 is occupied')
 PY
 fi
 if [[ -f "$config/pds.env" ]]; then
