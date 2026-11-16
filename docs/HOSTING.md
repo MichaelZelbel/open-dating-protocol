@@ -44,7 +44,7 @@ This gives a user a choice of AT Protocol host. It does **not** yet let Cherishl
 
 The intended pilot is two PDS hosts operated independently, each with its own domain, administrator, backups, and account users. One may be offered under a neutral Open Dating Protocol brand; the other should have a separate operator. Cherishly should accept accounts from both and from other compatible PDS hosts.
 
-The first pilot host is live at `pds.cherishly.date` on the Spaces alpha image, with no real accounts. A second independently operated host has not been installed. Installing two copies of the PDS alone does not make a working dating app. The pilot must prove account portability, access to the same profile from two clients, and what happens when one host goes away before any resilience claim is made.
+The first pilot host is live at `pds.opendatingprotocol.com` on the Spaces alpha image, with no real accounts. A second independently operated host has not been installed. Installing two copies of the PDS alone does not make a working dating app. The pilot must prove account portability, access to the same profile from two clients, and what happens when one host goes away before any resilience claim is made.
 
 If the dating space or an app's search depends on one operator, that operator needs a recovery plan. Two PDS hosts alone do not remove every possible single point of failure.
 

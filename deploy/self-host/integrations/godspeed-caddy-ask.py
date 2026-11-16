@@ -11,7 +11,7 @@ import tempfile
 
 DEFAULT_FILE = Path("/root/godspeed/.godspeed/integrated-runtime/https/Caddyfile")
 DEFAULT_SITE = Path("/etc/caddy/godspeed-addons/open-dating-protocol.caddy")
-DEFAULT_SOURCE = Path(__file__).with_name("pds.cherishly.date.caddy")
+DEFAULT_SOURCE = Path(__file__).with_name("pds.opendatingprotocol.com.caddy")
 ASK = "\ton_demand_tls {\n\t\task http://127.0.0.1:31340/\n\t}\n"
 GLOBAL = re.compile(r"\A\{\r?\n(?P<body>.*?)\r?\n\}\r?\n", re.DOTALL)
 

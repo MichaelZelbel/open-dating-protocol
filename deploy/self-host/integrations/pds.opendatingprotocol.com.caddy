@@ -1,4 +1,4 @@
-pds.cherishly.date, *.pds.cherishly.date {
+pds.opendatingprotocol.com, *.pds.opendatingprotocol.com {
   tls {
     on_demand
   }

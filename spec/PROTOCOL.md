@@ -1,72 +1,84 @@
-# Open Dating Protocol: draft 0.1
+# Open Dating Protocol: draft 0.2
 
-This draft describes how independent dating apps could share a person's dating profile while the person chooses their own AT Protocol host. It is a proposal, not an implemented or stable protocol.
+Open Dating Protocol defines records that a dating app can read from an adult's AT Protocol account. Cherishly can be the first client, but the record types are not Cherishly's database. This is a draft for permissioned Spaces data. The Lexicons in `lexicons/com/opendatingprotocol/` are not published or validated against the December 2026 Spaces beta.
 
-## Goals
+## What is portable
 
-1. A person chooses their AT Protocol account host and can use the same dating profile with more than one participating app.
-2. Each app can offer its own matching, community, and moderation without taking ownership of the source profile.
-3. A person can stop sharing a profile and move their account to another compatible host.
-4. Sensitive dating information is not placed in the public AT Protocol repository or firehose.
+In a dating Space, an account writes one `com.opendatingprotocol.profile` record at the key `self`. It describes one adult, a couple, or a group. The same account may write several `com.opendatingprotocol.listing` records in that Space, each expressing a different way to meet people. A listing points to that account's profile record in the same Space. This matches Cherishly's account plus its multiple visible profiles.
 
-## Roles
+The proposed Space type is `com.opendatingprotocol.datingSpace` in [`dating-space.proposal.json`](dating-space.proposal.json). A Space record URI includes the authority, Space type and key, author, collection, and record key. It is not the public-repository form `at://authorDid/collection/key`. For example, a profile URI has this shape:
 
-- **Person:** controls an AT Protocol account identified by a DID.
-- **PDS:** hosts that person's account and, once supported, their permissioned Spaces records.
-- **Space authority:** the DID that controls a space. Its PDS can keep a member list and grant access. A space can also delegate access decisions to a managing app.
-- **Writer list:** the space authority's `listWriters` method lists accounts with records in the space. It is the starting point for discovery, not a dating search engine.
-- **Optional app index:** an app may build richer search and matching from records it is allowed to read. No single index run by this project is required.
-- **Client:** an app such as Cherishly that reads and edits records with the person's permission.
+```text
+at://{authorityDid}/space/com.opendatingprotocol.datingSpace/{spaceKey}/{authorDid}/com.opendatingprotocol.profile/self
+```
 
-A standard Spaces-capable PDS can host the authority for a basic member space. No one needs a special PDS build merely to use an Open Dating Protocol client once their host supports the needed Spaces features.
+The Space authority and its access policy are not fixed by this record draft. Two apps can reuse a profile when both are authorized to read the same Space. Writing the same fields into two unrelated Spaces does not create automatic synchronization. The proposed Space type follows the current [Spaces proposal](https://github.com/bluesky-social/proposals/blob/main/0016-permissioned-data/README.md); the current Lexicon builder does not yet accept `type: space`, so the declaration stays outside `lexicons/` until the beta tooling supports it.
 
-## Profile record
+The account DID and record URI identify the owner and record. The hosting PDS and dating app do not become the owner. A couple or group may be represented by one account, as Cherishly does today. A person's `did` inside `people` is optional. It is a link to an identity, not proof of consent, ownership, or verification. The account holder can edit or delete the group record. A represented person without control of that account cannot independently delete it through AT Protocol. Clients must not claim otherwise, and must provide a way to report or challenge an unwanted representation.
 
-The [draft schema](profile.schema.json) covers the smallest useful profile: display name, introduction, broad region, languages, interests, relationship intent, and whether it represents one person or a group. The [example](examples/profile.json) uses fictional data. Exact field names and AT Protocol Lexicons may change after the Spaces beta.
+These records are for permissioned Spaces. Do not write them to a public AT Protocol repository or firehose. Exact location, date of birth, identity documents, age-check details, private messages, and contact details are outside this draft. `age` is optional and must be kept current by the writer; `0` or an unknown age is omitted. The Spaces beta's handling of blobs, sharing, revocation, and migration must be tested before real use.
 
-The record lives under the account that writes it. The author DID, not a client account ID or PDS hostname, identifies the owner. Clients must preserve unknown optional fields when editing a profile so they do not erase another client's data.
+## How Cherishly maps today
 
-Exact location, legal name, date of birth, identity documents, age verification results, private messages, and contact details are outside this profile draft. A client must not put them in a public record as a shortcut. Age checks and private messaging need separate designs.
+| Cherishly field | Portable record | Treatment |
+| --- | --- | --- |
+| `Household.id` | Profile record URI | Do not expose or depend on a Cherishly database ID. |
+| `kind`, `display_name`, `about`, `home_base` | Profile `kind`, `displayName`, `about`, `homeBase` | Keep the user's text. A broad home area is permitted; precise location is not part of the profile. |
+| `people[]`: name, age, genders, pronouns, orientation, boundaries, interests | Profile `people[]` | Each person has an optional stable `memberKey`; an optional DID may link their own account. Cherishly string arrays become `{ "value": "..." }` terms. |
+| `picture`, `picture_kind` | Profile `picture`, `pictureKind` | Upload the image into the owner's PDS as a blob. Do not put a Cherishly or Supabase image URL in the portable record. |
+| Each `Light.id` and `household_id` | Listing record URI and `profile` Space record URI | One profile can have several listings. A listing must point to a profile in the same Space, written by the same account. |
+| `meet`, `couple_mix`, `open_to`, `where` | Listing `meet`, `coupleMix`, `openTo`, `where` | Values become term objects. Existing Cherishly values can be mapped without dropping any choice. Unknown terms remain displayable and must not be guessed for matching. |
+| `city`, `radius_km`, `other_vr`, `game`, `headline`, `note`, `boundaries`, `when`, `status` | Corresponding listing fields | `when` becomes `timing`; `on` means visible to permitted readers and `off` means hidden by compliant clients. |
+| `verified`, `last_active`, `joined`, `example`, `written_by`, `posted_via`, `last_confirmed_at` | No portable profile field | These are service claims, workflow state, or derived activity. Verification needs a separate issuer-backed design. |
+| Likes, matches, chats, blocks, reports, assistant permissions | No portable profile field | Apps keep these under their own rules. A future shared feature would need its own record type and access design. |
 
-## Group profiles
+`kind` currently uses `single`, `couple`, or `group`. For those values, writers use one, two, or at least two `people` respectively. Cherishly currently supports up to five people; the draft allows more, so Cherishly may decline a larger group without deleting or rewriting its source record. `pictureKind` currently recognizes `photo`, `avatar`, and `game-character`.
 
-A group profile may represent a couple or a larger group. Each represented adult must actively agree before the group profile is shown. Revoking that agreement must hide the group profile until it is corrected. The mechanism for recording consent, handling a departing member, and moving a group profile between hosts is unresolved; group profiles must not go live on the strength of this draft alone.
+For standardized choice values, use lower-case kebab-case in these records. For example, Cherishly's `in_person`, `woman_man`, and `talk_flirt` become `in-person`, `woman-man`, and `talk-flirt`; the reverse mapping restores its current values. A person's chosen gender words, interests, and written boundaries keep their original spelling and case. This conversion is mechanical and must not guess at an unfamiliar value.
 
-## Access and discovery
+`timing.kind` currently recognizes `open`, `now`, and `window`. `now` needs `until`; `window` needs `from` and `to`; `open` needs neither. Clients must handle unfamiliar kinds safely. A listing whose `status` is `off`, or whose time has ended, must not be shown in Browse. A client may apply its own matching and safety policy without altering the source record.
 
-Profiles are intended for permissioned Spaces records, not public AT Protocol records. A client must request access through the space authority and the account holder where required. It must show who can see the profile and let the person stop sharing it. Search results may show only records the requester is allowed to read. The space authority's `listWriters` method can provide a raw list; an app may build its own search on top.
+Only the link to its profile is required by the listing Lexicon. Cherishly writes all of the fields its current matching needs, as the example shows. An absent `meet`, `openTo`, or `where` means **unspecified**, not "anyone" or "everywhere". An absent or unfamiliar `status` must not be treated as `on`; an absent or unfamiliar `timing` must not imply immediate availability. A client may decline to show an incomplete listing in its own Browse without deleting it or narrowing its source record. An absent headline may be displayed using the linked profile's name, if the client chooses.
 
-A dating app can reject or hide profiles under its own safety rules. That does not change the person's source record. A service may keep the minimum temporary index needed for discovery, but it must not treat that copy as the canonical profile.
+## Shared vocabulary and future fields
 
-## Portability and deletion
+The fields above have shared meanings. Term arrays contain objects with a `value` string so a later optional label or context can be added without changing the array's element type. Open Dating Protocol documents common values used by its clients. A service-specific value should use that service's NSID, such as `com.example.preference.slowDating`, to avoid collisions. Matching on unfamiliar terms is an app decision; clients must not silently equate two different values.
 
-Participating clients must use AT Protocol identity and record addresses rather than lock a profile to one app's user ID. They must support accounts on compatible PDS hosts, not only hosts run by Cherishly or the protocol project.
+| Field | Current shared values |
+| --- | --- |
+| `where` | `in-person`, `vrchat`, `resonite`, `chilloutvr`, `second-life`, `other-vr`, `game`, `call` |
+| `openTo` | `friendship`, `talk-flirt`, `dating`, `casual`, `serious`, `meet-couple`, `group-fun`, `social`, `flirting`, `soft-swap`, `full-swap`, `same-room`, `invite-single` |
+| `coupleMix` | `woman-man`, `two-women`, `two-men` |
+| `meet` | `couples`, `groups`, `Another word`, or a person's exact chosen gender word. This draft does not impose a gender hierarchy or equivalence rule. |
 
-When an owner deletes a profile or revokes access, participating clients must stop serving it and purge their indexes and caches. They must reconcile when offline and document any retention needed for safety or law. This is a rule for compliant clients, not a technical guarantee that all copies vanish. A client that has already downloaded data, a screenshot, or a backup may retain a copy. Access revocation may also take time to propagate; the beta's actual behavior must be measured before promises are made.
+`boundaries` and `interests` are the writer's own words, not matching codes. `meet`, `openTo`, and `where` describe a person's wishes; the draft does not require two apps to use the same matching algorithm. More shared term meanings need agreement and examples before an interoperability claim.
 
-Moving an AT Protocol account between PDS hosts should preserve its DID and records when the relevant migration path and backup are available. Availability after an abrupt host failure cannot be promised without verified backups and recovery.
+After publication, a shared field may be added only as **optional**. Existing field names, types, constraints, and meanings stay stable. A client that edits a record it did not create must read the latest record and preserve fields it does not understand, including optional fields added later. It must not rebuild the record from only the fields in its own form. Unknown fields can be carried through, but adding arbitrary private fields directly to a shared record is discouraged because names can collide later.
 
-## Interoperability and versioning
+An app's own fields belong in a separate record type under its own domain namespace, linked to the shared profile or listing URI. Such records do not require changing Open Dating Protocol. A new required field, renamed field, changed type or meaning, or incompatible access model requires a new Lexicon NSID and a migration plan. The current `com.opendatingprotocol.*` Lexicons are unpublished drafts and may still change before the first public version.
 
-1. A compatible client must accept accounts from any PDS that supports the required AT Protocol and Spaces features.
-2. A compatible client must read the same profile fields with the same meaning, regardless of which client wrote them.
-3. Optional fields are allowed. A client must ignore unfamiliar optional fields and preserve them when editing.
-4. A breaking change requires a new protocol version and a migration path.
-5. The final record names must use AT Protocol Lexicons under a domain controlled by the neutral protocol project. This draft does not claim a namespace we do not own.
+The included JSON Schemas are design aids for the examples and Cherishly mapping. Their `additionalProperties: true` accepts future data during testing; it is not the extension policy and does not make another client understand an unknown field. The Lexicons define the intended network record shapes and their string limits count UTF-8 bytes; JSON Schema string limits do not.
 
-## Work needed before version 1
+## Access, portability, and removal
 
-- Validate Spaces beta behavior, schema syntax, access revocation, and account migration against the released implementation.
-- Choose a neutral domain and register namespaced Lexicons.
-- Define group-member consent and revocation.
-- Define photo storage and removal without exposing sensitive data publicly.
-- Choose an initial Spaces policy and show two independent clients reading the same profile. Decide whether richer search needs an app index.
-- Test two independent PDS hosts and two independent clients on the same profile.
-- Set retention and safety rules that a real service can enforce.
+The space authority decides who can read a Space. A Spaces-capable PDS can host a basic authority and list the accounts that wrote in a Space. Each dating app may build its own search from records it is allowed to read. No single Open Dating Protocol search service is required.
 
-## Upstream references
+Spaces grant read access at the Space boundary, not per field or per profile. Any client authorized to read a dating Space can receive the records in it. A future field that needs a narrower audience belongs in another Space or another access design, not merely a new optional field in this record.
 
-- [AT Protocol Lexicons](https://atproto.com/specs/lexicon)
-- [AT Protocol self-hosting](https://atproto.com/guides/self-hosting)
+Clients use account DIDs and AT record URIs, and accept compatible accounts from independently operated PDS hosts. When a writer deletes a profile or listing, or access is revoked, compliant clients stop serving it and purge their own indexes and caches. Deletion cannot erase screenshots, backups, or copies already made by another party. Access revocation and account migration must be measured against the Spaces beta before a stronger promise is made.
+
+## Work before a public version
+
+- Validate both Lexicons and the examples with the official tools, then publish them under `opendatingprotocol.com` after the schema is stable.
+- Test the Spaces beta with a real profile, multiple listings, image blobs, two clients, and two independent PDS hosts.
+- Define cross-client vocabulary for matching terms and a safe policy for unfamiliar values.
+- Prove profile migration, access withdrawal, and client cache purging with test accounts.
+- Decide how a represented person can challenge or remove unwanted group-profile information, and how independent age or identity checks would be attested.
+- Set retention and safety rules for clients before any real dating data is stored.
+
+## References
+
+- [AT Protocol Lexicon specification](https://atproto.com/specs/lexicon)
+- [AT Protocol Lexicon style guide](https://atproto.com/guides/lexicon-style-guide)
 - [Spaces public beta schedule](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta)
 - [Spaces proposal](https://github.com/bluesky-social/proposals/blob/main/0016-permissioned-data/README.md)

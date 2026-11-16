@@ -1,0 +1,47 @@
+{
+  "lexicon": 1,
+  "id": "com.opendatingprotocol.profile",
+  "description": "Draft portable dating profile owned by one AT Protocol account, which may represent one or several adults.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "The account's portable dating profile. Keep it in a permissioned Space, never a public repository.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "required": ["kind", "displayName", "people"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "Who this account represents; readers must handle unfamiliar values.",
+            "knownValues": ["single", "couple", "group"],
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "displayName": { "type": "string", "minLength": 1, "maxLength": 160 },
+          "about": { "type": "string", "maxLength": 2000 },
+          "homeBase": { "type": "string", "description": "Broad location only; precise location is not part of this record.", "maxLength": 160 },
+          "people": { "type": "array", "items": { "type": "ref", "ref": "#person" }, "minLength": 1, "maxLength": 12 },
+          "picture": { "type": "blob", "accept": ["image/webp", "image/jpeg", "image/png"], "maxSize": 1048576 },
+          "pictureKind": { "type": "string", "knownValues": ["photo", "avatar", "game-character"], "maxLength": 40 }
+        }
+      }
+    },
+    "person": {
+      "type": "object",
+      "description": "One adult represented by the account. A linked DID is optional and does not attest to consent.",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "memberKey": { "type": "string", "description": "Stable key within this profile, independent of any service database ID.", "minLength": 1, "maxLength": 80 },
+        "did": { "type": "string", "format": "did" },
+        "age": { "type": "integer", "minimum": 18, "maximum": 120 },
+        "genders": { "type": "array", "items": { "type": "ref", "ref": "com.opendatingprotocol.defs#term" } },
+        "pronouns": { "type": "string", "maxLength": 80 },
+        "orientation": { "type": "string", "maxLength": 120 },
+        "boundaries": { "type": "array", "items": { "type": "ref", "ref": "com.opendatingprotocol.defs#term" } },
+        "interests": { "type": "array", "items": { "type": "ref", "ref": "com.opendatingprotocol.defs#term" } }
+      }
+    }
+  }
+}

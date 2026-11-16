@@ -4,7 +4,9 @@ This is the long-lived server layout for an Open Dating Protocol host. It runs t
 
 The PDS itself can host a Space and its basic membership rules. It can list accounts that have written in a Space. Open Dating Protocol adds shared dating record rules. Each dating app may build its own matching and search; there is no required central dating index.
 
-**Pilot status, 16 November 2026:** The first host, `pds.cherishly.date`, runs this layout on AX41 with public HTTPS and the Godspeed Caddy adapter. Its PDS and Spaces endpoints respond, local backup restore and watchdog recovery have been checked, and the old disposable lab was removed. There are no real accounts. The Spaces image remains alpha, so this host is for synthetic testing only. A second independent host is still planned.
+**Pilot status, 16 November 2026:** The first host is live at `pds.opendatingprotocol.com` on AX41. It runs this layout with public HTTPS and the Godspeed Caddy adapter. Its PDS and Spaces endpoints respond, and backup restore and watchdog recovery were checked. There are no real accounts. The Spaces image remains alpha, so this host is for synthetic testing only. A second independent host is still planned.
+
+This pilot's public contact is `support@opendatingprotocol.com`, which currently forwards to the existing support inbox. A new independently operated host uses its own hostname and contact.
 
 ## What the installer does
 
@@ -74,14 +76,14 @@ Point both `pds.example.org` and `*.pds.example.org` A records at the server's p
 
 ### AX41 with Godspeed's Caddy
 
-Godspeed regenerates its Caddyfile. The narrow [adapter](integrations/godspeed-caddy-ask.py) adds the TLS permission rule to that file's global block and installs the [site snippet](integrations/pds.cherishly.date.caddy) at `/etc/caddy/godspeed-addons/open-dating-protocol.caddy`. It routes the PDS hostname and account subdomains to port 31338. Install the adapter and snippet source in a root-owned path and run the adapter as an `ExecStartPre` for `godspeed-https.service`, so it runs after each regeneration. If Godspeed changes its global block, the adapter disables only the dating site snippet and lets Godspeed's own site start. Check a temporary copy and validate the full Caddyfile before changing the live proxy. This environment-specific step is separate from the PDS installer.
+Godspeed regenerates its Caddyfile. The narrow [adapter](integrations/godspeed-caddy-ask.py) adds the TLS permission rule to that file's global block and installs the [site snippet](integrations/pds.opendatingprotocol.com.caddy) at `/etc/caddy/godspeed-addons/open-dating-protocol.caddy`. It routes the PDS hostname and account subdomains to port 31338. Install the adapter and snippet source in a root-owned path and run the adapter as an `ExecStartPre` for `godspeed-https.service`, so it runs after each regeneration. If Godspeed changes its global block, the adapter disables only the dating site snippet and lets Godspeed's own site start. Check a temporary copy and validate the full Caddyfile before changing the live proxy. This environment-specific step is separate from the PDS installer.
 
 After that validation, install the [systemd drop-in](integrations/godspeed-https-odp.conf) with the two integration files and restart Godspeed's proxy:
 
 ```sh
 sudo install -d -m 0755 /opt/open-dating-protocol-pds/integrations /etc/systemd/system/godspeed-https.service.d
 sudo install -m 0755 deploy/self-host/integrations/godspeed-caddy-ask.py /opt/open-dating-protocol-pds/integrations/
-sudo install -m 0644 deploy/self-host/integrations/pds.cherishly.date.caddy /opt/open-dating-protocol-pds/integrations/
+sudo install -m 0644 deploy/self-host/integrations/pds.opendatingprotocol.com.caddy /opt/open-dating-protocol-pds/integrations/
 sudo install -m 0644 deploy/self-host/integrations/godspeed-https-odp.conf /etc/systemd/system/godspeed-https.service.d/odp.conf
 sudo systemctl daemon-reload
 sudo systemctl restart godspeed-https.service

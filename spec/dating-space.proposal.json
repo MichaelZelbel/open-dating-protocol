@@ -1,0 +1,17 @@
+{
+  "lexicon": 1,
+  "id": "com.opendatingprotocol.datingSpace",
+  "description": "Proposed Space type for permissioned dating profiles and listings. Revalidate against the Spaces beta before publishing.",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "A permissioned Space containing dating profiles and their listings.",
+      "key": "any",
+      "title": "Open Dating Protocol",
+      "collections": [
+        "com.opendatingprotocol.profile",
+        "com.opendatingprotocol.listing"
+      ]
+    }
+  }
+}

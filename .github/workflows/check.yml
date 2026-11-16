@@ -26,7 +26,19 @@ jobs:
       - name: Parse draft profile files
         run: |
           python3 -m json.tool spec/profile.schema.json >/dev/null
+          python3 -m json.tool spec/listing.schema.json >/dev/null
+          python3 -m json.tool spec/dating-space.proposal.json >/dev/null
           python3 -m json.tool spec/examples/profile.json >/dev/null
+          python3 -m json.tool spec/examples/single-profile.json >/dev/null
+          python3 -m json.tool spec/examples/listing.json >/dev/null
+          python3 -m json.tool lexicons/com/opendatingprotocol/defs.json >/dev/null
+          python3 -m json.tool lexicons/com/opendatingprotocol/profile.json >/dev/null
+          python3 -m json.tool lexicons/com/opendatingprotocol/listing.json >/dev/null
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate draft Lexicons with the AT Protocol builder
+        run: npx --yes @atproto/lex@0.4.8 build --lexicons lexicons --out /tmp/odp-lexicon-build
       - name: Validate the draft profile example and boundaries
         run: |
           python3 -m pip install 'jsonschema==4.25.1'

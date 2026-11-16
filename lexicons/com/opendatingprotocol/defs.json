@@ -1,0 +1,15 @@
+{
+  "lexicon": 1,
+  "id": "com.opendatingprotocol.defs",
+  "description": "Shared draft types for Open Dating Protocol records.",
+  "defs": {
+    "term": {
+      "type": "object",
+      "description": "An open vocabulary term. Standard terms are documented by Open Dating Protocol; other services use their own NSID as the value.",
+      "required": ["value"],
+      "properties": {
+        "value": { "type": "string", "minLength": 1, "maxLength": 120 }
+      }
+    }
+  }
+}

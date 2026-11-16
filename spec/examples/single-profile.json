@@ -1,0 +1,16 @@
+{
+  "$type": "com.opendatingprotocol.profile",
+  "kind": "single",
+  "displayName": "Alex",
+  "about": "I like thoughtful conversations and walks.",
+  "people": [
+    {
+      "name": "Alex",
+      "memberKey": "alex",
+      "age": 28,
+      "genders": [{ "value": "Non-binary" }],
+      "boundaries": [{ "value": "talk-first" }],
+      "interests": [{ "value": "hiking" }]
+    }
+  ]
+}

@@ -1,32 +1,86 @@
+import copy
 import json
 import unittest
 from pathlib import Path
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMA = json.loads((ROOT / "spec/profile.schema.json").read_text(encoding="utf-8"))
-EXAMPLE = json.loads((ROOT / "spec/examples/profile.json").read_text(encoding="utf-8"))
 
 
-class DraftProfileTests(unittest.TestCase):
+def read(path):
+    return json.loads((ROOT / path).read_text(encoding="utf-8"))
+
+
+PROFILE_SCHEMA = read("spec/profile.schema.json")
+LISTING_SCHEMA = read("spec/listing.schema.json")
+COUPLE = read("spec/examples/profile.json")
+SINGLE = read("spec/examples/single-profile.json")
+LISTING = read("spec/examples/listing.json")
+PROFILE_LEXICON = read("lexicons/com/opendatingprotocol/profile.json")
+LISTING_LEXICON = read("lexicons/com/opendatingprotocol/listing.json")
+DEFS_LEXICON = read("lexicons/com/opendatingprotocol/defs.json")
+SPACE_PROPOSAL = read("spec/dating-space.proposal.json")
+
+
+class DraftRecordTests(unittest.TestCase):
     def setUp(self):
-        self.validator = Draft202012Validator(SCHEMA)
+        self.profile = Draft202012Validator(PROFILE_SCHEMA, format_checker=FormatChecker())
+        self.listing = Draft202012Validator(LISTING_SCHEMA, format_checker=FormatChecker())
 
-    def test_schema_is_valid(self):
-        Draft202012Validator.check_schema(SCHEMA)
+    def test_design_schemas_are_valid(self):
+        Draft202012Validator.check_schema(PROFILE_SCHEMA)
+        Draft202012Validator.check_schema(LISTING_SCHEMA)
 
-    def test_example_is_valid(self):
-        self.validator.validate(EXAMPLE)
+    def test_single_and_couple_examples_are_valid_without_member_dids(self):
+        self.profile.validate(SINGLE)
+        self.profile.validate(COUPLE)
+        self.assertEqual(len(SINGLE["people"]), 1)
+        self.assertEqual(len(COUPLE["people"]), 2)
+        self.assertTrue(all("did" not in person for person in COUPLE["people"]))
 
-    def test_group_requires_member_dids(self):
-        group = {**EXAMPLE, "kind": "group"}
-        self.assertFalse(self.validator.is_valid(group))
+    def test_listing_example_covers_current_cherishly_choices(self):
+        self.listing.validate(LISTING)
+        for field in ("meet", "coupleMix", "openTo", "where", "city", "radiusKm", "headline", "note", "boundaries", "timing", "status"):
+            self.assertIn(field, LISTING)
 
-    def test_person_cannot_claim_group_members(self):
-        person = {**EXAMPLE, "memberDids": ["did:plc:alice", "did:plc:bob"]}
-        self.assertFalse(self.validator.is_valid(person))
+    def test_other_clients_can_write_a_sparse_listing(self):
+        self.listing.validate({"$type": "com.opendatingprotocol.listing", "profile": LISTING["profile"]})
+        self.assertEqual(LISTING_LEXICON["defs"]["main"]["record"]["required"], ["profile"])
+
+    def test_invalid_age_and_non_space_pointer_are_rejected(self):
+        minor = copy.deepcopy(SINGLE)
+        minor["people"][0]["age"] = 17
+        self.assertFalse(self.profile.is_valid(minor))
+        bad_pointer = {**LISTING, "profile": "https://example.com/profile"}
+        self.assertFalse(self.listing.is_valid(bad_pointer))
+
+    def test_unknown_optional_fields_are_accepted_by_draft_schema(self):
+        extended = {**SINGLE, "futureSharedField": {"value": "sample"}}
+        self.profile.validate(extended)
+
+    def test_lexicons_and_design_schemas_name_the_same_fields(self):
+        self.assertEqual(PROFILE_LEXICON["id"], "com.opendatingprotocol.profile")
+        self.assertEqual(LISTING_LEXICON["id"], "com.opendatingprotocol.listing")
+        self.assertEqual(DEFS_LEXICON["id"], "com.opendatingprotocol.defs")
+        self.assertEqual(SPACE_PROPOSAL["id"], "com.opendatingprotocol.datingSpace")
+        self.assertEqual(SPACE_PROPOSAL["defs"]["main"]["type"], "space")
+        self.assertEqual(set(SPACE_PROPOSAL["defs"]["main"]["collections"]), {PROFILE_LEXICON["id"], LISTING_LEXICON["id"]})
+        self.assertEqual(PROFILE_LEXICON["defs"]["main"]["key"], "literal:self")
+        self.assertEqual(LISTING_LEXICON["defs"]["main"]["key"], "tid")
+        for schema, lexicon in ((PROFILE_SCHEMA, PROFILE_LEXICON), (LISTING_SCHEMA, LISTING_LEXICON)):
+            self.assertEqual(
+                set(schema["properties"]) - {"$type"},
+                set(lexicon["defs"]["main"]["record"]["properties"]),
+            )
+
+    def test_no_mandatory_group_identity_or_app_claims(self):
+        person = PROFILE_LEXICON["defs"]["person"]
+        self.assertNotIn("did", person.get("required", []))
+        self.assertNotIn("memberDids", PROFILE_LEXICON["defs"]["main"]["record"]["properties"])
+        for app_only in ("verified", "lastActive", "joined", "example", "messages", "likes"):
+            self.assertNotIn(app_only, PROFILE_LEXICON["defs"]["main"]["record"]["properties"])
 
 
 if __name__ == "__main__":

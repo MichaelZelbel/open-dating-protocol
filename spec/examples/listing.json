@@ -1,0 +1,15 @@
+{
+  "$type": "com.opendatingprotocol.listing",
+  "profile": "at://did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/space/com.opendatingprotocol.datingSpace/main/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/com.opendatingprotocol.profile/self",
+  "headline": "An hour of honest talk",
+  "note": "We would like to meet another couple at a pace everyone likes.",
+  "meet": [{ "value": "couples" }],
+  "coupleMix": [{ "value": "woman-man" }],
+  "openTo": [{ "value": "friendship" }, { "value": "flirting" }],
+  "where": [{ "value": "vrchat" }, { "value": "in-person" }],
+  "city": "Hamburg",
+  "radiusKm": 50,
+  "boundaries": [{ "value": "talk-first" }],
+  "timing": { "kind": "open" },
+  "status": "on"
+}

@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Open Dating Protocol listing draft",
+  "description": "Design aid for com.opendatingprotocol.listing, a dating wish belonging to one profile.",
+  "type": "object",
+  "required": ["$type", "profile"],
+  "properties": {
+    "$type": { "const": "com.opendatingprotocol.listing" },
+    "profile": { "type": "string", "pattern": "^at://did:[^/]+/space/com\\.opendatingprotocol\\.datingSpace/[^/]+/did:[^/]+/com\\.opendatingprotocol\\.profile/self$" },
+    "headline": { "type": "string", "minLength": 1, "maxLength": 160 },
+    "note": { "type": "string", "maxLength": 800 },
+    "meet": { "type": "array", "items": { "$ref": "#/$defs/term" } },
+    "coupleMix": { "type": "array", "items": { "$ref": "#/$defs/term" } },
+    "openTo": { "type": "array", "items": { "$ref": "#/$defs/term" } },
+    "where": { "type": "array", "items": { "$ref": "#/$defs/term" } },
+    "city": { "type": "string", "maxLength": 160 },
+    "radiusKm": { "type": "integer", "minimum": 1, "maximum": 500 },
+    "otherVr": { "type": "string", "maxLength": 160 },
+    "game": { "type": "string", "maxLength": 160 },
+    "boundaries": { "type": "array", "items": { "$ref": "#/$defs/term" } },
+    "timing": {
+      "type": "object", "required": ["kind"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1, "maxLength": 40, "description": "Known values: open, now, window." },
+        "from": { "type": "string", "format": "date-time" },
+        "to": { "type": "string", "format": "date-time" },
+        "until": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": true
+    },
+    "status": { "type": "string", "minLength": 1, "maxLength": 40, "description": "Known values: on, off." },
+    "createdAt": { "type": "string", "format": "date-time" }
+  },
+  "$defs": {
+    "term": {
+      "type": "object", "required": ["value"],
+      "properties": { "value": { "type": "string", "minLength": 1, "maxLength": 120 } },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

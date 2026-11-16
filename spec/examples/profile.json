@@ -1,10 +1,29 @@
 {
-  "protocolVersion": "0.1-draft",
-  "kind": "person",
-  "displayName": "Alex",
-  "about": "I like thoughtful conversations and long walks.",
-  "relationshipIntent": "Open to dating and friendship",
-  "region": "Berlin area",
-  "languages": ["en", "de"],
-  "interests": ["hiking", "music"]
+  "$type": "com.opendatingprotocol.profile",
+  "kind": "couple",
+  "displayName": "Mara & Jonas",
+  "about": "We like long conversations and meeting slowly.",
+  "homeBase": "Hamburg area",
+  "people": [
+    {
+      "name": "Mara",
+      "memberKey": "mara",
+      "age": 29,
+      "genders": [{ "value": "Woman" }],
+      "pronouns": "she/her",
+      "orientation": "bi",
+      "boundaries": [{ "value": "talk-first" }],
+      "interests": [{ "value": "music" }]
+    },
+    {
+      "name": "Jonas",
+      "memberKey": "jonas",
+      "age": 31,
+      "genders": [{ "value": "Man" }],
+      "pronouns": "he/him",
+      "boundaries": [{ "value": "talk-first" }],
+      "interests": [{ "value": "hiking" }]
+    }
+  ],
+  "pictureKind": "avatar"
 }
