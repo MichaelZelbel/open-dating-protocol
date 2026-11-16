@@ -14,12 +14,14 @@ cp -p "$site" "$backup/site.caddy"
 rollback() {
   cp -p "$backup/source.caddy" "$source"
   cp -p "$backup/site.caddy" "$site"
-  "$caddy" reload --config "$config" --adapter caddyfile || true
+  systemctl restart godspeed-https || true
 }
 trap rollback ERR
 install -m 0644 "$candidate" "$source"
 install -m 0644 "$candidate" "$site"
 "$caddy" validate --config "$config" --adapter caddyfile
-"$caddy" reload --config "$config" --adapter caddyfile
+systemctl restart godspeed-https
+systemctl is-active --quiet godspeed-https
+curl --fail --silent --show-error https://pds.opendatingprotocol.com/xrpc/_health >/dev/null
 trap - ERR
 printf 'Proxy updated; rollback copy: %s\n' "$backup"
