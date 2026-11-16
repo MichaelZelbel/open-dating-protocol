@@ -69,7 +69,7 @@ for port in (80, 443):
         except OSError: raise SystemExit(f'Port {port} is occupied; use an existing proxy integration instead')
 PY
 fi
-if [[ ! -f "$config/pds.env" && ! -f /etc/systemd/system/odp-authority-service.service ]]; then
+if [[ ! -f "$config/pds.env" ]]; then
   python3 - <<'PY'
 import socket
 with socket.socket() as sock:
