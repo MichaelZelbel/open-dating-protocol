@@ -27,6 +27,14 @@ case "$state:$health" in
        curl --silent --fail --max-time 3 "http://127.0.0.1:${port}/xrpc/_health" >/dev/null; then
       space_reply="$(curl --silent --max-time 3 "http://127.0.0.1:${port}/xrpc/com.atproto.space.getRepo" 2>/dev/null || true)"
       if [[ "$space_reply" == *'Invalid com.atproto.space.getRepo params'* ]]; then
+        if [[ -f /etc/open-dating-protocol/offsite-backup.env ]]; then
+          marker=/var/lib/open-dating-protocol/offsite-last-success
+          timestamp="$(cat "$marker" 2>/dev/null || true)"
+          if [[ ! "$timestamp" =~ ^[0-9]+$ ]] || (( $(date -u +%s) - timestamp > 172800 )); then
+            echo 'The encrypted off-host backup has not succeeded within 48 hours.' >&2
+            exit 1
+          fi
+        fi
         exit 0
       fi
     fi
