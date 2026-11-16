@@ -1,0 +1,53 @@
+# Host an AT Protocol account server
+
+This guide installs a **standard Personal Data Server (PDS)**. It does not install a dating service, a Spaces authority, or the Spaces alpha. A PDS can join the existing AT Protocol network now. Permissioned dating profiles must wait for the Spaces public beta and software built against it.
+
+## What the server needs
+
+The [official PDS guide](https://github.com/bluesky-social/pds#self-hosting-a-pds) calls for Ubuntu 22.04, 24.04, or 26.04, or Debian 11, 12, or 13; a public IPv4 address; a public domain name; and inbound TCP ports 80 and 443. The reference setup expects those ports to be free and uses Caddy for HTTPS. The official recommendation is at least 1 GB RAM, one CPU core, and 20 GB SSD for a small host.
+
+For a home server, point both the server name and a wildcard DNS record at the home's public IPv4 address. Forward ports 80 and 443 from the router to that server. If the connection uses carrier-grade NAT or blocks inbound traffic, the standard install cannot be reached directly; a VPS with public IPv4 is the simpler pilot. Do not open the server before deciding how you will back up its `/pds` data and keys.
+
+Example DNS, replacing `pds.example.org` and the address with your own:
+
+| Name | Type | Value |
+| --- | --- | --- |
+| `pds.example.org` | A | your public IPv4 |
+| `*.pds.example.org` | A | your public IPv4 |
+
+## Install
+
+Copy or clone this private repository onto the Linux server, then run:
+
+```sh
+bash install/install-pds.sh --check
+bash install/install-pds.sh --verify-source
+bash install/install-pds.sh --install
+```
+
+The wrapper downloads the official PDS installer from a fixed upstream commit and checks its SHA-256 hash before running it. The official installer is interactive. It asks for the public domain and email addresses, and can create an account. It installs Docker, the PDS, Caddy, and a system service as needed. The official compose file and container tags follow upstream updates, so the wrapper does not freeze every binary version.
+
+The wrapper refuses an existing `/pds` directory or `pds.service`; it is for a first install, not an update. Keep the administrator secrets and account recovery material out of this repository.
+
+## Connect to the existing network
+
+There is no separate Open Dating Protocol network to register with. A publicly reachable standard PDS federates with the AT Protocol network. After installation:
+
+1. Check `https://pds.example.org/xrpc/_health` from outside the home network. It should return a JSON version.
+2. Confirm that HTTPS and the repository WebSocket work. The [official guide](https://github.com/bluesky-social/pds#verifying-that-your-pds-is-online-and-accessible) gives the WebSocket check.
+3. Create an account on the PDS, or migrate an existing account using the [official migration guide](https://atproto.com/guides/account-migration). Never wipe a live PDS and recreate its accounts as an update.
+4. Keep the PDS current with the [official update path](https://github.com/bluesky-social/pds#updating-your-pds) and back up `/pds`.
+
+This gives a user a choice of AT Protocol host. It does **not** yet let Cherishly or another dating client read a private Open Dating Protocol profile. That requires the Spaces beta, a completed record format, and a dating service that issues access and indexes profiles.
+
+## Two-host pilot
+
+The intended pilot is two PDS hosts operated independently, each with its own domain, administrator, backups, and account users. One may be offered under a neutral Open Dating Protocol brand; the other should have a separate operator. Cherishly should accept accounts from both and from other compatible PDS hosts.
+
+Neither host is deployed by this repository today. The dating authority and index are also not deployed. Installing two copies of the PDS alone does not make a working decentralized dating service. The pilot must prove account portability, access to the same profile from two clients, and what happens when one host goes away before any resilience claim is made.
+
+The authority and index also need independent operation or a recovery plan. Two PDS hosts alone do not remove those possible single points of failure.
+
+## Spaces timing
+
+The [AT Protocol announcement of 13 November 2026](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta) says Spaces moves from alpha to public beta on 1 December 2026. It says the stock PDS should gain Spaces support through an update and explicitly warns against deploying the alpha PDS with production data. Do not point real dating profiles at the alpha.

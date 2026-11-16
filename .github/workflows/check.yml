@@ -1,0 +1,26 @@
+name: required
+on:
+  push:
+  pull_request:
+jobs:
+  required:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check installer syntax and help
+        run: |
+          bash -n install/install-pds.sh
+          bash install/install-pds.sh --help | grep -q 'This does not install Open Dating Protocol'
+      - name: Verify pinned upstream installer
+        run: bash install/install-pds.sh --verify-source
+      - name: Parse draft profile files
+        run: |
+          python3 -m json.tool spec/profile.schema.json >/dev/null
+          python3 -m json.tool spec/examples/profile.json >/dev/null
+      - name: Validate the draft profile example and boundaries
+        run: |
+          python3 -m pip install 'jsonschema==4.25.1'
+          python3 -m unittest discover -s tests -v

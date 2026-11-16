@@ -1,0 +1,10 @@
+{
+  "protocolVersion": "0.1-draft",
+  "kind": "person",
+  "displayName": "Alex",
+  "about": "I like thoughtful conversations and long walks.",
+  "relationshipIntent": "Open to dating and friendship",
+  "region": "Berlin area",
+  "languages": ["en", "de"],
+  "interests": ["hiking", "music"]
+}
