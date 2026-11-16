@@ -21,7 +21,7 @@ PORT="${ODP_ALPHA_PORT:-31337}"
 
 usage() {
   cat <<'EOF'
-Disposable, network-isolated Spaces alpha PDS for fictional test data.
+Disposable, network-isolated Spaces alpha PDS for synthetic-data development only.
 
 Usage: bash install/spaces-alpha-lab.sh start | status | smoke | seed | seed-check | stop | reset --confirm-discard-synthetic-data
 
