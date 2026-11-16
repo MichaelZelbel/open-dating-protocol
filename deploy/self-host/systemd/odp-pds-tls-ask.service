@@ -4,7 +4,9 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /opt/open-dating-protocol-pds/tls-ask.py
+User=odp-tls-ask
+Group=odp-tls-ask
+ExecStart=/usr/bin/python3 /opt/open-dating-protocol-pds/tls-ask.py --hostname-file /etc/open-dating-protocol/pds-hostname
 Restart=on-failure
 RestartSec=3s
 NoNewPrivileges=yes

@@ -2,8 +2,10 @@ import json
 import base64
 import hashlib
 import struct
+import tempfile
 import unittest
 import zlib
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -11,6 +13,57 @@ from tools import seed_demo
 
 
 class SeedSafetyTests(unittest.TestCase):
+    def test_local_config_contains_connection_contract_without_credentials(self):
+        accounts = {
+            "01": {"handle": "odp-demo-01.test", "accessJwt": "secret-one"},
+            "02": {"handle": "odp-demo-02.test", "accessJwt": "secret-two"},
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            with patch.object(seed_demo, "LOCAL_CONFIG", Path(temp) / "lab" / "space-config.json"):
+                path = seed_demo.write_local_config(
+                    "http://127.0.0.1:31337", "at://did:plc:test/space/com.opendatingprotocol.datingSpace/demo",
+                    "did:plc:test", accounts,
+                )
+                data = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(set(data), {"pdsUrl", "spaceUri", "authorityDid", "memberHandles"})
+                self.assertEqual(data["memberHandles"], ["odp-demo-01.test", "odp-demo-02.test"])
+                self.assertNotIn("secret", path.read_text(encoding="utf-8"))
+                with self.assertRaisesRegex(seed_demo.SeedError, "non-local"):
+                    seed_demo.write_local_config("https://pds.opendatingprotocol.com", data["spaceUri"],
+                                                 data["authorityDid"], accounts)
+
+    def test_two_account_exercise_deletes_its_temporary_record(self):
+        space = "at://did:plc:authority/space/com.opendatingprotocol.datingSpace/demo"
+        member_did = "did:plc:member"
+        profile_uri = seed_demo.record_uri(space, member_did, seed_demo.PROFILE, "self")
+        records = {profile_uri: {"$type": seed_demo.PROFILE, "displayName": "Test"}}
+        class FakePDS:
+            def call(self, method, nsid, payload=None, token=None, params=None):
+                params = params or payload or {}
+                uri = seed_demo.record_uri(space, params.get("repo", ""), params.get("collection", ""), params.get("rkey", ""))
+                if nsid == "com.atproto.space.getRecord":
+                    if token in (None, "authority"):
+                        raise seed_demo.ApiError(403, '{"error":"Forbidden"}')
+                    if uri not in records:
+                        raise seed_demo.ApiError(404, '{"error":"RecordNotFound"}')
+                    return {"value": records[uri]}
+                if nsid == "com.atproto.space.listRecords":
+                    return {"records": [{"collection": params["collection"], "rkey": key.rsplit("/", 1)[1],
+                                         "value": value} for key, value in records.items()
+                                        if f"/{params['collection']}/" in key]}
+                if nsid == "com.atproto.space.putRecord":
+                    records[uri] = payload["record"]
+                    return {"uri": uri}
+                if nsid == "com.atproto.space.deleteRecord":
+                    del records[uri]
+                    return {}
+                raise AssertionError(nsid)
+
+        accounts = {"01": {"did": "did:plc:authority", "accessJwt": "authority"},
+                    "02": {"did": member_did, "accessJwt": "member"}}
+        self.assertEqual(seed_demo.exercise_two_accounts(FakePDS(), space, accounts), "Space credential required")
+        self.assertEqual(records, {profile_uri: {"$type": seed_demo.PROFILE, "displayName": "Test"}})
+
     def test_image_is_a_deterministic_valid_png(self):
         image = seed_demo.synthetic_png("01", 1)
         self.assertEqual(image, seed_demo.synthetic_png("01", 1))

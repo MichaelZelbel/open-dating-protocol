@@ -10,9 +10,11 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -25,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "fixtures" / "demo-profiles.json"
 DEMO_VIDEO = ROOT / "fixtures" / "demo-clip.mp4"
 VIDEO_MAX_BYTES = 16 * 1024 * 1024
+LOCAL_CONFIG = ROOT / "lab" / "space-config.json"
 NAME = "odp-spaces-alpha-safe-pds"
 BRIDGE = "odp-spaces-alpha-safe-bridge"
 PLC = "odp-spaces-alpha-safe-plc"
@@ -338,6 +341,14 @@ def listing_tid(account_id):
     return "".join(reversed(chars))
 
 
+def tid_from_number(number):
+    chars = []
+    for _ in range(13):
+        chars.append(TID_ALPHABET[number & 31])
+        number >>= 5
+    return "".join(reversed(chars))
+
+
 def record_uri(space, did, collection, rkey):
     return f"{space}/{did}/{collection}/{rkey}"
 
@@ -397,6 +408,28 @@ def seed(pds, fixtures, accounts):
     return space, changed
 
 
+def write_local_config(base, space, authority, accounts):
+    """Give local clients a non-secret connection contract without publishing it."""
+    if not base.startswith("http://127.0.0.1:"):
+        raise SeedError("Refusing to export a non-local lab endpoint")
+    config = {
+        "pdsUrl": base,
+        "spaceUri": space,
+        "authorityDid": authority,
+        "memberHandles": [accounts["01"]["handle"], accounts["02"]["handle"]],
+    }
+    LOCAL_CONFIG.parent.mkdir(exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=LOCAL_CONFIG.parent, prefix=".space-config-", delete=False
+    ) as output:
+        temp_path = Path(output.name)
+        os.chmod(temp_path, 0o600)
+        json.dump(config, output, indent=2)
+        output.write("\n")
+    os.replace(temp_path, LOCAL_CONFIG)
+    return LOCAL_CONFIG
+
+
 def verify_demo_video(pds, space, accounts):
     account = accounts["03"]
     params = {"space": space, "repo": account["did"], "collection": PROFILE, "rkey": "self"}
@@ -413,10 +446,93 @@ def verify_demo_video(pds, space, accounts):
         raise SeedError("The authorized Space video download differs from the uploaded MP4")
 
 
+def record_in_list(pds, space, did, token, collection, rkey):
+    cursor = None
+    for _ in range(100):
+        params = {"space": space, "repo": did, "collection": collection, "limit": 100}
+        if cursor:
+            params["cursor"] = cursor
+        page = pds.call("GET", "com.atproto.space.listRecords", token=token, params=params)
+        if any(item.get("collection") == collection and item.get("rkey") == rkey for item in page["records"]):
+            return True
+        cursor = page.get("cursor")
+        if not cursor:
+            return False
+    raise SeedError("Refusing to scan an unexpectedly large demo repo")
+
+
+def exercise_two_accounts(pds, space, accounts):
+    """Exercise real alpha CRUD through the isolated PDS using two demo sessions."""
+    authority = accounts["01"]
+    member = accounts["02"]
+    member_did, member_token = member["did"], member["accessJwt"]
+    profile_params = {"space": space, "repo": member_did, "collection": PROFILE, "rkey": "self"}
+    own_profile = pds.call("GET", "com.atproto.space.getRecord", token=member_token, params=profile_params)
+    if own_profile["value"].get("$type") != PROFILE:
+        raise SeedError("Second member cannot read its own Space profile")
+    if not record_in_list(pds, space, member_did, member_token, PROFILE, "self"):
+        raise SeedError("Second member's profile is absent from its Space repo listing")
+    try:
+        pds.call("GET", "com.atproto.space.getRecord", params=profile_params)
+    except ApiError as exc:
+        if exc.status not in (401, 403, 404) and exc.code != "RepoNotFound":
+            raise
+    else:
+        raise SeedError("Unauthenticated request read a permissioned profile")
+
+    # Do not assume one member's OAuth/bearer session grants access to another
+    # member's repo. The beta path requires a Space credential for that read.
+    cross_read = "member token"
+    try:
+        pds.call("GET", "com.atproto.space.getRecord", token=authority["accessJwt"], params=profile_params)
+    except ApiError as exc:
+        if exc.status not in (401, 403, 404) and exc.code != "RepoNotFound":
+            raise
+        cross_read = "Space credential required"
+
+    rkey = tid_from_number((time.time_ns() // 1000 << 10) | 2)
+    params = {"space": space, "repo": member_did, "collection": LISTING, "rkey": rkey}
+    try:
+        pds.call("GET", "com.atproto.space.getRecord", token=member_token, params=params)
+    except ApiError as exc:
+        if exc.status != 404 and exc.code not in ("RecordNotFound", "RepoNotFound"):
+            raise
+    else:
+        raise SeedError("Temporary test record key already exists")
+    profile_uri = record_uri(space, member_did, PROFILE, "self")
+    record = {"$type": LISTING, "profile": profile_uri, "headline": "Disposable test", "status": "off"}
+    created = False
+    try:
+        pds.call("POST", "com.atproto.space.putRecord", {**params, "record": record, "validate": False}, token=member_token)
+        created = True
+        if pds.call("GET", "com.atproto.space.getRecord", token=member_token, params=params)["value"] != record:
+            raise SeedError("Second member's created record did not read back")
+        if not record_in_list(pds, space, member_did, member_token, LISTING, rkey):
+            raise SeedError("Created record did not appear in the Space repo listing")
+        changed = {**record, "headline": "Disposable test updated", "testFutureField": "preserve"}
+        pds.call("POST", "com.atproto.space.putRecord", {**params, "record": changed, "validate": False}, token=member_token)
+        if pds.call("GET", "com.atproto.space.getRecord", token=member_token, params=params)["value"] != changed:
+            raise SeedError("Second member's updated record did not read back")
+    finally:
+        if created:
+            pds.call("POST", "com.atproto.space.deleteRecord", params, token=member_token)
+    try:
+        pds.call("GET", "com.atproto.space.getRecord", token=member_token, params=params)
+    except ApiError as exc:
+        if exc.status != 404 and exc.code not in ("RecordNotFound", "RepoNotFound"):
+            raise
+    else:
+        raise SeedError("Deleted test record remained readable")
+    if record_in_list(pds, space, member_did, member_token, LISTING, rkey):
+        raise SeedError("Deleted test record remained in the Space repo listing")
+    return cross_read
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Check the lab and existing accounts without writing")
     parser.add_argument("--check-config", action="store_true", help="Check stopped lab container settings before restart")
+    parser.add_argument("--exercise", action="store_true", help="Exercise two seeded fictional accounts and remove the test record")
     args = parser.parse_args()
     if args.check_config:
         base, _ = inspect_lab(require_running=False)
@@ -430,13 +546,22 @@ def main():
     pds = PDS(base)
     pds.ready()
     accounts = preflight_accounts(pds, admin, fixtures)
+    if args.exercise:
+        if len(accounts) != 10:
+            raise SeedError("Run the fictional seed before exercising two accounts")
+        space = space_uri(accounts["01"]["did"])
+        cross_read = exercise_two_accounts(pds, space, accounts)
+        print(f"Two-account Space CRUD and removal passed; cross-member read: {cross_read}.")
+        return
     if args.check:
         print(f"Safe disposable lab at {base}; {len(accounts)} of 10 demo accounts exist; no other accounts found.")
         return
     accounts = create_missing_accounts(pds, admin, fixtures, accounts)
     space, changed = seed(pds, fixtures, accounts)
     verify_demo_video(pds, space, accounts)
+    config_path = write_local_config(base, space, accounts["01"]["did"], accounts)
     print(f"Loaded 10 fictional profiles and 10 listings into {space} ({changed} new records); video readback verified.")
+    print(f"Local client config: {config_path}")
 
 
 if __name__ == "__main__":

@@ -79,10 +79,13 @@ def make_handler(hostname: str, database: Path):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, default=Path("/etc/open-dating-protocol/pds.env"))
+    parser.add_argument("--hostname-file", type=Path)
     parser.add_argument("--database", type=Path, default=Path("/var/lib/open-dating-protocol/pds/account.sqlite"))
     parser.add_argument("--port", type=int, default=31340)
     args = parser.parse_args()
-    hostname = read_hostname(args.env_file)
+    hostname = args.hostname_file.read_text(encoding="utf-8").strip() if args.hostname_file else read_hostname(args.env_file)
+    if not HOST_RE.fullmatch(hostname):
+        raise ValueError("PDS_HOSTNAME is missing or invalid")
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(hostname, args.database))
     server.serve_forever(poll_interval=0.5)
 

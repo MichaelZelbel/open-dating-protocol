@@ -23,7 +23,7 @@ usage() {
   cat <<'EOF'
 Disposable, network-isolated Spaces alpha PDS for synthetic-data development only.
 
-Usage: bash install/spaces-alpha-lab.sh start | status | smoke | seed | seed-check | stop | reset --confirm-discard-synthetic-data
+Usage: bash install/spaces-alpha-lab.sh start | status | smoke | seed | seed-check | exercise | stop | reset --confirm-discard-synthetic-data
 
 Only the narrow HTTP bridge listens on 127.0.0.1. The PDS uses a local PLC
 directory, and the internal network blocks all outbound traffic from the PDS.
@@ -239,6 +239,7 @@ case "${1:-}" in
   smoke) [[ "$#" -eq 1 ]] || { usage >&2; exit 2; }; smoke ;;
   seed) [[ "$#" -eq 1 ]] || { usage >&2; exit 2; }; python3 "$ROOT/tools/seed_demo.py" ;;
   seed-check) [[ "$#" -eq 1 ]] || { usage >&2; exit 2; }; python3 "$ROOT/tools/seed_demo.py" --check ;;
+  exercise) [[ "$#" -eq 1 ]] || { usage >&2; exit 2; }; python3 "$ROOT/tools/seed_demo.py" --exercise ;;
   stop) [[ "$#" -eq 1 ]] || { usage >&2; exit 2; }; stop ;;
   reset)
     [[ "${2:-}" == '--confirm-discard-synthetic-data' && "$#" -eq 2 ]] || { usage >&2; exit 2; }

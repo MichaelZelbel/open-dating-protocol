@@ -12,6 +12,7 @@
         "required": ["profile"],
         "properties": {
           "profile": { "type": "string", "format": "at-uri", "description": "The author's com.opendatingprotocol.profile/self record." },
+          "createdBy": { "type": "string", "format": "uri", "description": "Optional client origin that created this listing, for example https://cherishly.love. Other clients must preserve it when editing." },
           "headline": { "type": "string", "minLength": 1, "maxLength": 160 },
           "note": { "type": "string", "maxLength": 800 },
           "meet": { "type": "array", "items": { "type": "ref", "ref": "com.opendatingprotocol.defs#term" } },

@@ -1,0 +1,250 @@
+import http from 'node:http'
+import { DatabaseSync } from 'node:sqlite'
+import { createHash } from 'node:crypto'
+import { P256Keypair } from '@atproto/crypto'
+import { createSpaceSigHeaders, isP256DidKey, parseSpaceToken, verifySpaceToken, spaceHostAud } from '@atproto/space'
+
+const config = {
+  port: Number(process.env.ODP_ADMISSION_PORT || 31342),
+  pds: process.env.ODP_PDS_URL || 'http://127.0.0.1:31338',
+  space: process.env.ODP_SPACE_URI,
+  authorityDid: process.env.ODP_SPACE_AUTHORITY_DID,
+  authorityHandle: process.env.ODP_SPACE_AUTHORITY_HANDLE || 'authority.pds.opendatingprotocol.com',
+  authorityPassword: process.env.ODP_SPACE_AUTHORITY_PASSWORD,
+  adminPassword: process.env.PDS_ADMIN_PASSWORD,
+  supabaseUrl: process.env.ODP_CHERISHLY_SUPABASE_URL,
+  supabasePublicKey: process.env.ODP_CHERISHLY_SUPABASE_PUBLIC_KEY,
+  supabaseServiceKey: process.env.ODP_CHERISHLY_SUPABASE_SERVICE_KEY,
+  corsOrigin: process.env.ODP_CHERISHLY_ORIGIN || 'https://cherishly.love',
+  db: process.env.ODP_ADMISSION_DB || '/var/lib/open-dating-protocol/admission/admission.sqlite',
+  webhookUrl: process.env.ODP_CHERISHLY_WEBHOOK_URL,
+  webhookToken: process.env.ODP_CHERISHLY_WEBHOOK_TOKEN,
+}
+for (const name of ['space', 'authorityDid', 'authorityPassword', 'adminPassword', 'supabaseUrl', 'supabasePublicKey', 'supabaseServiceKey']) {
+  if (!config[name]) throw new Error(`Missing ${name}`)
+}
+if (!config.space.startsWith(`at://${config.authorityDid}/space/`)) throw new Error('Space authority mismatch')
+if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(config.pds)) throw new Error('PDS admin endpoint must be loopback')
+
+const db = new DatabaseSync(config.db)
+db.exec(`CREATE TABLE IF NOT EXISTS issuances (sub TEXT NOT NULL, issued_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS admissions (sub TEXT PRIMARY KEY, did TEXT UNIQUE NOT NULL, admitted_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS used_tokens (jti_hash TEXT PRIMARY KEY, used_at INTEGER NOT NULL);`)
+db.exec(`CREATE TABLE IF NOT EXISTS feed_clients (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS writer_state (did TEXT PRIMARY KEY, repo_rev TEXT, space_rev TEXT, active INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS writer_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, did TEXT NOT NULL, repo_rev TEXT, space_rev TEXT, removed INTEGER NOT NULL, changed_at INTEGER NOT NULL);`)
+const issueCount = db.prepare('SELECT COUNT(*) AS n FROM issuances WHERE sub=? AND issued_at>?')
+const insertIssue = db.prepare('INSERT INTO issuances (sub, issued_at) VALUES (?, ?)')
+const getAdmission = db.prepare('SELECT did FROM admissions WHERE sub=?')
+const getDidAdmission = db.prepare('SELECT sub FROM admissions WHERE did=?')
+const saveAdmission = db.prepare('INSERT OR REPLACE INTO admissions (sub,did,admitted_at) VALUES (?,?,?)')
+const usedToken = db.prepare('SELECT 1 FROM used_tokens WHERE jti_hash=?')
+const saveToken = db.prepare('INSERT INTO used_tokens (jti_hash,used_at) VALUES (?,?)')
+const feedClient = db.prepare('SELECT id FROM feed_clients WHERE token_hash=?')
+const readWriters = db.prepare('SELECT did,repo_rev,space_rev,active FROM writer_state')
+const writeWriter = db.prepare('INSERT OR REPLACE INTO writer_state (did,repo_rev,space_rev,active) VALUES (?,?,?,?)')
+const writeEvent = db.prepare('INSERT INTO writer_events (did,repo_rev,space_rev,removed,changed_at) VALUES (?,?,?,?,?)')
+const pageEvents = db.prepare('SELECT seq,did,repo_rev AS repoRev,space_rev AS spaceRev,removed,changed_at AS changedAt FROM writer_events WHERE seq>? ORDER BY seq LIMIT ?')
+let lastRefresh = 0
+let refreshing = null
+
+class ApiError extends Error { constructor(status, message) { super(message); this.status=status } }
+async function jsonRequest(url, options={}) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(12000), ...options })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new ApiError(response.status >= 500 ? 502 : response.status, data.message || data.error || 'Upstream request failed')
+  return data
+}
+function atCall(nsid, body, authorization) {
+  return jsonRequest(`${config.pds}/xrpc/${nsid}`, {
+    method:'POST', headers:{'content-type':'application/json', ...(authorization?{authorization}:{})}, body:JSON.stringify(body),
+  })
+}
+async function adultUser(request) {
+  const auth = request.headers.authorization || ''
+  if (!auth.startsWith('Bearer ') || auth.length > 8192) throw new ApiError(401, 'Sign in to your dating client')
+  const jwt = auth.slice(7)
+  const user = await jsonRequest(`${config.supabaseUrl}/auth/v1/user`, {
+    headers:{ apikey:config.supabasePublicKey, authorization:`Bearer ${jwt}` },
+  })
+  if (!user.id || !user.email_confirmed_at) throw new ApiError(403, 'Confirm your email first')
+  const url = `${config.supabaseUrl}/rest/v1/accounts?user_id=eq.${encodeURIComponent(user.id)}&select=age,adult_confirmed_at,consent_at,person_id&limit=1`
+  const accounts = await jsonRequest(url, {
+    headers:{ apikey:config.supabaseServiceKey, authorization:`Bearer ${config.supabaseServiceKey}` },
+  })
+  const account = accounts[0]
+  if (!account || Number(account.age) < 18 || !account.adult_confirmed_at || !account.consent_at || !account.person_id) {
+    throw new ApiError(403, 'Adult account confirmation is required')
+  }
+  return user.id
+}
+async function signingKey(issuer) {
+  if (!/^did:plc:[a-z2-7]{24}$/.test(issuer)) throw new ApiError(400, 'Unsupported AT identity')
+  const doc = await jsonRequest(`https://plc.directory/${issuer}`)
+  if (doc.id !== issuer || !Array.isArray(doc.verificationMethod)) throw new ApiError(400, 'Invalid AT identity')
+  const method = doc.verificationMethod.find(x => x.id === `${issuer}#atproto`)
+  if (!method?.publicKeyMultibase) throw new ApiError(400, 'AT signing key missing')
+  return `did:key:${method.publicKeyMultibase}`
+}
+async function validateDelegation(token) {
+  if (typeof token !== 'string' || token.length > 8192) throw new ApiError(400, 'Invalid delegation token')
+  let untrusted
+  try { untrusted = parseSpaceToken('delegation', token) } catch { throw new ApiError(400, 'Invalid delegation token') }
+  const issuer = untrusted.payload?.iss
+  const verified = await verifySpaceToken('delegation', token, {
+    getSigningKey: async (iss) => signingKey(iss),
+    aud:spaceHostAud(config.authorityDid), sub:config.space,
+  }).catch(() => { throw new ApiError(403, 'Delegation token could not be verified') })
+  if (verified.payload.iss !== issuer) throw new ApiError(403, 'Delegation identity mismatch')
+  return verified.payload
+}
+async function authoritySession() {
+  return atCall('com.atproto.server.createSession', {
+    identifier:config.authorityHandle, password:config.authorityPassword,
+  })
+}
+async function invite(sub) {
+  const now = Date.now()
+  if (issueCount.get(sub, now-86400000).n >= 5) throw new ApiError(429, 'Too many account invitations today')
+  const admin = Buffer.from(`admin:${config.adminPassword}`).toString('base64')
+  const result = await atCall('com.atproto.server.createInviteCode', {useCount:1}, `Basic ${admin}`)
+  insertIssue.run(sub, now)
+  return {inviteCode:result.code, pdsUrl:'https://pds.opendatingprotocol.com'}
+}
+async function admit(sub, token) {
+  const proof = await validateDelegation(token)
+  const did = proof.iss
+  const existing = getAdmission.get(sub)
+  if (existing && existing.did !== did) throw new ApiError(409, 'This account is linked to another AT identity')
+  const other = getDidAdmission.get(did)
+  if (other && other.sub !== sub) throw new ApiError(409, 'This AT identity is already linked to another account')
+  const jtiHash = createHash('sha256').update(proof.jti).digest('hex')
+  if (usedToken.get(jtiHash)) throw new ApiError(409, 'Delegation token has already been used')
+  const session = await authoritySession()
+  await atCall('com.atproto.memberspace.putMembers', {space:config.space,members:[{
+    $type:'com.atproto.memberspace.defs#member',did,read:true,write:true,
+  }]}, `Bearer ${session.accessJwt}`)
+  saveToken.run(jtiHash, Date.now())
+  saveAdmission.run(sub,did,Date.now())
+  return {did,spaceUri:config.space}
+}
+function authenticateFeed(request) {
+  const auth=request.headers.authorization||''
+  if(!auth.startsWith('Bearer ')||auth.length>1024)throw new ApiError(401,'Client token required')
+  const token=auth.slice(7)
+  const hash=createHash('sha256').update(token).digest('hex')
+  const client=feedClient.get(hash)
+  if(!client)throw new ApiError(403,'Client token rejected')
+  return client.id
+}
+async function refreshWriters() {
+  if(refreshing)return refreshing
+  refreshing=(async()=>{
+    const session=await authoritySession()
+    const params=new URLSearchParams({space:config.space})
+    const delegation=await jsonRequest(`${config.pds}/xrpc/com.atproto.space.getDelegationToken?${params}`,{
+      headers:{authorization:`Bearer ${session.accessJwt}`},
+    })
+    const keypair=await P256Keypair.create()
+    const grant=await atCall('com.atproto.space.authorizeSpaceSync',{
+      space:config.space,credentialKey:keypair.did(),delegationToken:delegation.token,
+    })
+    const known=new Map(readWriters.all().map(x=>[x.did,x]))
+    const seen=new Set()
+    let cursor
+    do {
+      const q=new URLSearchParams({space:config.space,limit:'100'})
+      if(cursor)q.set('cursor',cursor)
+      const sig=await createSpaceSigHeaders({authorization:`Atproto-Space-Credential ${grant.credential}`,
+        audience:config.authorityDid,keypair})
+      const page=await jsonRequest(`${config.pds}/xrpc/com.atproto.space.listWriters?${q}`,{headers:sig.headers})
+      for(const item of page.repos||[]){
+        if(!item.repo?.startsWith('did:'))continue
+        seen.add(item.repo)
+        const prior=known.get(item.repo)
+        if(!prior||!prior.active||prior.repo_rev!==item.repoRev||prior.space_rev!==item.spaceRev){
+          writeWriter.run(item.repo,item.repoRev||null,item.spaceRev||null,1)
+          writeEvent.run(item.repo,item.repoRev||null,item.spaceRev||null,0,Date.now())
+        }
+      }
+      cursor=page.cursor
+    }while(cursor)
+    for(const [did,prior] of known){if(prior.active&&!seen.has(did)){
+      writeWriter.run(did,prior.repo_rev,prior.space_rev,0)
+      writeEvent.run(did,prior.repo_rev,prior.space_rev,1,Date.now())
+    }}
+    lastRefresh=Date.now()
+  })().finally(()=>{refreshing=null})
+  return refreshing
+}
+async function changes(request) {
+  const clientId=authenticateFeed(request)
+  const url=new URL(request.url,'http://127.0.0.1')
+  const after=Number(url.searchParams.get('after')||'0')
+  const limit=Number(url.searchParams.get('limit')||'100')
+  if(!Number.isSafeInteger(after)||after<0||!Number.isSafeInteger(limit)||limit<1||limit>100)throw new ApiError(400,'Invalid feed cursor or limit')
+  if(Date.now()-lastRefresh>300000)await refreshWriters()
+  const events=pageEvents.all(after,limit).map(x=>({...x,removed:!!x.removed}))
+  return {spaceUri:config.space,clientId,events,cursor:events.at(-1)?.seq||after,refreshedAt:lastRefresh}
+}
+async function partnerCredential(request, key) {
+  authenticateFeed(request)
+  if(typeof key!=='string'||!isP256DidKey(key))throw new ApiError(400,'A P-256 credential key is required')
+  const session=await authoritySession()
+  const q=new URLSearchParams({space:config.space})
+  const delegation=await jsonRequest(`${config.pds}/xrpc/com.atproto.space.getDelegationToken?${q}`,{
+    headers:{authorization:`Bearer ${session.accessJwt}`},
+  })
+  const grant=await atCall('com.atproto.space.authorizeSpaceSync',{
+    space:config.space,credentialKey:key,delegationToken:delegation.token,
+  })
+  return {credential:grant.credential,spaceUri:config.space,authorityDid:config.authorityDid,expiresInSeconds:600}
+}
+function respond(res,status,obj,origin) {
+  const body=JSON.stringify(obj)
+  res.writeHead(status, {'content-type':'application/json','content-length':Buffer.byteLength(body),
+    'cache-control':'no-store','vary':'Origin',...(origin?{'access-control-allow-origin':origin}:{})})
+  res.end(body)
+}
+const server=http.createServer(async(req,res)=>{
+  const origin=req.headers.origin===config.corsOrigin?config.corsOrigin:undefined
+  if(req.method==='OPTIONS'){
+    res.writeHead(origin?204:403,{'access-control-allow-origin':origin||'null','access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'authorization,content-type','access-control-max-age':'300','vary':'Origin'});res.end();return
+  }
+  try {
+    if(req.url==='/logo.svg'&&req.method==='GET'){
+      const svg='<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#24384b"/><text x="64" y="79" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif" font-size="40" font-weight="700">ODP</text></svg>'
+      res.writeHead(200,{'content-type':'image/svg+xml','content-length':Buffer.byteLength(svg),'cache-control':'public,max-age=86400'});res.end(svg);return
+    }
+    if(req.url==='/health'&&req.method==='GET') return respond(res,200,{ok:true},origin)
+    if(req.url==='/v1/config'&&req.method==='GET') return respond(res,200,{pdsUrl:'https://pds.opendatingprotocol.com',spaceUri:config.space},origin)
+    if(req.url?.startsWith('/v1/space/changes')&&req.method==='GET') return respond(res,200,await changes(req),origin)
+    if(req.method!=='POST'||!['/v1/invites','/v1/admit','/v1/space/credential'].includes(req.url)) throw new ApiError(404,'Not found')
+    let body=''
+    for await(const chunk of req){body+=chunk;if(body.length>16384)throw new ApiError(413,'Request too large')}
+    const input=body?JSON.parse(body):{}
+    if(req.url==='/v1/space/credential')return respond(res,200,await partnerCredential(req,input.credentialKey),origin)
+    const sub=await adultUser(req)
+    const output=req.url==='/v1/invites'?await invite(sub):await admit(sub,input.delegationToken)
+    respond(res,200,output,origin)
+  }catch(error){
+    const status=error instanceof ApiError?error.status:error instanceof SyntaxError?400:500
+    if(status===500)console.error('admission request failed',error)
+    respond(res,status,{error:status===500?'Internal error':error.message},origin)
+  }
+})
+server.listen(config.port,'127.0.0.1',()=>console.log(`ODP authority service listening on loopback ${config.port}`))
+async function notifyPartner() {
+  if(!config.webhookUrl||!config.webhookToken)return
+  const response=await fetch(config.webhookUrl,{
+    method:'POST',headers:{authorization:`Bearer ${config.webhookToken}`,'content-type':'application/json'},
+    body:JSON.stringify({operation:'scheduled'}),signal:AbortSignal.timeout(60000),
+  })
+  if(!response.ok)throw Error(`Partner sync webhook returned HTTP ${response.status}`)
+}
+async function scheduledSync(){
+  try { await refreshWriters(); await notifyPartner() }
+  catch(error){console.error('Scheduled Space sync failed',error.message)}
+}
+setInterval(scheduledSync,300000).unref()
+setTimeout(scheduledSync,15000).unref()

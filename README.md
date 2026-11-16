@@ -2,9 +2,9 @@
 
 Open Dating Protocol is a draft set of shared rules for dating apps built on AT Protocol. Its aim is simple: a person's dating profile should live with their AT Protocol account, so they can use more than one dating app without starting over.
 
-**Status: private design draft, 16 November 2026.** The server is running, but no dating client or shared profile network uses these records yet. Cherishly is the intended first client, not the owner of the standard.
+**Status: live alpha deployment, 16 November 2026.** The first private dating Space and its Lexicons are published. Cherishly is the first client, not the owner of the standard. AT Protocol warns that this alpha may require a difficult migration when the beta arrives.
 
-The first PDS is live at `pds.opendatingprotocol.com` with Spaces alpha and no real accounts. It is a hosting pilot, not a usable dating service.
+The first PDS is live at `pds.opendatingprotocol.com` with Spaces alpha. Its neutral account and admission service is at `accounts.opendatingprotocol.com`. A real account has been created; the client launch and migration proof are still in progress.
 
 ## What runs where
 
@@ -20,8 +20,9 @@ Two independently operated PDS hosts would give people a choice of where to keep
 
 - [Protocol draft](spec/PROTOCOL.md): current Cherishly field mapping, account and group ownership, extensions, access, and portability.
 - [Media design](spec/MEDIA.md): ordered profile images and short video blobs on the account's PDS, with the limits and client playback work.
-- [Profile Lexicon](lexicons/com/opendatingprotocol/profile.json) and [listing Lexicon](lexicons/com/opendatingprotocol/listing.json): unpublished draft AT Protocol record types. The [dating Space type](spec/dating-space.proposal.json) is a proposal pending beta tooling. [Single](spec/examples/single-profile.json), [couple](spec/examples/profile.json), [video](spec/examples/video-profile.json), and [listing](spec/examples/listing.json) examples have matching JSON Schemas for design checks.
-- [Durable self-host setup](deploy/self-host/README.md): the recommended installer for a persistent PDS with a pinned image, health recovery, backups, and a separate reverse proxy. It uses the Spaces alpha image for fictional data now.
+- [Profile Lexicon](lexicons/com/opendatingprotocol/profile.json), [listing Lexicon](lexicons/com/opendatingprotocol/listing.json), and [dating Space type](lexicons/com/opendatingprotocol/datingSpace.json): published under the neutral authority DID. [Single](spec/examples/single-profile.json), [couple](spec/examples/profile.json), [video](spec/examples/video-profile.json), and [listing](spec/examples/listing.json) examples have matching JSON Schemas for design checks.
+- [Durable self-host setup](deploy/self-host/README.md): the PDS installer and production authority/account-service overlay, with health recovery, backups, neutral mail, and a separate reverse proxy.
+- [Cherishly connection contract](docs/CHERISHLY-SPACES.md): account invitations, membership, Space access and change feed.
 - [Upstream PDS guide](docs/HOSTING.md) and [wrapper](install/install-pds.sh): the official standard PDS installer for a fresh Linux server with free ports 80/443.
 - [Disposable Spaces alpha lab](docs/SPACES-ALPHA.md): a small local test container, separate from the durable setup.
 - [Fictional test profiles](fixtures/demo-profiles.json): ten varied accounts, profiles and listings loaded by an optional command into the disposable lab.
@@ -34,11 +35,11 @@ On a Linux server with Docker and a domain you control:
 sudo bash deploy/self-host/install.sh --hostname pds.example.org --contact admin@example.org
 ```
 
-The installer uses a local port and leaves existing web services alone. Read the [self-host guide](deploy/self-host/README.md) for DNS, TLS, backups, and the alpha data limit. It does not make Cherishly a working decentralized dating client yet.
+The installer uses a local port and leaves existing web services alone. Read the [self-host guide](deploy/self-host/README.md) for DNS, TLS, mail, backups and the production overlay.
 
-## Before a dating service can launch
+## Current verification limits
 
-The Spaces public beta must ship, and these unpublished Lexicons must be checked against its final documentation before real dating data is stored. A PDS can handle a space's basic access rules and list its writers. Each dating app can use that list or build its own search and matching. The project now controls `opendatingprotocol.com` for its Lexicon namespace; publication and two-client interoperability remain to be done.
+The alpha Space and published Lexicons work on the live PDS. Cross-host private Space migration, off-host restore and a second client have not yet been verified. The [Spaces beta notice](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta) warns that alpha installations are not smoothly migratable. Source deletion must be reflected in client indexes, but it cannot erase another party's exported copy.
 
 ## Sources
 

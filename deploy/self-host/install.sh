@@ -22,9 +22,8 @@ Install a persistent Open Dating Protocol PDS on a Linux server with Docker.
 Usage: sudo bash deploy/self-host/install.sh --hostname pds.example.org --contact admin@example.org [--port 31338]
        sudo bash deploy/self-host/install.sh --resume
 
-The PDS uses the pinned Spaces alpha image for synthetic data only.
-It binds to localhost and does not change DNS, Caddy, or ports 80/443.
-The alpha database may not migrate to the beta. Real accounts must wait.
+The PDS uses the pinned Spaces alpha image and binds to localhost.
+It does not change DNS, Caddy, or ports 80/443.
 Use --resume after a failed first start; it reuses the existing secrets.
 EOF
 }
@@ -51,7 +50,7 @@ done
 
 [[ "${EUID:-$(id -u)}" -eq 0 ]] || { echo 'Run this installer with sudo.' >&2; exit 1; }
 [[ "$(uname -s)" == 'Linux' ]] || { echo 'Linux is required.' >&2; exit 1; }
-for command in docker openssl systemctl python3 tar flock curl sha256sum; do
+for command in docker openssl systemctl python3 tar flock curl sha256sum setfacl useradd; do
   command -v "$command" >/dev/null 2>&1 || { printf 'Missing required command: %s\n' "$command" >&2; exit 1; }
 done
 docker info >/dev/null 2>&1 || { echo 'Docker is not running.' >&2; exit 1; }
@@ -113,6 +112,11 @@ EOF
 chmod 0600 "$CONFIG/deploy.env"
 cat >"$CONFIG/pds.env" <<EOF
 PDS_HOSTNAME=$hostname
+PDS_SERVICE_NAME=Open Dating Protocol
+PDS_HOME_URL=https://opendatingprotocol.com
+PDS_LOGO_URL=https://accounts.opendatingprotocol.com/logo.svg
+PDS_SUPPORT_URL=mailto:support@opendatingprotocol.com
+PDS_EMAIL_DISABLE_CONFIRMATION_LINK=true
 PDS_PORT=3000
 PDS_DATA_DIRECTORY=/pds
 PDS_BLOBSTORE_DISK_LOCATION=/pds/blocks
@@ -137,6 +141,22 @@ install -m 0755 "$SOURCE/verify-backup.sh" "$BASE/verify-backup.sh"
 install -m 0755 "$SOURCE/tls-ask.py" "$BASE/tls-ask.py"
 docker compose --env-file "$CONFIG/deploy.env" -f "$BASE/compose.yaml" config --quiet
 docker compose --env-file "$CONFIG/deploy.env" -f "$BASE/compose.yaml" up --detach
+if [[ "$resume" == 'true' ]]; then
+  hostname="$(sed -n 's/^PDS_HOSTNAME=//p' "$CONFIG/pds.env")"
+fi
+printf '%s\n' "$hostname" >"$CONFIG/pds-hostname"
+chmod 0644 "$CONFIG/pds-hostname"
+id odp-tls-ask >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin odp-tls-ask
+for _ in {1..60}; do
+  [[ -f "$DATA/account.sqlite" ]] && break
+  sleep 1
+done
+[[ -f "$DATA/account.sqlite" ]] || { echo 'The PDS account database did not appear.' >&2; exit 1; }
+setfacl -m u:odp-tls-ask:--x "$CONFIG" "$DATA_PARENT" "$DATA"
+setfacl -m u:odp-tls-ask:r-- "$CONFIG/pds-hostname" "$DATA/account.sqlite"
+for file in "$DATA/account.sqlite-wal" "$DATA/account.sqlite-shm"; do
+  [[ ! -f "$file" ]] || setfacl -m u:odp-tls-ask:r-- "$file"
+done
 install -m 0644 "$SOURCE/systemd/odp-pds-health.service" /etc/systemd/system/odp-pds-health.service
 install -m 0644 "$SOURCE/systemd/odp-pds-health.timer" /etc/systemd/system/odp-pds-health.timer
 install -m 0644 "$SOURCE/systemd/odp-pds-backup.service" /etc/systemd/system/odp-pds-backup.service
@@ -160,9 +180,6 @@ if ! curl --silent --fail --max-time 2 "http://127.0.0.1:${port}/xrpc/_health" >
 fi
 space_reply="$(curl --silent --max-time 2 "http://127.0.0.1:${port}/xrpc/com.atproto.space.getRepo")"
 [[ "$space_reply" == *'Invalid com.atproto.space.getRepo params'* ]] || { echo 'PDS is healthy but the Spaces endpoint did not respond as expected.' >&2; exit 1; }
-if [[ "$resume" == 'true' ]]; then
-  hostname="$(sed -n 's/^PDS_HOSTNAME=//p' "$CONFIG/pds.env")"
-fi
 [[ "$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 2 "http://127.0.0.1:31340/?domain=${hostname}")" == '200' ]] || { echo 'The TLS permission service did not approve the PDS hostname.' >&2; exit 1; }
 echo "Spaces-capable PDS is running on 127.0.0.1:${port}. Health and backup timers are enabled."
-echo 'No public route was created. Use synthetic data only while the image is alpha.'
+echo 'No public route was created; configure your reverse proxy and DNS separately.'

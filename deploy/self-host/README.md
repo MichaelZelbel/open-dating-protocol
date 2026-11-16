@@ -1,10 +1,10 @@
 # Durable self-hosted PDS
 
-This is the long-lived server layout for an Open Dating Protocol host. It runs the standard AT Protocol PDS with a pinned Spaces-capable image. **The current image is Spaces alpha. Use fictional accounts and test data only.** The server layout can remain, but alpha databases may need to be discarded when the beta arrives.
+This is the long-lived server layout for an Open Dating Protocol host. It runs the AT Protocol PDS with a pinned Spaces-capable image. **The current image is Spaces alpha.** The server layout can remain, but alpha databases may need a difficult migration when the beta arrives.
 
 The PDS itself can host a Space and its basic membership rules. It can list accounts that have written in a Space. Open Dating Protocol adds shared dating record rules. Each dating app may build its own matching and search; there is no required central dating index.
 
-**Pilot status, 16 November 2026:** The first host is live at `pds.opendatingprotocol.com` on AX41. It runs this layout with public HTTPS and the Godspeed Caddy adapter. Its PDS and Spaces endpoints respond, and backup restore and watchdog recovery were checked. There are no real accounts. The Spaces image remains alpha, so this host is for synthetic testing only. A second independent host is still planned.
+**Live status, 16 November 2026:** The first host is live at `pds.opendatingprotocol.com` on AX41. It has a permanent authority account and private dating Space, published Lexicons, 16 MiB uploads, neutral mail, a client admission service, and a local backup and health timer. The first real account has been created. A second independent host and a full private Space migration proof are still pending.
 
 This pilot's public contact is `support@opendatingprotocol.com`, which currently forwards to the existing support inbox. A new independently operated host uses its own hostname and contact.
 
@@ -12,13 +12,13 @@ This pilot's public contact is `support@opendatingprotocol.com`, which currently
 
 - Keeps PDS data in `/var/lib/open-dating-protocol/pds` and private settings in `/etc/open-dating-protocol`.
 - Runs one pinned Docker image on a chosen localhost port, with Docker restart after a crash or server reboot.
-- Configures a 16 MiB blob upload limit on new installs for short profile videos. The profile record still limits each video to 30 seconds and 16 MiB; an existing installation keeps its own setting.
+- Configures a 16 MiB blob upload limit for short profile videos. The profile record limits each video to 30 seconds and 16 MiB. The production overlay updates an existing installation to this value.
 - Checks container health every minute. A system timer checks every five minutes and restarts only an unhealthy PDS container.
 - Makes a consistent local backup each day at 03:15 UTC. It stops the PDS briefly, includes data and settings, keeps about one week of local backups, then restarts it.
 - Installs a command that extracts a backup into a temporary directory and checks its SQLite databases.
 - Runs a localhost TLS permission service for account handle certificates. It does not change the public reverse proxy.
 
-It does not change Caddy, DNS, ports 80/443, another PDS, or another Docker container. It does not install Cherishly or publish a dating service. The local backups share the same server and are not a substitute for encrypted off-host copies.
+The base installer does not change Caddy, DNS, ports 80/443, another PDS, or another Docker container. The production overlay below adds ODP's own authority and account service. The local backups share the same server and are not a substitute for encrypted off-host copies.
 
 ## Requirements
 
@@ -47,7 +47,7 @@ systemctl list-timers 'odp-pds-*'
 
 The existing reverse proxy must later route the chosen hostname and account handle subdomains to this localhost port. The [official PDS setup](https://github.com/bluesky-social/pds#self-hosting-a-pds) uses wildcard DNS and on-demand TLS with a `/tls-check` policy. The current Spaces alpha image did not serve `/tls-check` in our test, so this repository runs a small replacement permission service on `127.0.0.1:31340`. It allows the PDS hostname and active account handles found in the local PDS database. A root-host route alone is enough to check the service but not enough for new user handles.
 
-The PDS uses the official PLC directory and crawler settings. It still cannot participate in public federation until its DNS and HTTPS route are working. A reverse proxy that regenerates its global config needs a durable extension point, not a manual edit that its next update will erase. Do not open this alpha host to real users.
+The PDS uses the official PLC directory and crawler settings. It cannot participate in public federation until its DNS and HTTPS route are working. A reverse proxy that regenerates its global config needs a durable extension point, not a manual edit that its next update will erase.
 
 For Caddy, check the local permission service first:
 
@@ -91,7 +91,19 @@ sudo systemctl restart godspeed-https.service
 sudo systemctl is-active godspeed-https.service
 ```
 
-Before real users, configure `PDS_EMAIL_SMTP_URL` and `PDS_EMAIL_FROM_ADDRESS` in the private `/etc/open-dating-protocol/pds.env` and prove account and recovery emails arrive. Follow the [official PDS email and federation guidance](https://github.com/bluesky-social/pds). The installer leaves SMTP empty during the alpha test. Local backups are not enough for real accounts; configure and test encrypted off-host copies first.
+## Install the ODP authority and account service
+
+The AX41 deployment uses a second idempotent step after the base PDS and Caddy route. Store these root-only files in `/etc/open-dating-protocol`, each mode 600: `authority.env` (authority password and public recovery DID), `admission.env` (trusted client adapter settings and authority password), and `resend-send-key` (scoped SMTP key). The base installer already creates `pds.env` and `deploy.env`. An optional existing partner token file can be placed at `cherishly-feed-token`; the script registers it by hash. The first trusted adult verification adapter is Cherishly. A second client needs a corresponding trusted adapter.
+
+```sh
+sudo bash deploy/self-host/install-production-authority.sh
+```
+
+This step configures branded recovery email and the 16 MiB upload limit, verifies the authority and private Space, publishes the four ODP Lexicons, installs the account/admission and feed service on localhost port 31342, adds its Caddy site, and enables a five-minute health timer. It preserves existing account data. The public endpoint is `https://accounts.opendatingprotocol.com`; its [API contract](../../docs/CHERISHLY-SPACES.md) is separate from the PDS. DNS and mail provider setup are external prerequisites: the live deployment uses Migadu for `support@opendatingprotocol.com` and Resend for `no-reply@mail.opendatingprotocol.com`. Verify both inbound forwarding and a real PDS password reset after any DNS or mail change.
+
+The service is configured through root-only `admission.env`. Required variables are `ODP_CHERISHLY_SUPABASE_URL`, `ODP_CHERISHLY_SUPABASE_PUBLIC_KEY`, `ODP_CHERISHLY_SUPABASE_SERVICE_KEY`, and `ODP_SPACE_AUTHORITY_PASSWORD`. The installer copies the PDS admin key and Space URI from their existing root-only files. A partner notification callback is activated only when `cherishly-webhook-token` exists. Keep all token files out of Git. The live Caddy integration depends on Godspeed's existing Caddy service; a new host must adapt the site snippet to its own reverse proxy.
+
+Local backups are not enough to guarantee account survival after a host failure. Configure and test encrypted off-host copies before making that claim.
 
 ## Backups and restore test
 
@@ -102,7 +114,7 @@ sudo /opt/open-dating-protocol-pds/backup.sh
 sudo /opt/open-dating-protocol-pds/verify-backup.sh /var/backups/open-dating-protocol/odp-pds-YYYYMMDDTHHMMSSZ.tar.gz
 ```
 
-The verify command checks the checksum, extracts into a temporary directory, and checks each SQLite database. It does not replace the running server. To recover a real server, use a fresh isolated host, install the same image and hostname, stop its new container, verify the archive, then restore the archive's `pds/` directory and both environment files to their original paths before starting it. Keep the restored server private until its health and identity are checked. Do not restore an alpha archive into a beta image; the [AT Protocol beta announcement](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta) warns that alpha migration will not be smooth.
+The verify command checks the checksum, extracts into a temporary directory, and checks each SQLite database. It does not replace the running server. To recover a real server, use a fresh isolated host, install the same image and hostname, stop its new container, verify the archive, then restore its `pds/`, `admission/` and `open-dating-protocol/` directories to their original paths before starting both services. Keep the restored server private until its health and identity are checked. Do not restore an alpha archive into a beta image; the [AT Protocol beta announcement](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta) warns that alpha migration will not be smooth. Extraction and SQLite integrity were tested; a full isolated server restore still needs verification.
 
 ## Updates
 
@@ -110,4 +122,4 @@ The Docker image is pinned by digest in `/etc/open-dating-protocol/deploy.env`. 
 
 ## Current limits
 
-The dating Lexicons, group consent, client integration, and two independent host pilot are still drafts. The existing `pds.opendatingprotocol.com` pilot advertises a 5 MiB upload limit; changing this installer does not alter that running server. Apps must read each host's advertised limit and enforce the smaller of the host and record limits. A healthy PDS alone does not make Cherishly use decentralized profiles or provide video processing and playback. This installer makes the hosting layer durable while those parts are built and tested.
+The live PDS advertises 16 MiB uploads and rejects anonymous public reads of private Space blobs. Apps must read each host's advertised limit and enforce the smaller of the host and record limits. One live account and one authority have been created; a second-host migration, off-host backup restore, and independent-client interoperability still need proof.

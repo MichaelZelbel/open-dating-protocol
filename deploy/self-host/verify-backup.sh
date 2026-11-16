@@ -21,8 +21,16 @@ cleanup() {
 trap cleanup EXIT
 
 tar -tzf "$archive" >"$listing"
-grep -qx 'pds.env' "$listing"
-grep -qx 'deploy.env' "$listing"
+if grep -qx 'open-dating-protocol/pds.env' "$listing"; then
+  grep -qx 'open-dating-protocol/deploy.env' "$listing"
+  grep -qx 'open-dating-protocol/authority.env' "$listing"
+  grep -qx 'open-dating-protocol/admission.env' "$listing"
+  grep -q '^admission/' "$listing"
+else
+  # Check pre-admission archives too; the restore path remains readable.
+  grep -qx 'pds.env' "$listing"
+  grep -qx 'deploy.env' "$listing"
+fi
 grep -q '^pds/' "$listing"
 if grep -Eq '(^/|(^|/)\.\.(/|$))' "$listing"; then
   echo 'Backup contains an unsafe path.' >&2
@@ -31,7 +39,7 @@ fi
 
 temporary="$(mktemp -d /var/lib/open-dating-protocol/restore-check.XXXXXX)"
 tar -xzf "$archive" -C "$temporary" --no-same-owner
-python3 - "$temporary/pds" <<'PY'
+python3 - "$temporary" <<'PY'
 from pathlib import Path
 import sqlite3
 import sys

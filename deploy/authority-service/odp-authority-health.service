@@ -1,0 +1,6 @@
+[Unit]
+Description=Check Open Dating Protocol account service health
+
+[Service]
+Type=oneshot
+ExecStart=/opt/open-dating-protocol-admission/health.sh

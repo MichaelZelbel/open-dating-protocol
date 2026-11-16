@@ -14,14 +14,21 @@ install -d -m 0700 "$BACKUPS"
 archive="$BACKUPS/odp-pds-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
 temporary="$(mktemp "$BACKUPS/.odp-pds-backup.XXXXXX")"
 was_running='false'
+admission_running='false'
 if docker inspect odp-pds >/dev/null 2>&1; then
   was_running="$(docker inspect --format '{{.State.Running}}' odp-pds)"
+fi
+if systemctl is-active --quiet odp-authority-service.service; then
+  admission_running='true'
 fi
 
 finish() {
   local result=$?
   if [[ "$was_running" == 'true' ]]; then
     docker compose --env-file "$CONFIG" -f "$COMPOSE" up --detach >/dev/null || result=1
+  fi
+  if [[ "$admission_running" == 'true' ]]; then
+    systemctl start odp-authority-service.service || result=1
   fi
   [[ ! -f "$temporary" ]] || rm -f -- "$temporary"
   exit "$result"
@@ -31,8 +38,13 @@ trap finish EXIT
 if [[ "$was_running" == 'true' ]]; then
   docker compose --env-file "$CONFIG" -f "$COMPOSE" stop pds >/dev/null
 fi
-tar -C "$DATA_PARENT" -czf "$temporary" pds \
-  -C /etc/open-dating-protocol pds.env deploy.env
+if [[ "$admission_running" == 'true' ]]; then
+  systemctl stop odp-authority-service.service
+fi
+entries=(pds)
+[[ ! -d "$DATA_PARENT/admission" ]] || entries+=(admission)
+tar -C "$DATA_PARENT" -czf "$temporary" "${entries[@]}" \
+  -C /etc open-dating-protocol
 chmod 0600 "$temporary"
 tar -tzf "$temporary" >/dev/null
 mv -- "$temporary" "$archive"

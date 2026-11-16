@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Run from a reviewed ODP repository checkout on the AX41 after install.sh.
+# Secrets remain in root-only /etc/open-dating-protocol files, never in Git.
+SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+CONFIG=/etc/open-dating-protocol
+PDS=/opt/open-dating-protocol-pds
+APP=/opt/open-dating-protocol-admission
+DATA=/var/lib/open-dating-protocol
+[[ "${EUID:-$(id -u)}" -eq 0 ]] || { echo 'Run as root.' >&2; exit 1; }
+for command in docker npm node python3 systemctl setfacl curl; do
+  command -v "$command" >/dev/null || { echo "Missing $command" >&2; exit 1; }
+done
+for file in pds.env deploy.env authority.env admission.env resend-send-key; do
+  [[ -f "$CONFIG/$file" ]] || { echo "Missing $CONFIG/$file" >&2; exit 1; }
+  [[ "$(stat -c %a "$CONFIG/$file")" == 600 ]] || { echo "$file must be mode 600" >&2; exit 1; }
+done
+[[ -f "$PDS/compose.yaml" && -d "$DATA/pds" ]] || { echo 'Install the PDS first.' >&2; exit 1; }
+
+python3 - "$CONFIG/pds.env" "$CONFIG/resend-send-key" <<'PY'
+from pathlib import Path
+import sys
+path, key_path = map(Path, sys.argv[1:])
+lines = path.read_text().splitlines()
+settings = dict(line.split('=', 1) for line in lines if '=' in line)
+if settings.get('PDS_HOSTNAME') != 'pds.opendatingprotocol.com':
+    raise SystemExit('This authority installer is only for pds.opendatingprotocol.com')
+key = key_path.read_text().strip()
+if not key.startswith('re_') or len(key) < 20:
+    raise SystemExit('Invalid scoped Resend key')
+desired = {
+    'PDS_BLOB_UPLOAD_LIMIT': '16777216',
+    'PDS_EMAIL_SMTP_URL': f'smtps://resend:{key}@smtp.resend.com:465/',
+    'PDS_EMAIL_FROM_ADDRESS': 'no-reply@mail.opendatingprotocol.com',
+    'PDS_SERVICE_NAME': 'Open Dating Protocol',
+    'PDS_HOME_URL': 'https://opendatingprotocol.com',
+    'PDS_LOGO_URL': 'https://accounts.opendatingprotocol.com/logo.svg',
+    'PDS_SUPPORT_URL': 'mailto:support@opendatingprotocol.com',
+    'PDS_EMAIL_DISABLE_CONFIRMATION_LINK': 'true',
+}
+for name, value in desired.items():
+    lines = [line for line in lines if not line.startswith(name + '=')]
+    lines.append(name + '=' + value)
+path.write_text('\n'.join(lines) + '\n')
+path.chmod(0o600)
+PY
+
+install -m 0755 "$SOURCE/deploy/self-host/initialize-authority.py" "$PDS/initialize-authority.py"
+install -m 0755 "$SOURCE/deploy/self-host/publish-lexicons.py" "$PDS/publish-lexicons.py"
+install -m 0755 "$SOURCE/deploy/self-host/backup.sh" "$PDS/backup.sh"
+install -m 0755 "$SOURCE/deploy/self-host/verify-backup.sh" "$PDS/verify-backup.sh"
+docker compose --env-file "$CONFIG/deploy.env" -f "$PDS/compose.yaml" up --detach --force-recreate --no-deps pds >/dev/null
+for _ in {1..60}; do
+  if curl --silent --fail --max-time 2 http://127.0.0.1:31338/xrpc/_health >/dev/null; then break; fi
+  sleep 1
+done
+curl --silent --show-error --fail http://127.0.0.1:31338/xrpc/_health >/dev/null
+python3 "$PDS/initialize-authority.py"
+install -d -m 0755 "$PDS/lexicons"
+install -m 0644 "$SOURCE"/lexicons/com/opendatingprotocol/*.json "$PDS/lexicons/"
+python3 "$PDS/publish-lexicons.py" "$PDS/lexicons"
+
+install -d -m 0755 "$APP"
+install -m 0644 "$SOURCE/deploy/authority-service/package.json" "$APP/package.json"
+install -m 0644 "$SOURCE/deploy/authority-service/package-lock.json" "$APP/package-lock.json"
+install -m 0644 "$SOURCE/deploy/authority-service/server.mjs" "$APP/server.mjs"
+install -m 0644 "$SOURCE/deploy/authority-service/register-client.mjs" "$APP/register-client.mjs"
+install -m 0644 "$SOURCE/deploy/authority-service/register-existing-client.mjs" "$APP/register-existing-client.mjs"
+install -m 0755 "$SOURCE/deploy/authority-service/health.sh" "$APP/health.sh"
+systemctl stop odp-authority-service.service 2>/dev/null || true
+(cd "$APP" && npm ci --omit=dev --ignore-scripts --silent)
+id odp-admission >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin odp-admission
+install -d -m 0700 -o odp-admission -g odp-admission "$DATA/admission"
+setfacl -m u:odp-admission:--x "$DATA"
+if [[ -f "$CONFIG/cherishly-feed-token" ]]; then
+  install -m 0600 -o odp-admission -g odp-admission "$CONFIG/cherishly-feed-token" "$DATA/admission/cherishly-feed-token"
+  runuser -u odp-admission -- node "$APP/register-existing-client.mjs" cherishly "$DATA/admission/admission.sqlite" "$DATA/admission/cherishly-feed-token"
+fi
+python3 - "$CONFIG" <<'PY'
+from pathlib import Path
+import json, sys
+root = Path(sys.argv[1])
+env = root / 'admission.env'
+lines = env.read_text().splitlines()
+values = dict(line.split('=', 1) for line in lines if '=' in line)
+pds = dict(line.split('=', 1) for line in (root / 'pds.env').read_text().splitlines() if '=' in line)
+space = json.loads((root / 'space.json').read_text())
+required = ['ODP_CHERISHLY_SUPABASE_URL', 'ODP_CHERISHLY_SUPABASE_PUBLIC_KEY',
+            'ODP_CHERISHLY_SUPABASE_SERVICE_KEY', 'ODP_SPACE_AUTHORITY_PASSWORD']
+if any(not values.get(name) for name in required):
+    raise SystemExit('admission.env is missing a required partner setting')
+desired = {'PDS_ADMIN_PASSWORD': pds['PDS_ADMIN_PASSWORD'],
+           'ODP_SPACE_URI': space['spaceUri'], 'ODP_SPACE_AUTHORITY_DID': space['authorityDid']}
+if (root / 'cherishly-webhook-token').exists():
+    desired['ODP_CHERISHLY_WEBHOOK_URL'] = 'https://gojnbrpqnmzbatjoogvs.supabase.co/functions/v1/odp-bind'
+    desired['ODP_CHERISHLY_WEBHOOK_TOKEN'] = (root / 'cherishly-webhook-token').read_text().strip()
+for name, value in desired.items():
+    lines = [line for line in lines if not line.startswith(name + '=')]
+    lines.append(name + '=' + value)
+env.write_text('\n'.join(lines) + '\n')
+env.chmod(0o600)
+PY
+install -m 0644 "$SOURCE/deploy/authority-service/odp-authority-service.service" /etc/systemd/system/
+install -m 0644 "$SOURCE/deploy/authority-service/odp-authority-health.service" /etc/systemd/system/
+install -m 0644 "$SOURCE/deploy/authority-service/odp-authority-health.timer" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now odp-authority-service.service odp-authority-health.timer >/dev/null
+systemctl restart odp-authority-service.service
+systemctl start odp-authority-health.service
+install -m 0644 "$SOURCE/deploy/authority-service/accounts.opendatingprotocol.com.caddy" /etc/caddy/godspeed-addons/odp-accounts.caddy
+if systemctl cat godspeed-https.service >/dev/null 2>&1; then
+  caddy_bin=/root/godspeed/.godspeed/integrated-runtime/runtime/caddy-2.11.4/caddy
+  caddy_file=/root/godspeed/.godspeed/integrated-runtime/https/Caddyfile
+  "$caddy_bin" validate --config "$caddy_file" --adapter caddyfile >/dev/null
+  systemctl restart godspeed-https.service
+fi
+curl --silent --show-error --fail http://127.0.0.1:31342/health >/dev/null
+echo 'ODP authority, Lexicons, account service, feed, health timer and reverse proxy are installed.'
