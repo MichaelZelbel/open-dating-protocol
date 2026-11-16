@@ -39,8 +39,14 @@ class TlsAskTests(unittest.TestCase):
                 'INSERT INTO account VALUES (?)',
                 [("did:plc:alice",), ("did:plc:banned",), ("did:plc:paused",), ("did:plc:deleting",)],
             )
+        self.documents = Path(self.temp.name) / "examples" / "did"
+        for label in ("demo-01", "demo-10"):
+            (self.documents / f"{label}.pds.example.org").mkdir(parents=True)
+            (self.documents / f"{label}.pds.example.org" / "did.json").write_text("{}", encoding="utf-8")
+        (self.documents / "demo-11.pds.example.org").mkdir(parents=True)
+        (self.documents / "demo-11.pds.example.org" / "did.json").write_text("{}", encoding="utf-8")
         self.server = ThreadingHTTPServer(
-            ("127.0.0.1", 0), MODULE.make_handler("pds.example.org", self.database)
+            ("127.0.0.1", 0), MODULE.make_handler("pds.example.org", self.database, self.documents)
         )
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -72,6 +78,22 @@ class TlsAskTests(unittest.TestCase):
             "orphan.pds.example.org",
         ):
             self.assertEqual(self.status("/?domain=" + domain), 403)
+
+    def test_prepared_example_names_allowed_before_their_accounts_exist(self):
+        # A did:web account can only be created after its document resolves over
+        # HTTPS, so the certificate has to come first for exactly these names.
+        self.assertEqual(self.status("/?domain=demo-01.pds.example.org"), 200)
+        self.assertEqual(self.status("/?domain=demo-10.pds.example.org"), 200)
+
+    def test_example_names_outside_the_allowlist_denied(self):
+        for domain in (
+            "demo-11.pds.example.org",  # a prepared document is not enough
+            "demo-00.pds.example.org",
+            "demo-1.pds.example.org",
+            "demo-02.pds.example.org",  # inside the allowlist, but not prepared
+            "demo.pds.example.org",
+        ):
+            self.assertEqual(self.status("/?domain=" + domain), 403, domain)
 
     def test_other_domains_and_bad_requests_denied(self):
         for path in (

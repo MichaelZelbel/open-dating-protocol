@@ -49,6 +49,11 @@ PY
 install -m 0755 "$SOURCE/deploy/self-host/backup.sh" "$PDS/backup.sh"
 install -m 0755 "$SOURCE/deploy/self-host/verify-backup.sh" "$PDS/verify-backup.sh"
 install -m 0755 "$SOURCE/deploy/self-host/health.sh" "$PDS/health.sh"
+install -m 0755 "$SOURCE/deploy/self-host/tls-ask.py" "$PDS/tls-ask.py"
+systemctl cat odp-pds-tls-ask.service >/dev/null 2>&1 || {
+  echo 'The TLS permission unit is absent; run deploy/self-host/install.sh --resume first.' >&2; exit 1;
+}
+systemctl restart odp-pds-tls-ask.service
 if [[ -f "$CONFIG/offsite-backup.env" ]]; then
   install -m 0755 "$SOURCE/deploy/self-host/offsite-send.sh" "$PDS/offsite-send.sh"
   install -m 0644 "$SOURCE/deploy/self-host/systemd/odp-pds-offsite.service" /etc/systemd/system/
@@ -72,6 +77,10 @@ install -m 0644 "$SOURCE/deploy/authority-service/membership-store.mjs" "$APP/me
 install -m 0644 "$SOURCE/deploy/authority-service/register-client.mjs" "$APP/register-client.mjs"
 install -m 0644 "$SOURCE/deploy/authority-service/register-existing-client.mjs" "$APP/register-existing-client.mjs"
 install -m 0750 "$SOURCE/deploy/authority-service/member-policy.mjs" "$APP/member-policy.mjs"
+# The optional fictional example loader and its fixtures, for an operator to run by hand.
+install -m 0750 "$SOURCE/deploy/authority-service/examples.mjs" "$APP/examples.mjs"
+install -m 0644 "$SOURCE/fixtures/demo-profiles.json" "$APP/demo-profiles.json"
+install -m 0644 "$SOURCE/fixtures/demo-clip.mp4" "$APP/demo-clip.mp4"
 install -m 0755 "$SOURCE/deploy/authority-service/health.sh" "$APP/health.sh"
 systemctl stop odp-authority-service.service 2>/dev/null || true
 (cd "$APP" && npm ci --omit=dev --ignore-scripts --silent)

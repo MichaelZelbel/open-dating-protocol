@@ -2,3 +2,5 @@
 *.service text eol=lf
 *.timer text eol=lf
 *.py text eol=lf
+*.caddy text eol=lf
+*.mjs text eol=lf

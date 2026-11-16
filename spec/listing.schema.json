@@ -8,6 +8,7 @@
     "$type": { "const": "com.opendatingprotocol.listing" },
     "profile": { "type": "string", "pattern": "^at://did:[^/]+/space/com\\.opendatingprotocol\\.datingSpace/[^/]+/did:[^/]+/com\\.opendatingprotocol\\.profile/self$" },
     "createdBy": { "type": "string", "format": "uri", "description": "Optional client origin. Other clients preserve it when editing." },
+    "example": { "type": "boolean", "description": "True only for an operator-owned fictional demonstration listing." },
     "headline": { "type": "string", "minLength": 1, "maxLength": 160 },
     "note": { "type": "string", "maxLength": 800 },
     "meet": { "type": "array", "items": { "$ref": "#/$defs/term" } },

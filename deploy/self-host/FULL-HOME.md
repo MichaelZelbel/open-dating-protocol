@@ -2,7 +2,7 @@
 
 This installer is for a **fresh dedicated Ubuntu 24.04 server** with Docker and Compose, Node 24 or later, Caddy, Python 3, OpenSSL, `setfacl`, `curl`, `tar`, `flock`, and systemd. Ports 80 and 443 must be free. An existing web server needs a separate proxy integration; this command refuses to replace one.
 
-It installs one pinned Spaces-capable AT Protocol PDS, a private ODP dating Space authority, a neutral invite/admission/change-feed service, an HTTPS proxy with account-handle certificates, 16 MiB private media, five-minute health checks and automatic restarts, and daily consistent local backups. It does not create a second independent home or an off-host backup destination. The pinned Spaces implementation is alpha and its eventual beta migration still needs testing.
+It installs one pinned Spaces-capable AT Protocol PDS, a private ODP dating Space authority, a neutral invite/admission/change-feed service, an HTTPS proxy with account-handle certificates, 16 MiB private media, five-minute health checks and automatic restarts, daily consistent local backups, and an optional command for ten fictional example identities. It does not create a second independent home or an off-host backup destination. The pinned Spaces implementation is alpha and its eventual beta migration still needs testing.
 
 ## Prepare the operator-owned identity and trusted partner
 
@@ -27,5 +27,30 @@ The command refuses an existing unrelated PDS, occupied ports, missing dependenc
 The Space URI is in root-only `/etc/open-dating-protocol/space.json`. The public account endpoint is `https://accounts.example.org`; clients read `/v1/config`, then call `/v1/invites` and `/v1/admit` with `X-ODP-Client: <partner-id>` and their own verified bearer token. The user proves their AT DID with a PDS-signed delegation token. A partner's root-only feed token is at `/etc/open-dating-protocol/partner-<id>-feed-token`; its server can poll `/v1/space/changes` and request `/v1/space/credential`. Do not expose that token in a browser.
 
 Check the PDS and authority locally, then check both HTTPS names and a real account handle. Test one real password reset before announcing the home. The operator still needs an encrypted off-host copy: use `install-offsite-sender.sh` and `install-offsite-receiver.sh` on an independent machine, then perform the documented decryption and restore drill. A deleted profile remains in older encrypted backups until their 30-day expiry. Clients can also retain copies they already received.
+
+## Optional: ten fictional example identities
+
+A fresh home has an empty dating Space, so a client has nothing to show. This optional command fills it with ten clearly fictional operator-owned identities, and nothing else:
+
+```sh
+sudo node /opt/open-dating-protocol-admission/examples.mjs load
+sudo node /opt/open-dating-protocol-admission/examples.mjs status
+```
+
+`demo-01` to `demo-10` under the PDS hostname are **`did:web` identities, not `did:plc`**, so the command makes **no public PLC write**. It mints a key per identity, publishes `https://demo-NN.<pds host>/.well-known/did.json` from root-only `/var/lib/open-dating-protocol/examples`, waits until this home actually serves each document, then creates ten ordinary accounts on the normal PDS with an invite code and that identity's own service-auth token, activates them against the PDS-recommended keys, admits them to the canonical dating Space, and writes one profile and one active listing each: twenty-eight abstract PNG images across the ten and one short MP4 on `demo-03`. Finally it reads every record and blob back through a real Space credential, the same way a partner client does, and refuses to report success otherwise. Those ten then appear in `/v1/space/changes` like any other member, so a client can be developed against real permissioned data.
+
+Every profile and listing carries `"example": true`, a `Example: ` display name and a `Fictional example: ` headline. Clients must not present one as a real person; see the [connection contract](../../docs/CHERISHLY-SPACES.md). The images are generated colour patterns and the video is a moving test pattern: no faces, no speech, no real locations.
+
+The command works only on this home and only on those ten names. It takes no URL, reads its endpoints from the root-only configuration, refuses any PDS endpoint that is not loopback, and refuses to act on a DID outside `demo-01` to `demo-10` on this host. It stops before writing anything if one of those handles or documents already belongs to something else, if a prepared document is not being served yet, or if a profile, listing or DID document it wrote was edited afterwards. Rerunning it writes no duplicate: a second `load` creates nothing and only repeats the readback. A certificate for each example name is issued before its account exists, because a `did:web` account can only be created after its document resolves; the TLS permission service allows exactly those ten names and only while their prepared documents exist.
+
+The first run on a new host is also the first test of one thing: the PDS resolves `did:web` over the **public** name, so its container must be able to fetch `https://demo-01.<pds host>/.well-known/did.json` through this server's own public address. If `load` stops at account creation after reporting that the document is served, check that from inside the container (`docker exec odp-pds node -e "fetch('https://demo-01.<pds host>/.well-known/did.json').then(r=>console.log(r.status))"`). Nothing has been created at that point, so the command can simply be run again once the route works.
+
+To take them out again:
+
+```sh
+sudo node /opt/open-dating-protocol-admission/examples.mjs remove --confirm-remove-examples
+```
+
+That deletes the records, Space membership, accounts and documents of exactly those ten identities and leaves every other account, member and record untouched. If this PDS build has no account deletion endpoint, the command empties and deactivates the ten accounts instead and says so; those handles stay taken, so it keeps its own state and finishes the removal when it is run again on a PDS that can delete an account. Editing `fixtures/demo-profiles.json` also requires `remove` first: the loader pins the fixture revision rather than rewriting live records.
 
 The canonical `com.opendatingprotocol.*` Lexicons are published by the ODP namespace authority. An independent home **uses** them and creates its own Space authority DID; it never publishes records under someone else's namespace. The current alpha PDS does not dynamically validate third-party schemas on write, so clients validate ODP records locally before writing with `validate:false`.

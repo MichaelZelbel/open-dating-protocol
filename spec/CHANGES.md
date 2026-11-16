@@ -1,5 +1,19 @@
 # Protocol changes
 
+## 16 November 2026, later
+
+- Profiles and listings gained an optional `example` boolean. `true` marks an
+  operator-owned demonstration record for which no person exists. A client must
+  not present it as a real person and must not offer to contact it; the field is
+  absent on every ordinary record and must never be inferred. It is written by
+  the home operator, not by a dating client, and it replaces nothing: a
+  demonstration profile is still a complete, valid profile. This exists because a
+  fresh home has an empty dating Space, so a client has nothing to develop
+  against until someone loads data that cannot be mistaken for real people. It
+  was deliberately added as a record field rather than left to naming
+  conventions, since a reader must be able to refuse a demonstration record
+  without parsing a display name.
+
 ## 16 November 2026
 
 - `com.opendatingprotocol.listing.profile` now accepts the full Space record URI

@@ -149,8 +149,29 @@ class DraftRecordTests(unittest.TestCase):
         person = PROFILE_LEXICON["defs"]["person"]
         self.assertNotIn("did", person.get("required", []))
         self.assertNotIn("memberDids", PROFILE_LEXICON["defs"]["main"]["record"]["properties"])
-        for app_only in ("verified", "lastActive", "joined", "example", "messages", "likes"):
+        for app_only in ("verified", "lastActive", "joined", "messages", "likes"):
             self.assertNotIn(app_only, PROFILE_LEXICON["defs"]["main"]["record"]["properties"])
+
+    def test_example_marker_is_an_optional_boolean_on_both_records(self):
+        # Unlike a client's own activity claims, this one says the record is not a
+        # real person, so a reader can refuse to present it as one.
+        for lexicon, schema in ((PROFILE_LEXICON, PROFILE_SCHEMA), (LISTING_LEXICON, LISTING_SCHEMA)):
+            record = lexicon["defs"]["main"]["record"]
+            self.assertEqual(record["properties"]["example"]["type"], "boolean")
+            self.assertNotIn("example", record.get("required", []))
+            self.assertEqual(schema["properties"]["example"]["type"], "boolean")
+            self.assertNotIn("example", schema.get("required", []))
+        self.profile.validate({"$type": "com.opendatingprotocol.profile", "kind": "single",
+                               "displayName": "Example: Kit", "example": True,
+                               "people": [{"name": "Kit"}]})
+
+    def test_every_demo_fixture_is_marked_and_named_as_an_example(self):
+        for item in DEMO_FIXTURES["accounts"]:
+            self.assertIs(item["profile"]["example"], True)
+            self.assertIs(item["listing"]["example"], True)
+            self.assertTrue(item["profile"]["displayName"].startswith("Example: "))
+            self.assertTrue(item["listing"]["headline"].startswith("Fictional example: "))
+            self.assertEqual(item["listing"]["createdBy"], "https://opendatingprotocol.com")
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@
             "maxLength": 40
           },
           "displayName": { "type": "string", "minLength": 1, "maxLength": 160 },
+          "example": { "type": "boolean", "description": "True only for an operator-owned, clearly fictional demonstration profile. Clients must not present it as a real person." },
           "about": { "type": "string", "maxLength": 2000 },
           "homeBase": { "type": "string", "description": "Broad location only; precise location is not part of this record.", "maxLength": 160 },
           "people": { "type": "array", "items": { "type": "ref", "ref": "#person" }, "minLength": 1, "maxLength": 12 },

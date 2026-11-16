@@ -140,6 +140,10 @@ for file in package.json package-lock.json server.mjs membership-store.mjs regis
   install -m 0644 "$source_dir/deploy/authority-service/$file" "$app/$file"
 done
 install -m 0750 "$source_dir/deploy/authority-service/member-policy.mjs" "$app/member-policy.mjs"
+# The optional fictional example loader and its fixtures, for an operator to run by hand.
+install -m 0750 "$source_dir/deploy/authority-service/examples.mjs" "$app/examples.mjs"
+install -m 0644 "$source_dir/fixtures/demo-profiles.json" "$app/demo-profiles.json"
+install -m 0644 "$source_dir/fixtures/demo-clip.mp4" "$app/demo-clip.mp4"
 install -m 0755 "$source_dir/deploy/self-host/authority-health-generic.sh" "$app/health.sh"
 (cd "$app" && npm ci --omit=dev --ignore-scripts --silent)
 id odp-admission >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin odp-admission

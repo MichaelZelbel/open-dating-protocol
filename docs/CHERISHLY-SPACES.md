@@ -82,6 +82,17 @@ key. The client uses it to read private member records and blobs from each
 writer's own PDS. The bearer token and credentials stay on the client server,
 never in its browser bundle.
 
+A home may also carry ten operator-owned demonstration members, so that a client
+has permissioned data to develop against before real people join. They are
+`did:web` identities named `demo-01` to `demo-10` under the PDS hostname, and
+they appear in `/v1/space/changes` and `listWriters` like any other member.
+Their profiles and listings carry `"example": true`. **A client must not present
+such a record as a real person, must not offer to message, like, match or report
+it, and must not count it in any figure it shows a user.** Treat the flag, not
+the handle, as the test: a future home may use other names. A client that wants
+nothing to do with them can drop every record carrying the flag. The field is
+absent on every ordinary record and must never be inferred from a display name.
+
 The ODP service can also call a registered client webhook after its five-minute
 scan. The first Cherishly webhook is configured only after its receiving Edge
 function is live. External edits and deletes must purge client indexes;

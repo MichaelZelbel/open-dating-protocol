@@ -18,7 +18,7 @@ This pilot's public contact is `support@opendatingprotocol.com`, which currently
 - Checks container health every minute. A system timer checks every five minutes and restarts only an unhealthy PDS container.
 - Makes a consistent local backup each day at 03:15 UTC. It stops the PDS briefly, includes data and settings, keeps about one week of local backups, then restarts it.
 - Installs a command that extracts a backup into a temporary directory and checks its SQLite databases.
-- Runs a localhost TLS permission service for account handle certificates. It does not change the public reverse proxy.
+- Runs a localhost TLS permission service for account handle certificates. It allows the PDS hostname, active account handles, and the exact names of any prepared fictional example identities. It does not change the public reverse proxy.
 
 The base installer does not change Caddy, DNS, ports 80/443, another PDS, or another Docker container. The production overlay below adds ODP's own authority and account service. The local backups share the same server and are not a substitute for encrypted off-host copies.
 
@@ -47,7 +47,7 @@ docker inspect odp-pds --format '{{.State.Status}} {{.State.Health.Status}}'
 systemctl list-timers 'odp-pds-*'
 ```
 
-The existing reverse proxy must later route the chosen hostname and account handle subdomains to this localhost port. The [official PDS setup](https://github.com/bluesky-social/pds#self-hosting-a-pds) uses wildcard DNS and on-demand TLS with a `/tls-check` policy. The current Spaces alpha image did not serve `/tls-check` in our test, so this repository runs a small replacement permission service on `127.0.0.1:31340`. It allows the PDS hostname and active account handles found in the local PDS database. A root-host route alone is enough to check the service but not enough for new user handles.
+The existing reverse proxy must later route the chosen hostname and account handle subdomains to this localhost port. The [official PDS setup](https://github.com/bluesky-social/pds#self-hosting-a-pds) uses wildcard DNS and on-demand TLS with a `/tls-check` policy. The current Spaces alpha image did not serve `/tls-check` in our test, so this repository runs a small replacement permission service on `127.0.0.1:31340`. It allows the PDS hostname, active account handles found in the local PDS database, and the exact names of any prepared fictional example identities. A root-host route alone is enough to check the service but not enough for new user handles.
 
 The PDS uses the official PLC directory and crawler settings. It cannot participate in public federation until its DNS and HTTPS route are working. A reverse proxy that regenerates its global config needs a durable extension point, not a manual edit that its next update will erase.
 
@@ -71,9 +71,27 @@ pds.example.org, *.pds.example.org {
   tls {
     on_demand
   }
-  reverse_proxy 127.0.0.1:31338
+  @odp_example_did {
+    path /.well-known/did.json
+    file {
+      root /var/lib/open-dating-protocol/examples/did
+      try_files {http.request.host}/did.json
+    }
+  }
+  handle @odp_example_did {
+    root * /var/lib/open-dating-protocol/examples/did
+    rewrite * /{http.request.host}/did.json
+    header Content-Type application/did+ld+json
+    header Cache-Control no-store
+    file_server
+  }
+  handle {
+    reverse_proxy 127.0.0.1:31338
+  }
 }
 ```
+
+The document route exists for the optional fictional example identities, which are `did:web`. It matches only when that exact file is already there, so a home with no examples loaded sends every request to the PDS as before, including the PDS's own `/.well-known/did.json`. Leaving the two `handle` blocks out is fine on a host that will never load the examples.
 
 Point both `pds.example.org` and `*.pds.example.org` A records at the server's public IPv4 address. This does not require changing the root domain's existing DNS or mail records.
 
@@ -116,6 +134,18 @@ This step configures branded recovery email and the 16 MiB upload limit, verifie
 The service is configured through root-only `admission.env`. `ODP_SPACE_AUTHORITY_PASSWORD` is required. The live first adapter also uses `ODP_CHERISHLY_SUPABASE_URL`, `ODP_CHERISHLY_SUPABASE_PUBLIC_KEY`, and `ODP_CHERISHLY_SUPABASE_SERVICE_KEY`. A host that registers other clients stores a mode-600 `partners.json` beside `admission.env`; the installer copies it to the private service data directory. Each partner has an HTTPS origin and one trusted adult verification adapter. A `supabase-adult` entry has `url`, `publicKey`, and `serviceKey`; an `http-adult` entry has `verifyUrl` and `secret`. The [API contract](../../docs/CHERISHLY-SPACES.md) describes its required response. The installer copies the PDS admin key and Space URI from their existing root-only files. A partner notification callback is activated only when `cherishly-webhook-token` exists. Keep all token files out of Git. The live Caddy integration depends on Godspeed's existing Caddy service; a new host must adapt the site snippet to its own reverse proxy.
 
 Local backups are not enough to guarantee account survival after a host failure. Configure and test encrypted off-host copies before making that claim.
+
+## Optional fictional example identities
+
+After either overlay, an operator can fill an otherwise empty dating Space with ten clearly fictional `did:web` identities, `demo-01` to `demo-10` under the PDS hostname, and remove exactly those ten again:
+
+```sh
+sudo node /opt/open-dating-protocol-admission/examples.mjs load
+sudo node /opt/open-dating-protocol-admission/examples.mjs status
+sudo node /opt/open-dating-protocol-admission/examples.mjs remove --confirm-remove-examples
+```
+
+This makes **no public PLC write**: the home publishes each example's DID document itself from root-only `/var/lib/open-dating-protocol/examples`, which is why both proxy layouts serve `/.well-known/did.json` for a prepared example name and send everything else on that name to the PDS, and why the TLS permission service allows exactly those ten names while their documents exist. The full behaviour, safety limits and the `"example": true` marker clients must honour are in the [complete home guide](FULL-HOME.md#optional-ten-fictional-example-identities). It is optional, repeatable, and touches no account, member or record outside those ten.
 
 ## Backups and restore test
 
