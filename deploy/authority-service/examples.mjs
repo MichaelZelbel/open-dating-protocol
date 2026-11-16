@@ -12,7 +12,8 @@ import {deflateSync} from 'node:zlib'
 import {fileURLToPath} from 'node:url'
 import {DatabaseSync} from 'node:sqlite'
 import {P256Keypair, Secp256k1Keypair} from '@atproto/crypto'
-import {createSpaceSigHeaders} from '@atproto/space'
+import {RECORD_MAC_PROFILE, createSpaceSigHeaders, encapsulate, formatMacRequest,
+  isP256DidKey} from '@atproto/space'
 
 export const PROFILE='com.opendatingprotocol.profile'
 export const LISTING='com.opendatingprotocol.listing'
@@ -570,6 +571,27 @@ export async function ensureRecords(home,client,state,sessions){
   return written
 }
 
+/** The key agreement key one example's own did:web document publishes. */
+export function kemKey(doc,did){
+  const method=doc?.verificationMethod?.find(entry=>entry.id===`${did}#atproto_kem`)
+  const key=method?.publicKeyMultibase?`did:key:${method.publicKeyMultibase}`:null
+  if(!key||!isP256DidKey(key))
+    fail(`The published document of ${did} names no P-256 #atproto_kem key, `+
+      'so the Space can authenticate no answer it gives a credential')
+  return key
+}
+
+/**
+ * A credential read also has to request the MAC the Space answers with, keyed by
+ * a key share this reader encapsulates against the repo's own key agreement key.
+ * Without the request the Space refuses the read with InvalidSpaceMac. The key
+ * share is ephemeral, so every single read asks for its own.
+ */
+export async function recordMacRequest(home,item){
+  const encapsulation=await encapsulate(kemKey(currentDoc(home,item),item.did))
+  return {...encapsulation,header:formatMacRequest(RECORD_MAC_PROFILE,encapsulation.keyShare)}
+}
+
 /** The reader a client actually uses: one Space credential of the Space authority. */
 export async function spaceReader(home,client,authority){
   const query=new URLSearchParams({space:home.space})
@@ -578,8 +600,12 @@ export async function spaceReader(home,client,authority){
   const keypair=await P256Keypair.create()
   const grant=await client.json('com.atproto.space.authorizeSpaceSync',{method:'POST',body:{
     space:home.space,credentialKey:keypair.did(),delegationToken:delegation.token}})
-  return async audience=>(await createSpaceSigHeaders({
-    authorization:`Atproto-Space-Credential ${grant.credential}`,audience,keypair})).headers
+  // One set of headers for one read of one example's repo.
+  return async item=>({
+    ...(await createSpaceSigHeaders({authorization:`Atproto-Space-Credential ${grant.credential}`,
+      audience:item.did,keypair})).headers,
+    'accept-signature':(await recordMacRequest(home,item)).header,
+  })
 }
 
 /** Read every fictional record and blob back out of the Space before reporting success. */
@@ -589,24 +615,24 @@ export async function verifyReadback(home,client,state,authority){
   for(const [index,item] of state.accounts.entries()){
     const fixture=home.fixtures[index]
     const media=exampleMedia(home,fixture)
-    const headers=await headersFor(item.did)
-    const profile=await recordOrNull(client,{space:home.space,repo:item.did,collection:PROFILE,rkey:'self',headers})
+    const profile=await recordOrNull(client,{space:home.space,repo:item.did,collection:PROFILE,rkey:'self',
+      headers:await headersFor(item)})
     if(!profile)fail(`A client credential cannot read the profile of fictional example ${item.id}`)
     if(!storedProfileMatches(home,fixture,profile,media))
       fail(`The Space returned an unexpected profile for fictional example ${item.id}`)
     const listing=await recordOrNull(client,{space:home.space,repo:item.did,collection:LISTING,
-      rkey:listingKey(item.id),headers})
+      rkey:listingKey(item.id),headers:await headersFor(item)})
     if(!equals(listing,expectedListing(home,fixture,item.did)))
       fail(`The Space returned an unexpected listing for fictional example ${item.id}`)
     const query=new URLSearchParams({space:home.space,repo:item.did,collection:LISTING,limit:'10'})
-    const page=await client.json(`com.atproto.space.listRecords?${query}`,{headers})
+    const page=await client.json(`com.atproto.space.listRecords?${query}`,{headers:await headersFor(item)})
     if(!(page.records||[]).some(record=>record.rkey===listingKey(item.id)))
       fail(`The listing of fictional example ${item.id} is absent from its Space repo listing`)
     const expectedBlobs=[...(profile.images||[]).map((entry,position)=>[entry.image,'image/png',media.images[position]]),
       ...(profile.videos||[]).map(entry=>[entry.video,'video/mp4',media.video])]
     for(const [blob,mime,bytes] of expectedBlobs){
       const params=new URLSearchParams({space:home.space,repo:item.did,cid:blob.ref.$link})
-      const result=await client.blob(`com.atproto.space.getBlob?${params}`,{headers})
+      const result=await client.blob(`com.atproto.space.getBlob?${params}`,{headers:await headersFor(item)})
       if(result.contentType!==mime||!result.bytes.equals(bytes))
         fail(`The Space returned unexpected ${mime} bytes for fictional example ${item.id}`)
       blobs++

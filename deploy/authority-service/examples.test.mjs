@@ -1,8 +1,9 @@
 // Drives the fictional-example loader against a fake PDS that enforces the
 // constraints the real Spaces alpha enforces: a did:web account needs a service
 // JWT its own published document can verify, activation re-resolves that
-// document, a record may not reference an unknown blob, and a member bearer
-// token may not read another member's repo.
+// document, a record may not reference an unknown blob, a member bearer token
+// may not read another member's repo, and a Space credential read of a record
+// must request the MAC the host answers it with.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -12,6 +13,7 @@ import {createHash, randomUUID} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import {DatabaseSync} from 'node:sqlite'
 import {P256Keypair, Secp256k1Keypair, verifySignature} from '@atproto/crypto'
+import {RECORD_MAC_PROFILE, decapsulate, parseMacRequest} from '@atproto/space'
 import * as examples from './examples.mjs'
 
 const HOST='pds.example.org'
@@ -45,7 +47,7 @@ function fakePds(dir){
   const state={
     accounts:new Map(),sessions:new Map(),records:new Map(),blobs:new Map(),
     members:new Map([[REAL_MEMBER,{read:true,write:true}]]),
-    invites:new Set(),calls:[],deleteAccountSupported:true,
+    invites:new Set(),calls:[],macShares:[],deleteAccountSupported:true,
   }
   state.records.set(REAL_RECORD,{$type:examples.PROFILE,kind:'single',displayName:'A real person'})
   const docOf=handle=>{
@@ -64,13 +66,33 @@ function fakePds(dir){
     `Basic ${Buffer.from(`admin:${ADMIN}`).toString('base64')}`
   // The alpha lets a member read its own repo with a bearer token, and any
   // member repo only with a Space credential. Never another member by bearer.
-  const mayRead=(request,repo)=>{
+  // A credential read of a single record also has to ask for the MAC the host
+  // answers that record with: the live PDS refused a getRecord that did not.
+  // Only `getRecord` has a MAC profile, so the other reads take the request
+  // without needing it, and the host derives the MAC key from the requested key
+  // share with the repo's own key agreement key.
+  // Returns the refusal a read earns, or null when it is allowed.
+  const readDenial=(request,repo,macRequired=false)=>{
     const auth=request.headers.authorization||''
-    if(auth.startsWith('Atproto-Space-Credential ')){
-      return request.headers['atproto-space-audience']===repo&&
-        Boolean(request.headers.signature)&&Boolean(request.headers['signature-input'])
-    }
-    return owner(request)===repo
+    if(!auth.startsWith('Atproto-Space-Credential '))
+      return owner(request)===repo?null:[403,{error:'Forbidden'}]
+    if(request.headers['atproto-space-audience']!==repo||
+       !request.headers.signature||!request.headers['signature-input'])
+      return [403,{error:'Forbidden'}]
+    let requested
+    try{requested=parseMacRequest(request.headers['accept-signature'],RECORD_MAC_PROFILE)}
+    catch(error){return [400,{error:'InvalidSpaceMac',message:error.message}]}
+    if(!requested)
+      return macRequired
+        ? [400,{error:'InvalidSpaceMac',
+          message:`A MAC must be requested with tag "${RECORD_MAC_PROFILE}"`}]
+        : null
+    const account=state.accounts.get(repo)
+    if(!account)return [403,{error:'Forbidden'}]
+    try{decapsulate(account.kem,requested.keyShare)}
+    catch(error){return [400,{error:'InvalidSpaceMac',message:error.message}]}
+    state.macShares.push({repo,keyShare:requested.keyShare})
+    return null
   }
 
   async function handle(nsid,query,body,request){
@@ -207,13 +229,15 @@ function fakePds(dir){
       case 'com.atproto.space.getRecord':{
         const repo=query.get('repo')
         if(query.get('space')!==SPACE)return [404,{error:'SpaceNotFound'}]
-        if(!mayRead(request,repo))return [403,{error:'Forbidden'}]
+        const denied=readDenial(request,repo,true)
+        if(denied)return denied
         const value=state.records.get(`${repo}|${query.get('collection')}|${query.get('rkey')}`)
         return value?[200,{value}]:[404,{error:'RecordNotFound'}]
       }
       case 'com.atproto.space.listRecords':{
         const repo=query.get('repo')
-        if(!mayRead(request,repo))return [403,{error:'Forbidden'}]
+        const denied=readDenial(request,repo)
+        if(denied)return denied
         const records=[...state.records]
           .filter(([key])=>key.startsWith(`${repo}|${query.get('collection')}|`))
           .map(([key,value])=>({collection:query.get('collection'),rkey:key.split('|')[2],value}))
@@ -226,7 +250,8 @@ function fakePds(dir){
         return [200,{}]
       }
       case 'com.atproto.space.getBlob':{
-        if(!mayRead(request,query.get('repo')))return [403,{error:'Forbidden'}]
+        const denied=readDenial(request,query.get('repo'))
+        if(denied)return denied
         const blob=state.blobs.get(query.get('cid'))
         return blob?[200,blob.bytes,blob.mime]:[404,{error:'BlobNotFound'}]
       }
@@ -399,6 +424,43 @@ test('a second load writes nothing new and still verifies the Space readback', a
   assert.equal(pds.state.calls.slice(before).some(call=>call.nsid==='com.atproto.space.putRecord'),false)
   assert.equal(pds.state.calls.slice(before).some(call=>call.nsid==='com.atproto.repo.uploadBlob'),false)
   assert.equal(pds.state.records.size,21,'twenty example records plus the real member')
+})
+
+test('every credential read asks for a record MAC under its own fresh key share', async t=>{
+  const {home,pds}=await makeHome(t)
+  const result=await examples.load(home)
+  // Ten profiles, ten listings, ten repo listings and twenty-nine blobs.
+  assert.equal(result.blobs,29)
+  assert.equal(pds.state.macShares.length,59)
+  assert.deepEqual([...new Set(pds.state.macShares.map(share=>share.repo))].sort(),demoDids().sort())
+  assert.equal(new Set(pds.state.macShares.map(share=>share.keyShare)).size,59,
+    'no key share is used for two reads')
+})
+
+test('a credential read is keyed to that example\'s own published key agreement key', async t=>{
+  const {home,pds}=await makeHome(t)
+  await examples.load(home)
+  const state=examples.loadState(home)
+  const item=state.accounts[6]
+  const request=await examples.recordMacRequest(home,item)
+  assert.equal(parseMacRequest(request.header,RECORD_MAC_PROFILE).keyShare,request.keyShare)
+  assert.equal(parseMacRequest(request.header,'atproto-space-commit'),undefined)
+  // Only the example's own key agreement key derives the secret this reader holds.
+  assert.deepEqual(decapsulate(pds.state.accounts.get(item.did).kem,request.keyShare),request.sharedSecret)
+  assert.notDeepEqual(decapsulate(pds.state.accounts.get(state.accounts[7].did).kem,request.keyShare),
+    request.sharedSecret)
+})
+
+test('a document without a key agreement key is named, not read past', async t=>{
+  const {home}=await makeHome(t)
+  const item=examples.identity(home,'03')
+  const doc=examples.initialDoc(home,{...item,initialPublicKey:'did:key:zQ3shTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTT'})
+  assert.throws(()=>examples.kemKey(doc,item.did),/names no P-256 #atproto_kem key/)
+  assert.throws(()=>examples.kemKey(null,item.did),/names no P-256 #atproto_kem key/)
+  // The signing key of the same document is secp256k1, so it is no key agreement key.
+  assert.throws(()=>examples.kemKey({id:item.did,verificationMethod:[
+    {...doc.verificationMethod[0],id:`${item.did}#atproto_kem`}]},item.did),
+    /names no P-256 #atproto_kem key/)
 })
 
 test('an edited example record is reported, never overwritten', async t=>{
