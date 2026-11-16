@@ -37,6 +37,13 @@ account's Supabase access token as `Authorization: Bearer` to:
   membership or profile. Rejoining requires a new adult
   eligibility check.
 
+Membership and suspension are keyed by the person's AT DID. Each trusted
+client account receives a separate verified grant to that DID. A person may
+connect the same DID through another dating client or through a newly created
+Cherishly account; neither client can replace a different account's DID grant.
+Withdrawal removes membership for the DID across clients, and a suspended DID
+cannot bypass its block by using a new client account.
+
 The first admission adapter verifies Cherishly's confirmed email, age at least
 18, adult confirmation and consent against its server-side account row. Other
 clients register a trusted server-side eligibility adapter, identified with the
