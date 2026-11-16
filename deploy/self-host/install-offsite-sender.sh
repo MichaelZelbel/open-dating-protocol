@@ -28,6 +28,7 @@ fi
 chmod 0600 "$CONFIG/offsite-ssh"
 install -m 0644 "$host_key_file" "$CONFIG/offsite-known-hosts"
 install -m 0755 "$SOURCE/offsite-send.sh" "$PDS/offsite-send.sh"
+install -m 0755 "$SOURCE/health.sh" "$PDS/health.sh"
 {
   printf 'ODP_OFFSITE_RECIPIENT=%q\n' "$recipient"
   printf 'ODP_OFFSITE_HOST=%q\n' "$host"
