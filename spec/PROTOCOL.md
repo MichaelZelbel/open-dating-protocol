@@ -1,18 +1,18 @@
 # Open Dating Protocol: draft 0.4
 
-Open Dating Protocol defines records that a dating app can read from an adult's AT Protocol account. Cherishly can be the first client, but the record types are not Cherishly's database. This is a draft for permissioned Spaces data. The Lexicons in `lexicons/com/opendatingprotocol/` are not published or validated against the December 2026 Spaces beta.
+Open Dating Protocol defines records that a dating app can read from an adult's AT Protocol account. Cherishly is the first client, but the record types are not Cherishly's database. The Lexicons in `lexicons/com/opendatingprotocol/` are published under the ODP authority DID. The November 2026 Spaces alpha PDS cannot dynamically validate third-party schemas on write; clients validate locally and the PDS accepts their custom records with `validate:false`. Beta compatibility remains unverified.
 
 ## What is portable
 
 In a dating Space, an account writes one `com.opendatingprotocol.profile` record at the key `self`. It describes one adult, a couple, or a group. The same account may write several `com.opendatingprotocol.listing` records in that Space, each expressing a different way to meet people. A listing points to that account's profile record in the same Space. This matches Cherishly's account plus its multiple visible profiles.
 
-The proposed Space type is `com.opendatingprotocol.datingSpace` in [`dating-space.proposal.json`](dating-space.proposal.json). A Space record URI includes the authority, Space type and key, author, collection, and record key. It is not the public-repository form `at://authorDid/collection/key`. For example, a profile URI has this shape:
+The published Space type is `com.opendatingprotocol.datingSpace` in [`../lexicons/com/opendatingprotocol/datingSpace.json`](../lexicons/com/opendatingprotocol/datingSpace.json). A Space record URI includes the authority, Space type and key, author, collection, and record key. It is not the public-repository form `at://authorDid/collection/key`. For example, a profile URI has this shape:
 
 ```text
 at://{authorityDid}/space/com.opendatingprotocol.datingSpace/{spaceKey}/{authorDid}/com.opendatingprotocol.profile/self
 ```
 
-The Space authority and its access policy are not fixed by this record draft. Two apps can reuse a profile when both are authorized to read the same Space. Writing the same fields into two unrelated Spaces does not create automatic synchronization. The proposed Space type follows the current [Spaces proposal](https://github.com/bluesky-social/proposals/blob/main/0016-permissioned-data/README.md); the current Lexicon builder does not yet accept `type: space`, so the declaration stays outside `lexicons/` until the beta tooling supports it.
+The first Space authority is `did:plc:d3dxmnets3bsqzyrkuja6alw`, with a private memberspace policy. Other hosts may operate their own authorities. Two apps can reuse a profile when both are authorized to read the same Space. Writing the same fields into two unrelated Spaces does not create automatic synchronization. This Space type follows the current [Spaces proposal](https://github.com/bluesky-social/proposals/blob/main/0016-permissioned-data/README.md) and is published as a public Lexicon record.
 
 The account DID and record URI identify the owner and record. The hosting PDS and dating app do not become the owner. A couple or group may be represented by one account, as Cherishly does today. A person's `did` inside `people` is optional. It is a link to an identity, not proof of consent, ownership, or verification. The account holder can edit or delete the group record. A represented person without control of that account cannot independently delete it through AT Protocol. Clients must not claim otherwise, and must provide a way to report or challenge an unwanted representation.
 
@@ -58,7 +58,7 @@ The fields above have shared meanings. Term arrays contain objects with a `value
 
 After publication, a shared field may be added only as **optional**. Existing field names, types, constraints, and meanings stay stable. A client that edits a record it did not create must read the latest record and preserve fields it does not understand, including optional fields added later. It must not rebuild the record from only the fields in its own form. Unknown fields can be carried through, but adding arbitrary private fields directly to a shared record is discouraged because names can collide later.
 
-An app's own fields belong in a separate record type under its own domain namespace, linked to the shared profile or listing URI. Such records do not require changing Open Dating Protocol. A new required field, renamed field, changed type or meaning, or incompatible access model requires a new Lexicon NSID and a migration plan. The current `com.opendatingprotocol.*` Lexicons are unpublished drafts and may still change before the first public version.
+An app's own fields belong in a separate record type under its own domain namespace, linked to the shared profile or listing URI. Such records do not require changing Open Dating Protocol. A new required field, renamed field, changed type or meaning, or incompatible access model requires a new Lexicon NSID and a migration plan. The current `com.opendatingprotocol.*` Lexicons are published for the alpha deployment; changes must preserve compatibility.
 
 The included JSON Schemas are design aids for the examples and Cherishly mapping. Their `additionalProperties: true` accepts future data during testing; it is not the extension policy and does not make another client understand an unknown field. The Lexicons define the intended network record shapes and their string limits count UTF-8 bytes; JSON Schema string limits do not.
 
@@ -72,7 +72,7 @@ Clients use account DIDs and AT record URIs, and accept compatible accounts from
 
 ## Work before a public version
 
-- Validate both Lexicons and the examples with the official tools, then publish them under `opendatingprotocol.com` after the schema is stable.
+- Validate the published Lexicons and examples against each beta release before adopting it.
 - Test the Spaces beta with a fictional profile, multiple listings, image and video blobs, two clients, and two independent PDS hosts before any real dating data is uploaded.
 - Define cross-client vocabulary for matching terms and a safe policy for unfamiliar values.
 - Prove profile migration, access withdrawal, and client cache purging with test accounts.

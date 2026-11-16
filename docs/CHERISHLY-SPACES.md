@@ -1,0 +1,116 @@
+# Cherishly and Open Dating Protocol
+
+Cherishly is the first client of the ODP dating Space. The live Space is
+`at://did:plc:d3dxmnets3bsqzyrkuja6alw/space/com.opendatingprotocol.datingSpace/main`
+at `https://pds.opendatingprotocol.com`. Its authority account is
+`authority.pds.opendatingprotocol.com`; its policy is a private memberspace.
+Profiles and listings belong to each writer's AT account and may live on another
+Spaces-capable PDS. The ODP authority admits members; it does not write their
+profiles. The current PDS runs the November 2026 Spaces alpha.
+
+## Browser account and admission API
+
+`https://accounts.opendatingprotocol.com/v1/config` returns `pdsUrl` and
+`spaceUri`. Cherishly first checks a confirmed adult account. It sends that
+account's Supabase access token as `Authorization: Bearer` to:
+
+* `POST /v1/invites` with `{}`. The response is `{inviteCode,pdsUrl}`. The code
+  is single-use and limited to five per account per day. The browser then calls
+  `com.atproto.server.createAccount` on the PDS with handle, email, password,
+  invite code and a **public** `recoveryKey` DID. The private recovery key stays
+  with the user.
+* After AT OAuth, `POST /v1/admit` with `{delegationToken}`. The authority
+  verifies the PDS-signed delegation's DID, audience, Space and replay nonce,
+  then grants read/write membership. It returns `{did,spaceUri}`.
+* To leave with their data, the owner first calls
+  `com.atproto.space.clearRecords` on their own PDS with
+  `{space,repo:<their DID>}`. This clears every collection in that Space repo,
+  including other clients' listings. Verify empty profile/listing lists and
+  inaccessible old media CIDs. Then an admitted person calls
+  `POST /v1/withdraw` with a fresh
+  `{delegationToken}` from their AT account. The authority removes their
+  membership and marks the admission withdrawn. The endpoint checks the
+  caller's entire Space repo, without a collection filter, and refuses to
+  revoke while any record remains; it checks again after removal and restores
+  membership if a record appeared during that step. This action is independent of
+  Cherishly; deleting a Cherishly account does not remove the person's ODP
+  membership or profile. Rejoining requires a new adult
+  eligibility check.
+
+The first admission adapter verifies Cherishly's confirmed email, age at least
+18, adult confirmation and consent against its server-side account row. Other
+clients register a trusted server-side eligibility adapter, identified with the
+`X-ODP-Client` request header. The authority supports a Supabase adult adapter
+or an HTTPS adult verification endpoint. The latter receives the signed-in
+user's bearer token plus a private partner key and returns
+`{subject,age,emailConfirmed,adultConfirmed,consent}`. The authority requires
+age at least 18 and all three booleans true. Its operator stores partner
+settings in a mode-600 `partners.json`, copied to its private data directory
+by the installer. The browser cannot vouch for its own age. This admission
+policy does not make the profile format Cherishly-owned.
+
+Cherishly OAuth requests the narrowly scoped permission
+`space:com.opendatingprotocol.datingSpace?authority=did:plc:d3dxmnets3bsqzyrkuja6alw&skey=main`.
+The profile key is `self`; each listing has a TID key. Listings may carry
+`createdBy` with the creating client's origin so that client can recover its
+own listing URI after a failed local bind. Clients preserve unknown optional
+fields and other clients' listings.
+
+The pinned alpha PDS does not resolve third-party Lexicons for write validation;
+its built-in schema list is compiled into the image. Cherishly validates ODP
+records against the published Lexicons before writing and after reading, then
+sends `validate:false` to this PDS for the custom record. This does not require
+another independent host to install an ODP-specific PDS image.
+
+## Partner projection
+
+A registered client service can call `GET /v1/space/changes?after=0&limit=100`
+with its server-only bearer token. The response has `events` (sequence, DID,
+repo and Space revisions, removal flag), `cursor`, `spaceUri` and `refreshedAt`.
+The authority checks the Space writer list at least every five minutes. A
+client can call `POST /v1/space/credential` with
+`{credentialKey:"did:key:..."}` using the same bearer token. The response
+contains a ten-minute Space credential bound to that client's ephemeral P-256
+key. The client uses it to read private member records and blobs from each
+writer's own PDS. The bearer token and credentials stay on the client server,
+never in its browser bundle.
+
+The ODP service can also call a registered client webhook after its five-minute
+scan. The first Cherishly webhook is configured only after its receiving Edge
+function is live. External edits and deletes must purge client indexes;
+deleting a source record cannot erase an already exported copy or screenshot.
+
+For safety, an ODP operator can run the root-only `member-policy.mjs suspend
+<DID> <reason>` command on the authority host. It removes the member from the
+Space and blocks readmission. `allow-readmission` changes the block to a
+withdrawn state; the person still has to pass a trusted client eligibility
+check before membership is granted again. No public operator-suspend endpoint
+exists. Revocation blocks new Space credentials. In the pinned alpha, a
+credential issued before removal remains readable until its ten-minute expiry;
+the isolated lab confirmed this. Another authorized member with a still-valid
+credential could fetch a known record URI even after the writer disappeared
+from `listWriters`. Client indexes must purge on the removal event, and the
+owner must delete records before withdrawing to remove source data. Do not
+promise instantaneous erasure from all readers.
+
+The pinned alpha still lets an owner write a new Space record with full PDS
+bearer auth after their membership has been removed. A client must not present
+withdrawal as a permanent server-side write ban. Rejoining the shared dating
+Space still requires the trusted adult admission flow.
+
+The isolated lab verified the full order: `clearRecords` left no profile or
+listing, old image and MP4 CIDs returned `BlobNotFound`, and an owner-signed
+withdrawal removed membership. A direct withdrawal with another client's
+record still present returned HTTP 409; after clearing all collections, it
+returned HTTP 200. It does not erase cached data already exported by another
+client.
+
+## Testing and current limits
+
+The isolated lab, with fictional accounts and a local PLC, is described in
+[SPACES-ALPHA.md](SPACES-ALPHA.md). Same-DID migration, private Space STAR
+export/import and image/video transfer passed between two lab PDS hosts using
+the account's independent recovery key. The live PDS has local daily backups,
+but no verified off-host restore. AT Protocol's [beta notice](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta)
+warns that alpha data may not migrate smoothly to beta. Those limits prevent
+an unconditional host-failure survival or universal deletion claim today.

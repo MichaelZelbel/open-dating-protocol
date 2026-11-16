@@ -17,9 +17,12 @@ To load ten deliberately different fictional profiles, one listing per account, 
 ```sh
 bash install/spaces-alpha-lab.sh seed-check
 bash install/spaces-alpha-lab.sh seed
+bash install/spaces-alpha-lab.sh exercise
 ```
 
 The first fictional account owns the test Space; the other nine join it. This is optional and repeatable: a second run writes no duplicate records. The command refuses a public endpoint, a changed lab container, outbound network access, a lab with less than a 16 MiB blob limit, or any account outside its ten test accounts. It creates no real-looking faces, and it never writes to `pds.opendatingprotocol.com` or any durable installation. The source profiles are in [`fixtures/demo-profiles.json`](../fixtures/demo-profiles.json); the video is a generated test pattern in [`fixtures/demo-clip.mp4`](../fixtures/demo-clip.mp4). A safe lab created by an older installer needs to be reset and restarted to adopt the video upload setting; reset discards its synthetic data.
+
+After seeding, `lab/space-config.json` contains the local PDS URL, the exact Space URI, authority DID, and two member handles for a test client. It contains no passwords or tokens and is git-ignored. The `exercise` command uses those two fictional accounts to check private reads, profile discovery, listing create/update/delete, and removal from the repo listing. It removes its temporary listing even if a check fails. It also reports whether the alpha permits a member bearer token to read another member's repo. A cross-member read that requires a Space credential is an expected result, not a pass for cross-host sync.
 
 To stop without deleting the synthetic data:
 

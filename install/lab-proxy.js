@@ -4,7 +4,7 @@ const http = require('node:http')
 
 http.createServer((request, response) => {
   const upstream = http.request({
-    hostname: 'odp-spaces-alpha-safe-pds',
+    hostname: process.env.ODP_LAB_UPSTREAM || 'odp-spaces-alpha-safe-pds',
     port: 3000,
     path: request.url,
     method: request.method,
