@@ -6,6 +6,8 @@ Open Dating Protocol is a draft set of shared rules for dating apps built on AT 
 
 The first PDS is live at `pds.opendatingprotocol.com` with Spaces alpha. Its neutral account and admission service is at `accounts.opendatingprotocol.com`. A real account has been created; the client launch and migration proof are still in progress.
 
+Michael decided on 16 November 2026 to use this host for real Cherishly profiles. That decision does not remove the alpha image's migration risk. Private media is read through the authenticated Space API; the public sync blob endpoint must be denied at the HTTPS proxy because of the documented upstream leak.
+
 ## What runs where
 
 | Part | Job |
