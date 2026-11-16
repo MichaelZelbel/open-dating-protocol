@@ -29,7 +29,10 @@ account's Supabase access token as `Authorization: Bearer` to:
   inaccessible old media CIDs. Then an admitted person calls
   `POST /v1/withdraw` with a fresh
   `{delegationToken}` from their AT account. The authority removes their
-  membership and marks the admission withdrawn. This action is independent of
+  membership and marks the admission withdrawn. The endpoint checks the
+  caller's entire Space repo, without a collection filter, and refuses to
+  revoke while any record remains; it checks again after removal and restores
+  membership if a record appeared during that step. This action is independent of
   Cherishly; deleting a Cherishly account does not remove the person's ODP
   membership or profile. Rejoining requires a new adult
   eligibility check.
@@ -90,10 +93,17 @@ from `listWriters`. Client indexes must purge on the removal event, and the
 owner must delete records before withdrawing to remove source data. Do not
 promise instantaneous erasure from all readers.
 
+The pinned alpha still lets an owner write a new Space record with full PDS
+bearer auth after their membership has been removed. A client must not present
+withdrawal as a permanent server-side write ban. Rejoining the shared dating
+Space still requires the trusted adult admission flow.
+
 The isolated lab verified the full order: `clearRecords` left no profile or
 listing, old image and MP4 CIDs returned `BlobNotFound`, and an owner-signed
-withdrawal removed membership. It does not erase cached data already exported
-by another client.
+withdrawal removed membership. A direct withdrawal with another client's
+record still present returned HTTP 409; after clearing all collections, it
+returned HTTP 200. It does not erase cached data already exported by another
+client.
 
 ## Testing and current limits
 

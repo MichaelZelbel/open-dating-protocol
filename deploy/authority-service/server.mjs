@@ -1,5 +1,8 @@
 import http from 'node:http'
+import https from 'node:https'
 import fs from 'node:fs'
+import dns from 'node:dns/promises'
+import net from 'node:net'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { P256Keypair } from '@atproto/crypto'
@@ -23,6 +26,7 @@ const config = {
   webhookToken: process.env.ODP_CHERISHLY_WEBHOOK_TOKEN,
   partnersFile: process.env.ODP_PARTNERS_FILE || '/var/lib/open-dating-protocol/admission/partners.json',
   plcUrl: process.env.ODP_PLC_URL || 'https://plc.directory',
+  labWriterPds: process.env.ODP_LAB_WRITER_PDS_URL,
 }
 for (const name of ['space', 'authorityDid', 'authorityPassword', 'adminPassword']) {
   if (!config[name]) throw new Error(`Missing ${name}`)
@@ -32,6 +36,10 @@ if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(config.pds)) throw new Error('PDS admin 
 if(config.plcUrl!=='https://plc.directory' &&
     !(process.env.ODP_ALLOW_LOCAL_PLC==='true' && /^http:\/\/127\.0\.0\.1:\d+$/.test(config.plcUrl))){
   throw Error('PLC directory must be public or an explicitly enabled local lab')
+}
+if(config.labWriterPds && !(process.env.ODP_ALLOW_LOCAL_PLC==='true' &&
+    /^http:\/\/127\.0\.0\.1:\d+$/.test(config.labWriterPds))){
+  throw Error('A writer PDS override is only allowed in the isolated local lab')
 }
 const partners=fs.existsSync(config.partnersFile)
   ? JSON.parse(fs.readFileSync(config.partnersFile,'utf8'))
@@ -81,6 +89,54 @@ async function jsonRequest(url, options={}) {
   const data = await response.json().catch(() => ({}))
   if (!response.ok) throw new ApiError(response.status >= 500 ? 502 : response.status, data.message || data.error || 'Upstream request failed')
   return data
+}
+const blockedIps=new net.BlockList()
+for(const [address,prefix] of [
+  ['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['127.0.0.0',8],
+  ['169.254.0.0',16],['172.16.0.0',12],['192.0.0.0',24],
+  ['192.0.2.0',24],['192.168.0.0',16],['198.18.0.0',15],
+  ['198.51.100.0',24],['203.0.113.0',24],['224.0.0.0',4],['240.0.0.0',4],
+])blockedIps.addSubnet(address,prefix,'ipv4')
+for(const [address,prefix] of [['2001:db8::',32],['2001::',32],['2002::',16]]){
+  blockedIps.addSubnet(address,prefix,'ipv6')
+}
+function publicAddress(address,family){
+  if(family===4)return !blockedIps.check(address,'ipv4')
+  return family===6 && /^[23]/.test(address) && !blockedIps.check(address,'ipv6')
+}
+async function safePdsJson(base,path,headers){
+  if(config.labWriterPds)return jsonRequest(config.labWriterPds+path,{headers})
+  let url
+  try{url=new URL(base)}catch{throw new ApiError(502,'Writer PDS endpoint is invalid')}
+  if(url.protocol!=='https:'||url.port||url.username||url.password||url.pathname!=='/'||
+      url.search||url.hash||!url.hostname.includes('.')||net.isIP(url.hostname)){
+    throw new ApiError(502,'Writer PDS endpoint is not a public HTTPS origin')
+  }
+  const addresses=await dns.lookup(url.hostname,{all:true})
+    .catch(()=>{throw new ApiError(502,'Writer PDS DNS resolution failed')})
+  if(!addresses.length||addresses.some(x=>!publicAddress(x.address,x.family))){
+    throw new ApiError(502,'Writer PDS resolved to a non-public address')
+  }
+  const chosen=addresses[0]
+  return new Promise((resolve,reject)=>{
+    const request=https.request(new URL(path,url),{
+      method:'GET',headers,timeout:12000,
+      lookup:(_host,_options,callback)=>callback(null,chosen.address,chosen.family),
+    },response=>{
+      let body=''
+      response.on('data',chunk=>{
+        body+=chunk
+        if(body.length>2_000_000)request.destroy(new Error('Writer PDS response too large'))
+      })
+      response.on('end',()=>{
+        if(response.statusCode!==200)return reject(new ApiError(502,`Writer PDS record check returned HTTP ${response.statusCode}`))
+        try{resolve(JSON.parse(body))}catch{reject(new ApiError(502,'Writer PDS returned invalid JSON'))}
+      })
+    })
+    request.on('timeout',()=>request.destroy(new Error('Writer PDS timed out')))
+    request.on('error',()=>reject(new ApiError(502,'Writer PDS record check failed')))
+    request.end()
+  })
 }
 function atCall(nsid, body, authorization) {
   return jsonRequest(`${config.pds}/xrpc/${nsid}`, {
@@ -137,6 +193,29 @@ async function validateDelegation(token) {
   }).catch(() => { throw new ApiError(403, 'Delegation token could not be verified') })
   if (verified.payload.iss !== issuer) throw new ApiError(403, 'Delegation identity mismatch')
   return verified.payload
+}
+async function emptySpaceCheck(did,delegationToken){
+  const doc=await jsonRequest(`${config.plcUrl}/${did}`)
+  const service=doc.service?.find(item=>item.id===`${did}#atproto_pds`||item.id==='#atproto_pds')
+  if(doc.id!==did||service?.type!=='AtprotoPersonalDataServer'||
+      typeof service.serviceEndpoint!=='string'){
+    throw new ApiError(502,'AT identity has no usable PDS endpoint')
+  }
+  const keypair=await P256Keypair.create()
+  const grant=await atCall('com.atproto.space.authorizeSpaceSync',{
+    space:config.space,credentialKey:keypair.did(),delegationToken,
+  })
+  return async()=>{
+    const sig=await createSpaceSigHeaders({
+      authorization:`Atproto-Space-Credential ${grant.credential}`,
+      audience:did,keypair,
+    })
+    const query=new URLSearchParams({space:config.space,repo:did,limit:'1',excludeValues:'true'})
+    const page=await safePdsJson(service.serviceEndpoint,
+      `/xrpc/com.atproto.space.listRecords?${query}`,sig.headers)
+    if(!Array.isArray(page.records))throw new ApiError(502,'Writer PDS returned an invalid record list')
+    if(page.records.length)throw new ApiError(409,'Delete all dating Space records before withdrawing')
+  }
 }
 async function authoritySession() {
   return atCall('com.atproto.server.createSession', {
@@ -199,10 +278,15 @@ async function withdraw(token) {
     catch { throw new ApiError(409,'Membership change is already in progress') }
     db.exec('COMMIT')
   }catch(error){db.exec('ROLLBACK');throw error}
+  let removed=false
   try {
+    const checkEmpty=await emptySpaceCheck(did,token)
+    await checkEmpty()
     const session=await authoritySession()
     await atCall('com.atproto.memberspace.removeMembers',{space:config.space,dids:[did]},
       `Bearer ${session.accessJwt}`)
+    removed=true
+    await checkEmpty()
     db.exec('BEGIN IMMEDIATE')
     try {
       withdrawAdmission.run(did)
@@ -210,7 +294,18 @@ async function withdraw(token) {
       removePending.run(admission.sub,did,jtiHash)
       db.exec('COMMIT')
     }catch(error){db.exec('ROLLBACK');throw error}
-  }catch(error){removePending.run(admission.sub,did,jtiHash);throw error}
+  }catch(error){
+    if(removed){
+      try{
+        const session=await authoritySession()
+        await atCall('com.atproto.memberspace.putMembers',{space:config.space,members:[{
+          $type:'com.atproto.memberspace.defs#member',did,read:true,write:true,
+        }]},`Bearer ${session.accessJwt}`)
+      }catch(restoreError){console.error('Membership restoration after failed withdrawal also failed',restoreError)}
+    }
+    removePending.run(admission.sub,did,jtiHash)
+    throw error
+  }
   return {did,spaceUri:config.space,withdrawn:true}
 }
 function authenticateFeed(request) {
