@@ -11,10 +11,20 @@
     "about": { "type": "string", "maxLength": 2000 },
     "homeBase": { "type": "string", "maxLength": 160 },
     "people": { "type": "array", "minItems": 1, "maxItems": 12, "items": { "$ref": "#/$defs/person" } },
+    "images": { "type": "array", "minItems": 1, "maxItems": 12, "items": { "$ref": "#/$defs/profileImage" } },
     "picture": { "$ref": "#/$defs/blob" },
     "pictureKind": { "type": "string", "maxLength": 40, "description": "Known values: photo, avatar, game-character." }
   },
   "$defs": {
+    "profileImage": {
+      "type": "object", "required": ["image"],
+      "properties": {
+        "image": { "$ref": "#/$defs/blob" },
+        "kind": { "type": "string", "maxLength": 40, "description": "Known values: photo, avatar, game-character." },
+        "alt": { "type": "string", "maxLength": 300 }
+      },
+      "additionalProperties": true
+    },
     "term": {
       "type": "object", "required": ["value"],
       "properties": { "value": { "type": "string", "minLength": 1, "maxLength": 120 } },
