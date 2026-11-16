@@ -20,6 +20,7 @@ Two independently operated PDS hosts would give people a choice of where to keep
 - [Protocol draft](spec/PROTOCOL.md): profile, access, portability, deletion, and client rules.
 - [Profile example](spec/examples/profile.json) and [draft schema](spec/profile.schema.json): a small starting format, not an AT Protocol Lexicon yet.
 - [Home server guide](docs/HOSTING.md) and [installer wrapper](install/install-pds.sh): install a standard PDS using the upstream installer. This does **not** install Spaces alpha or a dating service.
+- [Spaces alpha lab](docs/SPACES-ALPHA.md) and [lab script](install/spaces-alpha-lab.sh): run a separate test PDS locally with synthetic data only.
 
 ## Host a standard PDS
 

@@ -14,6 +14,8 @@ jobs:
         run: |
           bash -n install/install-pds.sh
           bash install/install-pds.sh --help | grep -q 'This does not install Open Dating Protocol'
+          bash -n install/spaces-alpha-lab.sh
+          bash install/spaces-alpha-lab.sh --help | grep -q 'synthetic-data development only'
       - name: Verify pinned upstream installer
         run: bash install/install-pds.sh --verify-source
       - name: Parse draft profile files
