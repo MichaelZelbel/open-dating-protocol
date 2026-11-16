@@ -1,0 +1,119 @@
+import importlib.util
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+
+SOURCE = Path(__file__).resolve().parents[1] / 'deploy' / 'self-host' / 'verify-offsite.py'
+spec = importlib.util.spec_from_file_location('odp_verify_offsite', SOURCE)
+verifier = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(verifier)
+
+HOST = 'pds.example.org'
+
+
+def example_state(count=10, **overrides):
+    accounts = []
+    for index in range(1, count + 1):
+        identifier = f'{index:02d}'
+        accounts.append({
+            'id': identifier,
+            'did': f'did:web:demo-{identifier}.{HOST}',
+            'handle': f'demo-{identifier}.{HOST}',
+            'email': f'demo-{identifier}@examples.{HOST}',
+            'password': f'password-{identifier}',
+            'initialPublicKey': f'did:key:zPublic{identifier}',
+            'initialPrivateKeyHex': 'ab' * 32,
+            **overrides,
+        })
+    return {'version': 1, 'host': HOST, 'spaceUri': f'at://authority.{HOST}/space',
+            'fixtureDigest': 'cd' * 32, 'accounts': accounts}
+
+
+class OffsiteRestoreTests(unittest.TestCase):
+    """What a restored archive must contain for the home to come back whole."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.restored = Path(self.temp.name) / 'restored'
+        for name in ('pds', 'admission'):
+            (self.restored / name).mkdir(parents=True)
+            connection = sqlite3.connect(self.restored / name / 'state.sqlite')
+            try:
+                connection.execute('CREATE TABLE synthetic (value TEXT)')
+                connection.commit()
+            finally:
+                connection.close()
+        config = self.restored / 'open-dating-protocol'
+        config.mkdir()
+        for name in ('pds.env', 'deploy.env', 'authority.env', 'admission.env'):
+            (config / name).write_text('KEY=value\n', encoding='utf-8')
+
+    def write_examples(self, state=None, handles=None):
+        state = example_state() if state is None else state
+        examples = self.restored / 'examples'
+        examples.mkdir()
+        (examples / 'state.json').write_text(json.dumps(state), encoding='utf-8')
+        if handles is None:
+            handles = [account['handle'] for account in state['accounts']]
+        for handle in handles:
+            document = examples / 'did' / handle
+            document.mkdir(parents=True)
+            (document / 'did.json').write_text(
+                json.dumps({'id': f'did:web:{handle}'}), encoding='utf-8')
+        return examples
+
+    def test_archive_without_examples_stays_valid(self):
+        self.assertEqual(verifier.check_restore(self.restored), (2, 0))
+
+    def test_complete_examples_directory_passes(self):
+        self.write_examples()
+        self.assertEqual(verifier.check_restore(self.restored), (2, 10))
+
+    def test_missing_did_document_fails(self):
+        state = example_state()
+        kept = [account['handle'] for account in state['accounts'][:-1]]
+        self.write_examples(state=state, handles=kept)
+        with self.assertRaisesRegex(ValueError, f'demo-10.{HOST} lacks its published'):
+            verifier.check_restore(self.restored)
+
+    def test_missing_private_key_fails(self):
+        self.write_examples(state=example_state(initialPrivateKeyHex=''))
+        with self.assertRaisesRegex(ValueError, 'lacks its account password or signing key'):
+            verifier.check_restore(self.restored)
+
+    def test_missing_account_password_fails(self):
+        self.write_examples(state=example_state(password=''))
+        with self.assertRaisesRegex(ValueError, 'lacks its account password or signing key'):
+            verifier.check_restore(self.restored)
+
+    def test_documents_without_credential_state_fail(self):
+        examples = self.write_examples()
+        (examples / 'state.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'no example credential state'):
+            verifier.check_restore(self.restored)
+
+    def test_incomplete_set_of_examples_fails(self):
+        self.write_examples(state=example_state(count=9))
+        with self.assertRaisesRegex(ValueError, 'not a complete set of ten'):
+            verifier.check_restore(self.restored)
+
+    def test_handle_outside_the_ten_names_is_refused(self):
+        state = example_state()
+        state['accounts'][0]['handle'] = '../../etc'
+        self.write_examples(state=state, handles=[])
+        with self.assertRaisesRegex(ValueError, 'unexpected handle'):
+            verifier.check_restore(self.restored)
+
+    def test_examples_do_not_hide_missing_pds_state(self):
+        self.write_examples()
+        (self.restored / 'admission' / 'state.sqlite').unlink()
+        with self.assertRaisesRegex(ValueError, 'PDS or admission SQLite state'):
+            verifier.check_restore(self.restored)
+
+
+if __name__ == '__main__':
+    unittest.main()

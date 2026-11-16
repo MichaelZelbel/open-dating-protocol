@@ -32,6 +32,13 @@ else
   grep -qx 'deploy.env' "$listing"
 fi
 grep -q '^pds/' "$listing"
+# Older archives predate the fictional examples and stay valid without them.
+if grep -q '^examples/' "$listing"; then
+  grep -qx 'examples/state.json' "$listing" || {
+    echo 'Backup holds example documents but no example credential state.' >&2; exit 1; }
+  grep -Eq '^examples/did/[^/]+/did\.json$' "$listing" || {
+    echo 'Backup holds example credential state but no published example document.' >&2; exit 1; }
+fi
 if grep -Eq '(^/|(^|/)\.\.(/|$))' "$listing"; then
   echo 'Backup contains an unsafe path.' >&2
   exit 1
@@ -40,11 +47,14 @@ fi
 temporary="$(mktemp -d /var/lib/open-dating-protocol/restore-check.XXXXXX)"
 tar -xzf "$archive" -C "$temporary" --no-same-owner
 python3 - "$temporary" <<'PY'
+import json
 from pathlib import Path
+import re
 import sqlite3
 import sys
 
-databases = list(Path(sys.argv[1]).rglob('*.sqlite'))
+restored = Path(sys.argv[1])
+databases = list(restored.rglob('*.sqlite'))
 if not databases:
     raise SystemExit('Backup contains no PDS SQLite databases.')
 for database in databases:
@@ -53,4 +63,24 @@ for database in databases:
         if result != ('ok',):
             raise SystemExit(f'SQLite check failed for {database.name}.')
 print(f'Backup restored to a temporary directory; {len(databases)} SQLite database(s) passed quick_check.')
+
+# A home without the optional fictional examples has nothing to check here.
+examples = restored / 'examples'
+if examples.is_dir():
+    state_file = examples / 'state.json'
+    if not state_file.is_file():
+        raise SystemExit('Backup holds example documents but no example credential state.')
+    state = json.loads(state_file.read_text(encoding='utf-8'))
+    accounts = state.get('accounts') or []
+    if state.get('version') != 1 or len(accounts) != 10:
+        raise SystemExit('Example credential state in the backup is not a complete set of ten.')
+    for account in accounts:
+        handle = account.get('handle') or ''
+        if not re.fullmatch(r'demo-(0[1-9]|10)\.[a-z0-9.-]+', handle):
+            raise SystemExit('Example credential state names an unexpected handle.')
+        if not account.get('password') or not account.get('initialPrivateKeyHex'):
+            raise SystemExit(f'Example {handle} has no password or signing key in the backup.')
+        if not (examples / 'did' / handle / 'did.json').is_file():
+            raise SystemExit(f'Example {handle} has no published did:web document in the backup.')
+    print(f'{len(accounts)} fictional example identities kept their credentials and did:web documents.')
 PY
