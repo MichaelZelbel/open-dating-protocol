@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-usage(){ echo 'Usage: sudo bash deploy/self-host/install-home.sh /root/odp-home.env' >&2; }
+usage(){ echo 'Usage: sudo bash deploy/self-host/install-home.sh /root/odp-home.env'; }
 if [[ "${1:-}" == '--help' ]]; then usage; exit 0; fi
-[[ "${EUID:-$(id -u)}" -eq 0 && $# -eq 1 && -f "$1" ]] || { usage; exit 2; }
+[[ "${EUID:-$(id -u)}" -eq 0 && $# -eq 1 && -f "$1" ]] || { usage >&2; exit 2; }
 home_config="$(realpath "$1")"
 [[ "$(stat -c %u:%a "$home_config")" == 0:600 ]] || { echo 'Home config must be root-owned, mode 600.' >&2; exit 1; }
 # The root-owned operator configuration is the explicit input.
