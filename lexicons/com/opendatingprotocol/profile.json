@@ -23,6 +23,7 @@
           "homeBase": { "type": "string", "description": "Broad location only; precise location is not part of this record.", "maxLength": 160 },
           "people": { "type": "array", "items": { "type": "ref", "ref": "#person" }, "minLength": 1, "maxLength": 12 },
           "images": { "type": "array", "description": "Ordered profile images; the first is the lead image. Each blob lives on the author's PDS.", "items": { "type": "ref", "ref": "#profileImage" }, "minLength": 1, "maxLength": 12 },
+          "videos": { "type": "array", "description": "Up to three ordered short videos. Video order is separate from images; clients show images before videos by default.", "items": { "type": "ref", "ref": "#profileVideo" }, "minLength": 1, "maxLength": 3 },
           "picture": { "type": "blob", "description": "Legacy lead image for clients that do not read images. If both are present, it must equal images[0].image.", "accept": ["image/webp", "image/jpeg", "image/png"], "maxSize": 1048576 },
           "pictureKind": { "type": "string", "description": "Legacy lead image kind. If both are present, it must equal images[0].kind.", "knownValues": ["photo", "avatar", "game-character"], "maxLength": 40 }
         }
@@ -36,6 +37,18 @@
         "image": { "type": "blob", "accept": ["image/webp", "image/jpeg", "image/png"], "maxSize": 1048576 },
         "kind": { "type": "string", "knownValues": ["photo", "avatar", "game-character"], "maxLength": 40 },
         "alt": { "type": "string", "maxLength": 300 }
+      }
+    },
+    "profileVideo": {
+      "type": "object",
+      "description": "One short profile video. The source and poster blobs live on the author's PDS, not at a video website URL.",
+      "required": ["video", "poster", "durationMs"],
+      "properties": {
+        "video": { "type": "blob", "accept": ["video/mp4", "video/webm"], "maxSize": 16777216 },
+        "poster": { "type": "blob", "accept": ["image/webp", "image/jpeg", "image/png"], "maxSize": 1048576 },
+        "durationMs": { "type": "integer", "minimum": 1, "maximum": 30000 },
+        "alt": { "type": "string", "description": "Short description for people who cannot play the video.", "maxLength": 300 },
+        "captions": { "type": "blob", "description": "Optional WebVTT timed captions.", "accept": ["text/vtt"], "maxSize": 262144 }
       }
     },
     "person": {

@@ -1,4 +1,4 @@
-# Open Dating Protocol: draft 0.3
+# Open Dating Protocol: draft 0.4
 
 Open Dating Protocol defines records that a dating app can read from an adult's AT Protocol account. Cherishly can be the first client, but the record types are not Cherishly's database. This is a draft for permissioned Spaces data. The Lexicons in `lexicons/com/opendatingprotocol/` are not published or validated against the December 2026 Spaces beta.
 
@@ -26,6 +26,7 @@ These records are for permissioned Spaces. Do not write them to a public AT Prot
 | `kind`, `display_name`, `about`, `home_base` | Profile `kind`, `displayName`, `about`, `homeBase` | Keep the user's text. A broad home area is permitted; precise location is not part of the profile. |
 | `people[]`: name, age, genders, pronouns, orientation, boundaries, interests | Profile `people[]` | Each person has an optional stable `memberKey`; an optional DID may link their own account. Cherishly string arrays become `{ "value": "..." }` terms. |
 | `picture`, `picture_kind` | Profile `images[]`, with `picture` and `pictureKind` as legacy lead-image fields | Upload each image into the owner's PDS as a blob. Do not put a Cherishly or Supabase image URL in the portable record. |
+| No Cherishly field yet | Optional profile `videos[]` | A short source video, poster, and optional captions are blobs on the owner's PDS. Cherishly would need an upload, processing, playback, and access-controlled media path before showing them. |
 | Each `Light.id` and `household_id` | Listing record URI and `profile` Space record URI | One profile can have several listings. A listing must point to a profile in the same Space, written by the same account. |
 | `meet`, `couple_mix`, `open_to`, `where` | Listing `meet`, `coupleMix`, `openTo`, `where` | Values become term objects. Existing Cherishly values can be mapped without dropping any choice. Unknown terms remain displayable and must not be guessed for matching. |
 | `city`, `radius_km`, `other_vr`, `game`, `headline`, `note`, `boundaries`, `when`, `status` | Corresponding listing fields | `when` becomes `timing`; `on` means visible to permitted readers and `off` means hidden by compliant clients. |
@@ -34,7 +35,7 @@ These records are for permissioned Spaces. Do not write them to a public AT Prot
 
 `kind` currently uses `single`, `couple`, or `group`. For those values, writers use one, two, or at least two `people` respectively. Cherishly currently supports up to five people; the draft allows more, so Cherishly may decline a larger group without deleting or rewriting its source record. `pictureKind` currently recognizes `photo`, `avatar`, and `game-character`.
 
-`images` is an optional ordered gallery of up to twelve profile images. Its first item is the lead image. Each item has an image blob, an optional kind (`photo`, `avatar`, or `game-character`), and optional alt text. Clients read `images` when present and fall back to `picture` on older records. New writers that also set the legacy `picture` and `pictureKind` fields must keep them equal to the first gallery item's blob and kind. An empty gallery is omitted; an absent gallery and picture mean no chosen image. Clients may display fewer images, but must preserve the rest when editing. This draft does not yet define profile video; the [media design](MEDIA.md) explains the current limit and the proposed path.
+`images` is an optional ordered gallery of up to twelve profile images. Its first item is the lead image. Each item has an image blob, an optional kind (`photo`, `avatar`, or `game-character`), and optional alt text. Clients read `images` when present and fall back to `picture` on older records. New writers that also set the legacy `picture` and `pictureKind` fields must keep them equal to the first gallery item's blob and kind. An empty gallery is omitted; an absent gallery and picture mean no chosen image. Clients may display fewer images, but must preserve the rest when editing. The optional `videos` array supports up to three short videos as owner-hosted blobs. Its ordering is separate from images; clients without video support preserve it when editing. The [media design](MEDIA.md) gives the exact limits and explains what clients and hosts still need for playback.
 
 For standardized choice values, use lower-case kebab-case in these records. For example, Cherishly's `in_person`, `woman_man`, and `talk_flirt` become `in-person`, `woman-man`, and `talk-flirt`; the reverse mapping restores its current values. A person's chosen gender words, interests, and written boundaries keep their original spelling and case. This conversion is mechanical and must not guess at an unfamiliar value.
 
@@ -72,7 +73,7 @@ Clients use account DIDs and AT record URIs, and accept compatible accounts from
 ## Work before a public version
 
 - Validate both Lexicons and the examples with the official tools, then publish them under `opendatingprotocol.com` after the schema is stable.
-- Test the Spaces beta with a real profile, multiple listings, image blobs, two clients, and two independent PDS hosts.
+- Test the Spaces beta with a fictional profile, multiple listings, image and video blobs, two clients, and two independent PDS hosts before any real dating data is uploaded.
 - Define cross-client vocabulary for matching terms and a safe policy for unfamiliar values.
 - Prove profile migration, access withdrawal, and client cache purging with test accounts.
 - Decide how a represented person can challenge or remove unwanted group-profile information, and how independent age or identity checks would be attested.

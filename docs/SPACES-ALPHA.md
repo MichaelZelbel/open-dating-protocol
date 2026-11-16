@@ -2,7 +2,7 @@
 
 **Yes, Spaces alpha can be installed now for development.** This path uses the official Spaces alpha PDS image in a separate Docker container. It is for fictional accounts and synthetic records only. The [AT Protocol team warns](https://atproto.com/blog/atproto-spaces-alpha) that its schema can change without a clean migration and that it is not production software.
 
-The lab script does not install Caddy, bind ports 80 or 443, change an existing PDS, or migrate an account. It creates its own volumes and internal Docker network. The PDS, local PLC directory, and database have no internet route. A narrow bridge exposes only the PDS at `127.0.0.1:31337` on the machine that runs it. The PDS image is pinned to a digest pulled from the official `pds-spaces-alpha` tag on 16 November 2026. The PLC image is built from a pinned commit of the official PLC source.
+The lab script does not install Caddy, bind ports 80 or 443, change an existing PDS, or migrate an account. It creates its own volumes and internal Docker network. The PDS, local PLC directory, and database have no internet route. A narrow bridge exposes only the PDS at `127.0.0.1:31337` on the machine that runs it. The PDS image is pinned to a digest pulled from the official `pds-spaces-alpha` tag on 16 November 2026. The PLC image is built from a pinned commit of the official PLC source. The lab allows 16 MiB blob uploads for the short-video draft.
 
 ```sh
 bash install/spaces-alpha-lab.sh start
@@ -12,14 +12,14 @@ bash install/spaces-alpha-lab.sh status
 
 Docker, OpenSSL, curl, and Python 3 are required. Image pulls and the pinned PLC source build require internet access before the internal network starts. A different local port can be chosen with `ODP_ALPHA_PORT=31338` before the first start. The lab does not expose a public hostname or use the public PLC directory. A future test client can connect from the same machine, or through an SSH tunnel to that loopback address on a separate test host.
 
-To load ten deliberately different fictional profiles, one listing per account, and abstract test images into an Open Dating Protocol Space, run:
+To load ten deliberately different fictional profiles, one listing per account, abstract test images, and one synthetic MP4 video into an Open Dating Protocol Space, run:
 
 ```sh
 bash install/spaces-alpha-lab.sh seed-check
 bash install/spaces-alpha-lab.sh seed
 ```
 
-The first fictional account owns the test Space; the other nine join it. This is optional and repeatable: a second run writes no duplicate records. The command refuses a public endpoint, a changed lab container, outbound network access, or any account outside its ten test accounts. It creates no real-looking faces, and it never writes to `pds.opendatingprotocol.com` or any durable installation. The source profiles are in [`fixtures/demo-profiles.json`](../fixtures/demo-profiles.json).
+The first fictional account owns the test Space; the other nine join it. This is optional and repeatable: a second run writes no duplicate records. The command refuses a public endpoint, a changed lab container, outbound network access, a lab with less than a 16 MiB blob limit, or any account outside its ten test accounts. It creates no real-looking faces, and it never writes to `pds.opendatingprotocol.com` or any durable installation. The source profiles are in [`fixtures/demo-profiles.json`](../fixtures/demo-profiles.json); the video is a generated test pattern in [`fixtures/demo-clip.mp4`](../fixtures/demo-clip.mp4). A safe lab created by an older installer needs to be reset and restarted to adopt the video upload setting; reset discards its synthetic data.
 
 To stop without deleting the synthetic data:
 

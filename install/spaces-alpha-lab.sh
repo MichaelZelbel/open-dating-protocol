@@ -158,6 +158,7 @@ start() {
     --env "PDS_ADMIN_PASSWORD=$(openssl rand -hex 32)" \
     --env "PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX=$(openssl rand -hex 32)" \
     --env PDS_DATA_DIRECTORY=/pds --env PDS_BLOBSTORE_DISK_LOCATION=/pds/blocks \
+    --env PDS_BLOB_UPLOAD_LIMIT=16777216 \
     --env "PDS_DID_PLC_URL=http://${PLC_NAME}:3000" \
     --env PDS_CRAWLERS= --env PDS_INVITE_REQUIRED=true \
     "$PDS_IMAGE" >/dev/null

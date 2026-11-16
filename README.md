@@ -19,8 +19,8 @@ Two independently operated PDS hosts would give people a choice of where to keep
 ## In this repository
 
 - [Protocol draft](spec/PROTOCOL.md): current Cherishly field mapping, account and group ownership, extensions, access, and portability.
-- [Media design](spec/MEDIA.md): ordered images on the account's PDS, and the work still needed for short video.
-- [Profile Lexicon](lexicons/com/opendatingprotocol/profile.json) and [listing Lexicon](lexicons/com/opendatingprotocol/listing.json): unpublished draft AT Protocol record types. The [dating Space type](spec/dating-space.proposal.json) is a proposal pending beta tooling. [Single](spec/examples/single-profile.json), [couple](spec/examples/profile.json), and [listing](spec/examples/listing.json) examples have matching JSON Schemas for design checks.
+- [Media design](spec/MEDIA.md): ordered profile images and short video blobs on the account's PDS, with the limits and client playback work.
+- [Profile Lexicon](lexicons/com/opendatingprotocol/profile.json) and [listing Lexicon](lexicons/com/opendatingprotocol/listing.json): unpublished draft AT Protocol record types. The [dating Space type](spec/dating-space.proposal.json) is a proposal pending beta tooling. [Single](spec/examples/single-profile.json), [couple](spec/examples/profile.json), [video](spec/examples/video-profile.json), and [listing](spec/examples/listing.json) examples have matching JSON Schemas for design checks.
 - [Durable self-host setup](deploy/self-host/README.md): the recommended installer for a persistent PDS with a pinned image, health recovery, backups, and a separate reverse proxy. It uses the Spaces alpha image for fictional data now.
 - [Upstream PDS guide](docs/HOSTING.md) and [wrapper](install/install-pds.sh): the official standard PDS installer for a fresh Linux server with free ports 80/443.
 - [Disposable Spaces alpha lab](docs/SPACES-ALPHA.md): a small local test container, separate from the durable setup.
