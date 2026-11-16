@@ -133,9 +133,21 @@ systemctl enable --now odp-authority-service.service odp-authority-health.timer 
 systemctl restart odp-authority-service.service
 systemctl start odp-authority-health.service
 install -m 0644 "$SOURCE/deploy/authority-service/accounts.opendatingprotocol.com.caddy" /etc/caddy/godspeed-addons/odp-accounts.caddy
+# Godspeed's proxy reinstalls the dating site snippet from this persistent source
+# on every start, through the godspeed-https-odp.conf drop-in. Refresh the source
+# from this checkout before the restart below, or the restart puts the previous
+# snippet back and the example did:web document route disappears: that is what a
+# live restart did on 16 November 2026.
+install -d -m 0755 "$PDS/integrations"
+install -m 0755 "$SOURCE/deploy/self-host/integrations/godspeed-caddy-ask.py" \
+  "$PDS/integrations/godspeed-caddy-ask.py"
+install -m 0644 "$SOURCE/deploy/self-host/integrations/pds.opendatingprotocol.com.caddy" \
+  "$PDS/integrations/pds.opendatingprotocol.com.caddy"
 if systemctl cat godspeed-https.service >/dev/null 2>&1; then
   caddy_bin=/root/godspeed/.godspeed/integrated-runtime/runtime/caddy-2.11.4/caddy
   caddy_file=/root/godspeed/.godspeed/integrated-runtime/https/Caddyfile
+  # The same command the drop-in runs, so what is validated is what a restart serves.
+  python3 "$PDS/integrations/godspeed-caddy-ask.py"
   "$caddy_bin" validate --config "$caddy_file" --adapter caddyfile >/dev/null
   systemctl restart godspeed-https.service
 fi
