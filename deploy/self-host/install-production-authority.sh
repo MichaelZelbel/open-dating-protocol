@@ -46,8 +46,6 @@ path.write_text('\n'.join(lines) + '\n')
 path.chmod(0o600)
 PY
 
-install -m 0755 "$SOURCE/deploy/self-host/initialize-authority.py" "$PDS/initialize-authority.py"
-install -m 0755 "$SOURCE/deploy/self-host/publish-lexicons.py" "$PDS/publish-lexicons.py"
 install -m 0755 "$SOURCE/deploy/self-host/backup.sh" "$PDS/backup.sh"
 install -m 0755 "$SOURCE/deploy/self-host/verify-backup.sh" "$PDS/verify-backup.sh"
 docker compose --env-file "$CONFIG/deploy.env" -f "$PDS/compose.yaml" up --detach --force-recreate --no-deps pds >/dev/null
@@ -56,10 +54,7 @@ for _ in {1..60}; do
   sleep 1
 done
 curl --silent --show-error --fail http://127.0.0.1:31338/xrpc/_health >/dev/null
-python3 "$PDS/initialize-authority.py"
-install -d -m 0755 "$PDS/lexicons"
-install -m 0644 "$SOURCE"/lexicons/com/opendatingprotocol/*.json "$PDS/lexicons/"
-python3 "$PDS/publish-lexicons.py" "$PDS/lexicons"
+ODP_PUBLISH_CANONICAL_LEXICONS=1 bash "$SOURCE/deploy/self-host/install-authority.sh"
 
 install -d -m 0755 "$APP"
 install -m 0644 "$SOURCE/deploy/authority-service/package.json" "$APP/package.json"
@@ -67,12 +62,17 @@ install -m 0644 "$SOURCE/deploy/authority-service/package-lock.json" "$APP/packa
 install -m 0644 "$SOURCE/deploy/authority-service/server.mjs" "$APP/server.mjs"
 install -m 0644 "$SOURCE/deploy/authority-service/register-client.mjs" "$APP/register-client.mjs"
 install -m 0644 "$SOURCE/deploy/authority-service/register-existing-client.mjs" "$APP/register-existing-client.mjs"
+install -m 0750 "$SOURCE/deploy/authority-service/member-policy.mjs" "$APP/member-policy.mjs"
 install -m 0755 "$SOURCE/deploy/authority-service/health.sh" "$APP/health.sh"
 systemctl stop odp-authority-service.service 2>/dev/null || true
 (cd "$APP" && npm ci --omit=dev --ignore-scripts --silent)
 id odp-admission >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin odp-admission
 install -d -m 0700 -o odp-admission -g odp-admission "$DATA/admission"
 setfacl -m u:odp-admission:--x "$DATA"
+if [[ -f "$CONFIG/partners.json" ]]; then
+  [[ "$(stat -c %a "$CONFIG/partners.json")" == 600 ]] || { echo 'partners.json must be mode 600' >&2; exit 1; }
+  install -m 0600 -o odp-admission -g odp-admission "$CONFIG/partners.json" "$DATA/admission/partners.json"
+fi
 if [[ -f "$CONFIG/cherishly-feed-token" ]]; then
   install -m 0600 -o odp-admission -g odp-admission "$CONFIG/cherishly-feed-token" "$DATA/admission/cherishly-feed-token"
   runuser -u odp-admission -- node "$APP/register-existing-client.mjs" cherishly "$DATA/admission/admission.sqlite" "$DATA/admission/cherishly-feed-token"
@@ -86,12 +86,18 @@ lines = env.read_text().splitlines()
 values = dict(line.split('=', 1) for line in lines if '=' in line)
 pds = dict(line.split('=', 1) for line in (root / 'pds.env').read_text().splitlines() if '=' in line)
 space = json.loads((root / 'space.json').read_text())
-required = ['ODP_CHERISHLY_SUPABASE_URL', 'ODP_CHERISHLY_SUPABASE_PUBLIC_KEY',
-            'ODP_CHERISHLY_SUPABASE_SERVICE_KEY', 'ODP_SPACE_AUTHORITY_PASSWORD']
+required = ['ODP_SPACE_AUTHORITY_PASSWORD']
+if not (root / 'partners.json').exists():
+    required += ['ODP_CHERISHLY_SUPABASE_URL', 'ODP_CHERISHLY_SUPABASE_PUBLIC_KEY',
+                 'ODP_CHERISHLY_SUPABASE_SERVICE_KEY']
 if any(not values.get(name) for name in required):
     raise SystemExit('admission.env is missing a required partner setting')
 desired = {'PDS_ADMIN_PASSWORD': pds['PDS_ADMIN_PASSWORD'],
-           'ODP_SPACE_URI': space['spaceUri'], 'ODP_SPACE_AUTHORITY_DID': space['authorityDid']}
+           'ODP_SPACE_URI': space['spaceUri'], 'ODP_SPACE_AUTHORITY_DID': space['authorityDid'],
+           'ODP_SPACE_AUTHORITY_HANDLE': space['authorityHandle'],
+           'ODP_PUBLIC_PDS_URL': space['pdsUrl']}
+deploy = dict(line.split('=', 1) for line in (root / 'deploy.env').read_text().splitlines() if '=' in line)
+desired['ODP_PDS_URL'] = 'http://127.0.0.1:' + deploy['PDS_LOCAL_PORT']
 if (root / 'cherishly-webhook-token').exists():
     desired['ODP_CHERISHLY_WEBHOOK_URL'] = 'https://gojnbrpqnmzbatjoogvs.supabase.co/functions/v1/odp-bind'
     desired['ODP_CHERISHLY_WEBHOOK_TOKEN'] = (root / 'cherishly-webhook-token').read_text().strip()

@@ -4,7 +4,7 @@ This is the long-lived server layout for an Open Dating Protocol host. It runs t
 
 The PDS itself can host a Space and its basic membership rules. It can list accounts that have written in a Space. Open Dating Protocol adds shared dating record rules. Each dating app may build its own matching and search; there is no required central dating index.
 
-**Live status, 16 November 2026:** The first host is live at `pds.opendatingprotocol.com` on AX41. It has a permanent authority account and private dating Space, published Lexicons, 16 MiB uploads, neutral mail, a client admission service, and a local backup and health timer. The first real account has been created. A second independent host and a full private Space migration proof are still pending.
+**Live status, 16 November 2026:** The first host is live at `pds.opendatingprotocol.com` on AX41. It has a permanent authority account and private dating Space, published Lexicons, 16 MiB uploads, neutral mail, a client admission service, and a local backup and health timer. The first real account has been created. A same-DID private Space migration with media and a user-held recovery key passed in the isolated lab; a second public host is still pending.
 
 This pilot's public contact is `support@opendatingprotocol.com`, which currently forwards to the existing support inbox. A new independently operated host uses its own hostname and contact.
 
@@ -91,9 +91,19 @@ sudo systemctl restart godspeed-https.service
 sudo systemctl is-active godspeed-https.service
 ```
 
-## Install the ODP authority and account service
+## Install a dating Space authority
 
-The AX41 deployment uses a second idempotent step after the base PDS and Caddy route. Store these root-only files in `/etc/open-dating-protocol`, each mode 600: `authority.env` (authority password and public recovery DID), `admission.env` (trusted client adapter settings and authority password), and `resend-send-key` (scoped SMTP key). The base installer already creates `pds.env` and `deploy.env`. An optional existing partner token file can be placed at `cherishly-feed-token`; the script registers it by hash. The first trusted adult verification adapter is Cherishly. A second client needs a corresponding trusted adapter.
+Any operator of a Spaces-capable ODP PDS can create an independent dating Space authority. Prepare `/etc/open-dating-protocol/authority.env` with `ODP_SPACE_AUTHORITY_PASSWORD` (a new strong password) and `ODP_SPACE_AUTHORITY_RECOVERY_DID` (a public `did:key` whose private key the operator keeps outside the PDS). Set file mode 600. The optional `ODP_SPACE_AUTHORITY_HANDLE` and `ODP_SPACE_AUTHORITY_EMAIL` override the defaults `authority.<PDS hostname>` and the PDS contact email.
+
+```sh
+sudo bash deploy/self-host/install-authority.sh
+```
+
+This command creates or verifies a private memberspace and writes its URI to root-only `/etc/open-dating-protocol/space.json`. It uses the canonical ODP Lexicons published by the ODP project; a third-party host does not publish records under someone else's namespace. Only the canonical ODP deployment sets `ODP_PUBLISH_CANONICAL_LEXICONS=1`, with `_lexicon.opendatingprotocol.com` pointing to its authority DID. The command does not install Cherishly or an admission service. A client needs a trusted admission policy and Space credentials to use that Space.
+
+## AX41 account and partner service
+
+The AX41 deployment uses a separate site-specific overlay after the base PDS and Caddy route. Store these root-only files in `/etc/open-dating-protocol`, each mode 600: `authority.env`, `admission.env` (trusted client adapter settings and authority password), and `resend-send-key` (scoped SMTP key). The base installer already creates `pds.env` and `deploy.env`. An optional existing partner token file can be placed at `cherishly-feed-token`; the script registers it by hash. The first trusted adult verification adapter is Cherishly. A second client needs a corresponding trusted adapter.
 
 ```sh
 sudo bash deploy/self-host/install-production-authority.sh
@@ -101,7 +111,7 @@ sudo bash deploy/self-host/install-production-authority.sh
 
 This step configures branded recovery email and the 16 MiB upload limit, verifies the authority and private Space, publishes the four ODP Lexicons, installs the account/admission and feed service on localhost port 31342, adds its Caddy site, and enables a five-minute health timer. It preserves existing account data. The public endpoint is `https://accounts.opendatingprotocol.com`; its [API contract](../../docs/CHERISHLY-SPACES.md) is separate from the PDS. DNS and mail provider setup are external prerequisites: the live deployment uses Migadu for `support@opendatingprotocol.com` and Resend for `no-reply@mail.opendatingprotocol.com`. Verify both inbound forwarding and a real PDS password reset after any DNS or mail change.
 
-The service is configured through root-only `admission.env`. Required variables are `ODP_CHERISHLY_SUPABASE_URL`, `ODP_CHERISHLY_SUPABASE_PUBLIC_KEY`, `ODP_CHERISHLY_SUPABASE_SERVICE_KEY`, and `ODP_SPACE_AUTHORITY_PASSWORD`. The installer copies the PDS admin key and Space URI from their existing root-only files. A partner notification callback is activated only when `cherishly-webhook-token` exists. Keep all token files out of Git. The live Caddy integration depends on Godspeed's existing Caddy service; a new host must adapt the site snippet to its own reverse proxy.
+The service is configured through root-only `admission.env`. `ODP_SPACE_AUTHORITY_PASSWORD` is required. The live first adapter also uses `ODP_CHERISHLY_SUPABASE_URL`, `ODP_CHERISHLY_SUPABASE_PUBLIC_KEY`, and `ODP_CHERISHLY_SUPABASE_SERVICE_KEY`. A host that registers other clients stores a mode-600 `partners.json` beside `admission.env`; the installer copies it to the private service data directory. Each partner has an HTTPS origin and one trusted adult verification adapter. A `supabase-adult` entry has `url`, `publicKey`, and `serviceKey`; an `http-adult` entry has `verifyUrl` and `secret`. The [API contract](../../docs/CHERISHLY-SPACES.md) describes its required response. The installer copies the PDS admin key and Space URI from their existing root-only files. A partner notification callback is activated only when `cherishly-webhook-token` exists. Keep all token files out of Git. The live Caddy integration depends on Godspeed's existing Caddy service; a new host must adapt the site snippet to its own reverse proxy.
 
 Local backups are not enough to guarantee account survival after a host failure. Configure and test encrypted off-host copies before making that claim.
 
@@ -122,4 +132,4 @@ The Docker image is pinned by digest in `/etc/open-dating-protocol/deploy.env`. 
 
 ## Current limits
 
-The live PDS advertises 16 MiB uploads and rejects anonymous public reads of private Space blobs. Apps must read each host's advertised limit and enforce the smaller of the host and record limits. One live account and one authority have been created; a second-host migration, off-host backup restore, and independent-client interoperability still need proof.
+The live PDS advertises 16 MiB uploads and rejects anonymous public reads of private Space blobs. Apps must read each host's advertised limit and enforce the smaller of the host and record limits. One live account and one authority have been created. Private Space migration across isolated hosts passed; off-host backup restore and independent-client interoperability still need proof.

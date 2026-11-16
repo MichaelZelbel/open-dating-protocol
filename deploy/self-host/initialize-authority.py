@@ -19,8 +19,6 @@ from pathlib import Path
 
 
 SPACE_TYPE = "com.opendatingprotocol.datingSpace"
-ACCOUNT_HANDLE = "authority.pds.opendatingprotocol.com"
-ACCOUNT_EMAIL = "support@opendatingprotocol.com"
 
 
 class SetupError(Exception):
@@ -81,20 +79,25 @@ def write_json_atomic(path, obj):
 
 
 def setup(base, pds_env, authority_env, config_path):
-    if base not in ("http://127.0.0.1:31338", "http://localhost:31338"):
-        raise SetupError("Refusing to send administrator credentials beyond the live PDS loopback port")
+    if not (base.startswith("http://127.0.0.1:") or base.startswith("http://localhost:")):
+        raise SetupError("Refusing to send administrator credentials beyond a PDS loopback port")
     pds = read_env(pds_env)
     authority = read_env(authority_env)
+    hostname = pds.get("PDS_HOSTNAME", "")
+    account_handle = authority.get("ODP_SPACE_AUTHORITY_HANDLE") or f"authority.{hostname}"
+    account_email = authority.get("ODP_SPACE_AUTHORITY_EMAIL") or pds.get("PDS_CONTACT_EMAIL_ADDRESS", "")
+    if not hostname or not account_email:
+        raise SetupError("PDS hostname and authority contact email are required")
     password = authority.get("ODP_SPACE_AUTHORITY_PASSWORD", "")
     recovery_did = authority.get("ODP_SPACE_AUTHORITY_RECOVERY_DID", "")
     if len(password) < 32 or not recovery_did.startswith("did:key:") or not pds.get("PDS_ADMIN_PASSWORD"):
         raise SetupError("Authority password, recovery DID, or PDS admin key is absent")
     server = call(base, "GET", "com.atproto.server.describeServer")
-    if server.get("did") != "did:web:pds.opendatingprotocol.com" or not server.get("spacesAlpha"):
-        raise SetupError("This is not the intended live ODP Spaces PDS")
+    if server.get("did") != f"did:web:{hostname}" or not server.get("spacesAlpha"):
+        raise SetupError("The loopback endpoint is not the configured Spaces PDS")
     try:
         account = call(base, "POST", "com.atproto.server.createSession", {
-            "identifier": ACCOUNT_HANDLE,
+            "identifier": account_handle,
             "password": password,
         })
     except SetupError as exc:
@@ -103,14 +106,14 @@ def setup(base, pds_env, authority_env, config_path):
         invite = call(base, "POST", "com.atproto.server.createInviteCode", {"useCount": 1},
                       admin=pds["PDS_ADMIN_PASSWORD"])["code"]
         account = call(base, "POST", "com.atproto.server.createAccount", {
-            "handle": ACCOUNT_HANDLE,
-            "email": ACCOUNT_EMAIL,
+            "handle": account_handle,
+            "email": account_email,
             "password": password,
             "recoveryKey": recovery_did,
             "inviteCode": invite,
         })
     did = account["did"]
-    if account.get("handle") != ACCOUNT_HANDLE or not did.startswith("did:plc:"):
+    if account.get("handle") != account_handle or not did.startswith("did:plc:"):
         raise SetupError("Authority identity differs from the expected handle")
     space = f"at://{did}/space/{SPACE_TYPE}/main"
     try:
@@ -129,10 +132,10 @@ def setup(base, pds_env, authority_env, config_path):
         if result.get("space") != space:
             raise SetupError("PDS returned an unexpected Space URI")
     write_json_atomic(config_path, {
-        "pdsUrl": "https://pds.opendatingprotocol.com",
+        "pdsUrl": f"https://{hostname}",
         "spaceUri": space,
         "authorityDid": did,
-        "authorityHandle": ACCOUNT_HANDLE,
+        "authorityHandle": account_handle,
         "spaceType": SPACE_TYPE,
         "policy": "com.atproto.memberspace.policy",
     })

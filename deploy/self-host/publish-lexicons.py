@@ -9,19 +9,20 @@ from pathlib import Path
 spec = importlib.util.spec_from_file_location("initialize_authority", Path(__file__).with_name("initialize-authority.py"))
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-ACCOUNT_HANDLE, call, read_env, SetupError = module.ACCOUNT_HANDLE, module.call, module.read_env, module.SetupError
+call, read_env, SetupError = module.call, module.read_env, module.SetupError
 
 
-def publish(base, pds_env, authority_env, lexicon_dir):
-    pds = read_env(pds_env)
+def publish(base, pds_env, authority_env, lexicon_dir, space_config):
+    read_env(pds_env)
     authority = read_env(authority_env)
+    space = json.loads(Path(space_config).read_text())
     session = call(base, "POST", "com.atproto.server.createSession", {
-        "identifier": ACCOUNT_HANDLE,
+        "identifier": space["authorityHandle"],
         "password": authority["ODP_SPACE_AUTHORITY_PASSWORD"],
     })
     did = session["did"]
     token = session["accessJwt"]
-    expected = json.loads(Path("/etc/open-dating-protocol/space.json").read_text())["authorityDid"]
+    expected = space["authorityDid"]
     if did != expected:
         raise SetupError("Authority DID does not match live Space")
     for name in ("defs", "profile", "listing", "datingSpace"):
@@ -46,7 +47,8 @@ def publish(base, pds_env, authority_env, lexicon_dir):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("Usage: publish-lexicons.py <lexicon-dir>")
-    publish("http://127.0.0.1:31338", "/etc/open-dating-protocol/pds.env",
-            "/etc/open-dating-protocol/authority.env", sys.argv[1])
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit("Usage: publish-lexicons.py <lexicon-dir> [PDS loopback URL]")
+    publish(sys.argv[2] if len(sys.argv) == 3 else "http://127.0.0.1:31338",
+            "/etc/open-dating-protocol/pds.env", "/etc/open-dating-protocol/authority.env",
+            sys.argv[1], "/etc/open-dating-protocol/space.json")

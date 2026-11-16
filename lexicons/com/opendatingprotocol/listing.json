@@ -11,7 +11,7 @@
         "type": "object",
         "required": ["profile"],
         "properties": {
-          "profile": { "type": "string", "format": "at-uri", "description": "The author's com.opendatingprotocol.profile/self record." },
+          "profile": { "type": "string", "maxLength": 512, "description": "Space record URI for the author's com.opendatingprotocol.profile/self record. Clients must verify its exact Space, author, collection and key." },
           "createdBy": { "type": "string", "format": "uri", "description": "Optional client origin that created this listing, for example https://cherishly.love. Other clients must preserve it when editing." },
           "headline": { "type": "string", "minLength": 1, "maxLength": 160 },
           "note": { "type": "string", "maxLength": 800 },

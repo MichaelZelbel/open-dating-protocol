@@ -1,4 +1,5 @@
 import http from 'node:http'
+import fs from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { P256Keypair } from '@atproto/crypto'
@@ -7,6 +8,7 @@ import { createSpaceSigHeaders, isP256DidKey, parseSpaceToken, verifySpaceToken,
 const config = {
   port: Number(process.env.ODP_ADMISSION_PORT || 31342),
   pds: process.env.ODP_PDS_URL || 'http://127.0.0.1:31338',
+  publicPds: process.env.ODP_PUBLIC_PDS_URL || 'https://pds.opendatingprotocol.com',
   space: process.env.ODP_SPACE_URI,
   authorityDid: process.env.ODP_SPACE_AUTHORITY_DID,
   authorityHandle: process.env.ODP_SPACE_AUTHORITY_HANDLE || 'authority.pds.opendatingprotocol.com',
@@ -19,27 +21,52 @@ const config = {
   db: process.env.ODP_ADMISSION_DB || '/var/lib/open-dating-protocol/admission/admission.sqlite',
   webhookUrl: process.env.ODP_CHERISHLY_WEBHOOK_URL,
   webhookToken: process.env.ODP_CHERISHLY_WEBHOOK_TOKEN,
+  partnersFile: process.env.ODP_PARTNERS_FILE || '/var/lib/open-dating-protocol/admission/partners.json',
+  plcUrl: process.env.ODP_PLC_URL || 'https://plc.directory',
 }
-for (const name of ['space', 'authorityDid', 'authorityPassword', 'adminPassword', 'supabaseUrl', 'supabasePublicKey', 'supabaseServiceKey']) {
+for (const name of ['space', 'authorityDid', 'authorityPassword', 'adminPassword']) {
   if (!config[name]) throw new Error(`Missing ${name}`)
 }
 if (!config.space.startsWith(`at://${config.authorityDid}/space/`)) throw new Error('Space authority mismatch')
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(config.pds)) throw new Error('PDS admin endpoint must be loopback')
+if(config.plcUrl!=='https://plc.directory' &&
+    !(process.env.ODP_ALLOW_LOCAL_PLC==='true' && /^http:\/\/127\.0\.0\.1:\d+$/.test(config.plcUrl))){
+  throw Error('PLC directory must be public or an explicitly enabled local lab')
+}
+const partners=fs.existsSync(config.partnersFile)
+  ? JSON.parse(fs.readFileSync(config.partnersFile,'utf8'))
+  : {cherishly:{type:'supabase-adult',origin:config.corsOrigin,url:config.supabaseUrl,
+      publicKey:config.supabasePublicKey,serviceKey:config.supabaseServiceKey}}
+for(const [id,partner] of Object.entries(partners)){
+  if(!/^[a-z][a-z0-9-]{1,40}$/.test(id)||!/^https:\/\//.test(partner.origin))throw Error('Invalid partner configuration')
+  if(partner.type==='supabase-adult'){
+    if(!/^https:\/\//.test(partner.url)||!partner.publicKey||!partner.serviceKey)throw Error(`Invalid ${id} Supabase adapter`)
+  }else if(partner.type==='http-adult'){
+    if(!/^https:\/\//.test(partner.verifyUrl)||!partner.secret)throw Error(`Invalid ${id} HTTP adapter`)
+  }else throw Error(`Unsupported partner adapter ${id}`)
+}
 
 const db = new DatabaseSync(config.db)
 db.exec(`CREATE TABLE IF NOT EXISTS issuances (sub TEXT NOT NULL, issued_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS admissions (sub TEXT PRIMARY KEY, did TEXT UNIQUE NOT NULL, admitted_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS used_tokens (jti_hash TEXT PRIMARY KEY, used_at INTEGER NOT NULL);`)
+CREATE TABLE IF NOT EXISTS admissions (sub TEXT PRIMARY KEY, did TEXT UNIQUE NOT NULL, admitted_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active');
+CREATE TABLE IF NOT EXISTS used_tokens (jti_hash TEXT PRIMARY KEY, used_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pending_admissions (sub TEXT PRIMARY KEY, did TEXT UNIQUE NOT NULL, jti_hash TEXT UNIQUE NOT NULL, started_at INTEGER NOT NULL);`)
+if(!db.prepare('PRAGMA table_info(admissions)').all().some(column=>column.name==='status')){
+  db.exec("ALTER TABLE admissions ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+}
 db.exec(`CREATE TABLE IF NOT EXISTS feed_clients (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS writer_state (did TEXT PRIMARY KEY, repo_rev TEXT, space_rev TEXT, active INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS writer_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, did TEXT NOT NULL, repo_rev TEXT, space_rev TEXT, removed INTEGER NOT NULL, changed_at INTEGER NOT NULL);`)
 const issueCount = db.prepare('SELECT COUNT(*) AS n FROM issuances WHERE sub=? AND issued_at>?')
 const insertIssue = db.prepare('INSERT INTO issuances (sub, issued_at) VALUES (?, ?)')
-const getAdmission = db.prepare('SELECT did FROM admissions WHERE sub=?')
-const getDidAdmission = db.prepare('SELECT sub FROM admissions WHERE did=?')
-const saveAdmission = db.prepare('INSERT OR REPLACE INTO admissions (sub,did,admitted_at) VALUES (?,?,?)')
+const getAdmission = db.prepare('SELECT did,status FROM admissions WHERE sub=?')
+const getDidAdmission = db.prepare('SELECT sub,status FROM admissions WHERE did=?')
+const saveAdmission = db.prepare("INSERT INTO admissions (sub,did,admitted_at,status) VALUES (?,?,?,'active') ON CONFLICT(sub) DO UPDATE SET admitted_at=excluded.admitted_at,status='active' WHERE admissions.did=excluded.did AND admissions.status!='suspended'")
+const withdrawAdmission = db.prepare("UPDATE admissions SET status='withdrawn' WHERE did=? AND status='active'")
 const usedToken = db.prepare('SELECT 1 FROM used_tokens WHERE jti_hash=?')
 const saveToken = db.prepare('INSERT INTO used_tokens (jti_hash,used_at) VALUES (?,?)')
+const pendingAdmission = db.prepare('INSERT INTO pending_admissions (sub,did,jti_hash,started_at) VALUES (?,?,?,?)')
+const removePending = db.prepare('DELETE FROM pending_admissions WHERE sub=? AND did=? AND jti_hash=?')
 const feedClient = db.prepare('SELECT id FROM feed_clients WHERE token_hash=?')
 const readWriters = db.prepare('SELECT did,repo_rev,space_rev,active FROM writer_state')
 const writeWriter = db.prepare('INSERT OR REPLACE INTO writer_state (did,repo_rev,space_rev,active) VALUES (?,?,?,?)')
@@ -64,23 +91,36 @@ async function adultUser(request) {
   const auth = request.headers.authorization || ''
   if (!auth.startsWith('Bearer ') || auth.length > 8192) throw new ApiError(401, 'Sign in to your dating client')
   const jwt = auth.slice(7)
-  const user = await jsonRequest(`${config.supabaseUrl}/auth/v1/user`, {
-    headers:{ apikey:config.supabasePublicKey, authorization:`Bearer ${jwt}` },
-  })
-  if (!user.id || !user.email_confirmed_at) throw new ApiError(403, 'Confirm your email first')
-  const url = `${config.supabaseUrl}/rest/v1/accounts?user_id=eq.${encodeURIComponent(user.id)}&select=age,adult_confirmed_at,consent_at,person_id&limit=1`
-  const accounts = await jsonRequest(url, {
-    headers:{ apikey:config.supabaseServiceKey, authorization:`Bearer ${config.supabaseServiceKey}` },
-  })
-  const account = accounts[0]
-  if (!account || Number(account.age) < 18 || !account.adult_confirmed_at || !account.consent_at || !account.person_id) {
-    throw new ApiError(403, 'Adult account confirmation is required')
+  const id=request.headers['x-odp-client']||'cherishly'
+  const partner=partners[id]
+  if(!partner)throw new ApiError(403,'Unknown dating client')
+  if(partner.type==='supabase-adult'){
+    const user=await jsonRequest(`${partner.url}/auth/v1/user`,{
+      headers:{apikey:partner.publicKey,authorization:`Bearer ${jwt}`},
+    })
+    if(!user.id||!user.email_confirmed_at)throw new ApiError(403,'Confirm your email first')
+    const url=`${partner.url}/rest/v1/accounts?user_id=eq.${encodeURIComponent(user.id)}&select=age,adult_confirmed_at,consent_at,person_id&limit=1`
+    const accounts=await jsonRequest(url,{
+      headers:{apikey:partner.serviceKey,authorization:`Bearer ${partner.serviceKey}`},
+    })
+    const account=accounts[0]
+    if(!account||Number(account.age)<18||!account.adult_confirmed_at||!account.consent_at||!account.person_id){
+      throw new ApiError(403,'Adult account confirmation is required')
+    }
+    return id==='cherishly'?user.id:`${id}:${user.id}`
   }
-  return user.id
+  const result=await jsonRequest(partner.verifyUrl,{
+    method:'POST',headers:{authorization:`Bearer ${jwt}`,'x-odp-partner-key':partner.secret},
+  })
+  if(typeof result.subject!=='string'||!result.subject||Number(result.age)<18||
+      result.emailConfirmed!==true||result.adultConfirmed!==true||result.consent!==true){
+    throw new ApiError(403,'Adult account confirmation is required')
+  }
+  return `${id}:${result.subject}`
 }
 async function signingKey(issuer) {
   if (!/^did:plc:[a-z2-7]{24}$/.test(issuer)) throw new ApiError(400, 'Unsupported AT identity')
-  const doc = await jsonRequest(`https://plc.directory/${issuer}`)
+  const doc = await jsonRequest(`${config.plcUrl}/${issuer}`)
   if (doc.id !== issuer || !Array.isArray(doc.verificationMethod)) throw new ApiError(400, 'Invalid AT identity')
   const method = doc.verificationMethod.find(x => x.id === `${issuer}#atproto`)
   if (!method?.publicKeyMultibase) throw new ApiError(400, 'AT signing key missing')
@@ -109,24 +149,69 @@ async function invite(sub) {
   const admin = Buffer.from(`admin:${config.adminPassword}`).toString('base64')
   const result = await atCall('com.atproto.server.createInviteCode', {useCount:1}, `Basic ${admin}`)
   insertIssue.run(sub, now)
-  return {inviteCode:result.code, pdsUrl:'https://pds.opendatingprotocol.com'}
+  return {inviteCode:result.code, pdsUrl:config.publicPds}
 }
 async function admit(sub, token) {
   const proof = await validateDelegation(token)
   const did = proof.iss
-  const existing = getAdmission.get(sub)
-  if (existing && existing.did !== did) throw new ApiError(409, 'This account is linked to another AT identity')
-  const other = getDidAdmission.get(did)
-  if (other && other.sub !== sub) throw new ApiError(409, 'This AT identity is already linked to another account')
   const jtiHash = createHash('sha256').update(proof.jti).digest('hex')
-  if (usedToken.get(jtiHash)) throw new ApiError(409, 'Delegation token has already been used')
-  const session = await authoritySession()
-  await atCall('com.atproto.memberspace.putMembers', {space:config.space,members:[{
-    $type:'com.atproto.memberspace.defs#member',did,read:true,write:true,
-  }]}, `Bearer ${session.accessJwt}`)
-  saveToken.run(jtiHash, Date.now())
-  saveAdmission.run(sub,did,Date.now())
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    db.prepare('DELETE FROM pending_admissions WHERE started_at<?').run(Date.now()-300000)
+    const existing = getAdmission.get(sub)
+    if (existing && existing.did !== did) throw new ApiError(409, 'This account is linked to another AT identity')
+    const other = getDidAdmission.get(did)
+    if (other && other.sub !== sub) throw new ApiError(409, 'This AT identity is already linked to another account')
+    if(existing?.status==='suspended')throw new ApiError(403,'This AT identity is suspended from the Space')
+    if (usedToken.get(jtiHash)) throw new ApiError(409, 'Delegation token has already been used')
+    try { pendingAdmission.run(sub,did,jtiHash,Date.now()) }
+    catch { throw new ApiError(409, 'Admission is already in progress') }
+    db.exec('COMMIT')
+  } catch (error) { db.exec('ROLLBACK'); throw error }
+  try {
+    const session = await authoritySession()
+    await atCall('com.atproto.memberspace.putMembers', {space:config.space,members:[{
+      $type:'com.atproto.memberspace.defs#member',did,read:true,write:true,
+    }]}, `Bearer ${session.accessJwt}`)
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      saveAdmission.run(sub,did,Date.now())
+      saveToken.run(jtiHash,Date.now())
+      removePending.run(sub,did,jtiHash)
+      db.exec('COMMIT')
+    } catch(error) { db.exec('ROLLBACK'); throw error }
+  } catch(error) {
+    removePending.run(sub,did,jtiHash)
+    throw error
+  }
   return {did,spaceUri:config.space}
+}
+async function withdraw(token) {
+  const proof=await validateDelegation(token)
+  const did=proof.iss
+  const admission=getDidAdmission.get(did)
+  if(!admission||admission.status!=='active')throw new ApiError(409,'This AT identity is not an active member')
+  const jtiHash=createHash('sha256').update(proof.jti).digest('hex')
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    if(usedToken.get(jtiHash))throw new ApiError(409,'Delegation token has already been used')
+    try { pendingAdmission.run(admission.sub,did,jtiHash,Date.now()) }
+    catch { throw new ApiError(409,'Membership change is already in progress') }
+    db.exec('COMMIT')
+  }catch(error){db.exec('ROLLBACK');throw error}
+  try {
+    const session=await authoritySession()
+    await atCall('com.atproto.memberspace.removeMembers',{space:config.space,dids:[did]},
+      `Bearer ${session.accessJwt}`)
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      withdrawAdmission.run(did)
+      saveToken.run(jtiHash,Date.now())
+      removePending.run(admission.sub,did,jtiHash)
+      db.exec('COMMIT')
+    }catch(error){db.exec('ROLLBACK');throw error}
+  }catch(error){removePending.run(admission.sub,did,jtiHash);throw error}
+  return {did,spaceUri:config.space,withdrawn:true}
 }
 function authenticateFeed(request) {
   const auth=request.headers.authorization||''
@@ -207,23 +292,28 @@ function respond(res,status,obj,origin) {
   res.end(body)
 }
 const server=http.createServer(async(req,res)=>{
-  const origin=req.headers.origin===config.corsOrigin?config.corsOrigin:undefined
+  const origin=Object.values(partners).some(partner=>req.headers.origin===partner.origin)?req.headers.origin:undefined
   if(req.method==='OPTIONS'){
-    res.writeHead(origin?204:403,{'access-control-allow-origin':origin||'null','access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'authorization,content-type','access-control-max-age':'300','vary':'Origin'});res.end();return
+    res.writeHead(origin?204:403,{'access-control-allow-origin':origin||'null','access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'authorization,content-type,x-odp-client','access-control-max-age':'300','vary':'Origin'});res.end();return
   }
   try {
     if(req.url==='/logo.svg'&&req.method==='GET'){
       const svg='<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#24384b"/><text x="64" y="79" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif" font-size="40" font-weight="700">ODP</text></svg>'
       res.writeHead(200,{'content-type':'image/svg+xml','content-length':Buffer.byteLength(svg),'cache-control':'public,max-age=86400'});res.end(svg);return
     }
-    if(req.url==='/health'&&req.method==='GET') return respond(res,200,{ok:true},origin)
-    if(req.url==='/v1/config'&&req.method==='GET') return respond(res,200,{pdsUrl:'https://pds.opendatingprotocol.com',spaceUri:config.space},origin)
+    if(req.url==='/health'&&req.method==='GET'){
+      db.prepare('SELECT 1').get()
+      await jsonRequest(`${config.pds}/xrpc/_health`)
+      return respond(res,200,{ok:true},origin)
+    }
+    if(req.url==='/v1/config'&&req.method==='GET') return respond(res,200,{pdsUrl:config.publicPds,spaceUri:config.space},origin)
     if(req.url?.startsWith('/v1/space/changes')&&req.method==='GET') return respond(res,200,await changes(req),origin)
-    if(req.method!=='POST'||!['/v1/invites','/v1/admit','/v1/space/credential'].includes(req.url)) throw new ApiError(404,'Not found')
+    if(req.method!=='POST'||!['/v1/invites','/v1/admit','/v1/withdraw','/v1/space/credential'].includes(req.url)) throw new ApiError(404,'Not found')
     let body=''
     for await(const chunk of req){body+=chunk;if(body.length>16384)throw new ApiError(413,'Request too large')}
     const input=body?JSON.parse(body):{}
     if(req.url==='/v1/space/credential')return respond(res,200,await partnerCredential(req,input.credentialKey),origin)
+    if(req.url==='/v1/withdraw')return respond(res,200,await withdraw(input.delegationToken),origin)
     const sub=await adultUser(req)
     const output=req.url==='/v1/invites'?await invite(sub):await admit(sub,input.delegationToken)
     respond(res,200,output,origin)
