@@ -1,5 +1,7 @@
 # Durable self-hosted PDS
 
+For a complete new home with a Space authority, admission/feed service and HTTPS proxy, use the [fresh dedicated server installer](FULL-HOME.md). The base PDS and the AX41-specific overlay below remain available for existing installations.
+
 This is the long-lived server layout for an Open Dating Protocol host. It runs the AT Protocol PDS with a pinned Spaces-capable image. **The current image is Spaces alpha.** The server layout can remain, but alpha databases may need a difficult migration when the beta arrives.
 
 The PDS itself can host a Space and its basic membership rules. It can list accounts that have written in a Space. Open Dating Protocol adds shared dating record rules. Each dating app may build its own matching and search; there is no required central dating index.

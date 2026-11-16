@@ -180,6 +180,14 @@ if ! curl --silent --fail --max-time 2 "http://127.0.0.1:${port}/xrpc/_health" >
 fi
 space_reply="$(curl --silent --max-time 2 "http://127.0.0.1:${port}/xrpc/com.atproto.space.getRepo")"
 [[ "$space_reply" == *'Invalid com.atproto.space.getRepo params'* ]] || { echo 'PDS is healthy but the Spaces endpoint did not respond as expected.' >&2; exit 1; }
-[[ "$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 2 "http://127.0.0.1:31340/?domain=${hostname}")" == '200' ]] || { echo 'The TLS permission service did not approve the PDS hostname.' >&2; exit 1; }
+tls_approved='false'
+for _ in {1..20}; do
+  if [[ "$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 2 "http://127.0.0.1:31340/?domain=${hostname}")" == '200' ]]; then
+    tls_approved='true'
+    break
+  fi
+  sleep 1
+done
+[[ "$tls_approved" == 'true' ]] || { echo 'The TLS permission service did not approve the PDS hostname.' >&2; exit 1; }
 echo "Spaces-capable PDS is running on 127.0.0.1:${port}. Health and backup timers are enabled."
 echo 'No public route was created; configure your reverse proxy and DNS separately.'

@@ -18,6 +18,10 @@ jobs:
           bash install/spaces-alpha-lab.sh --help | grep -q 'synthetic-data development only'
           bash -n deploy/self-host/install.sh deploy/self-host/health.sh deploy/self-host/backup.sh deploy/self-host/verify-backup.sh
           bash -n deploy/self-host/offsite-send.sh deploy/self-host/install-offsite-sender.sh deploy/self-host/install-offsite-receiver.sh
+          bash -n deploy/self-host/install-home.sh deploy/self-host/authority-health-generic.sh
+          bash deploy/self-host/install-home.sh --help | grep -q 'odp-home.env'
+          python3 -m py_compile deploy/self-host/render-home-proxy.py
+          node --check deploy/authority-service/create-recovery-key.mjs
           python3 -m py_compile deploy/self-host/offsite-receive.py deploy/self-host/verify-offsite.py
           bash deploy/self-host/install.sh --help | grep -q 'persistent Open Dating Protocol PDS'
           grep -qx 'WantedBy=multi-user.target' deploy/self-host/systemd/odp-pds-tls-ask.service

@@ -1,0 +1,8 @@
+{
+  "first-client": {
+    "type": "http-adult",
+    "origin": "https://dating-client.example.org",
+    "verifyUrl": "https://dating-client.example.org/odp/verify-adult",
+    "secret": "replace-with-a-server-to-server-random-secret"
+  }
+}
