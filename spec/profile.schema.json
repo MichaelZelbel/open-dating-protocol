@@ -8,6 +8,7 @@
     "$type": { "const": "com.opendatingprotocol.profile" },
     "kind": { "type": "string", "minLength": 1, "maxLength": 40, "description": "Known values: single, couple, group. Readers must tolerate future values." },
     "displayName": { "type": "string", "minLength": 1, "maxLength": 160 },
+    "example": { "type": "boolean", "description": "True only for an operator-owned fictional demonstration profile." },
     "about": { "type": "string", "maxLength": 2000 },
     "homeBase": { "type": "string", "maxLength": 160 },
     "people": { "type": "array", "minItems": 1, "maxItems": 12, "items": { "$ref": "#/$defs/person" } },

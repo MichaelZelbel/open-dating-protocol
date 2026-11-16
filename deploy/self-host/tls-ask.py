@@ -10,6 +10,11 @@ from urllib.parse import parse_qs, urlsplit
 
 
 HOST_RE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+# The exact ten optional fictional example identities, if an operator loaded them.
+# Their certificates are needed before their accounts exist, because the PDS can
+# only create a did:web account after resolving its published document.
+EXAMPLE_LABEL_RE = re.compile(r"demo-(?:0[1-9]|10)")
+EXAMPLE_DOCS = Path("/var/lib/open-dating-protocol/examples/did")
 
 
 def read_hostname(env_path: Path) -> str:
@@ -23,7 +28,14 @@ def read_hostname(env_path: Path) -> str:
     return matches[0]
 
 
-def make_handler(hostname: str, database: Path):
+def is_example_document(label: str, domain: str, documents: Path) -> bool:
+    """True only for one of the ten example names whose document this home serves."""
+    if not EXAMPLE_LABEL_RE.fullmatch(label):
+        return False
+    return (documents / domain / "did.json").is_file()
+
+
+def make_handler(hostname: str, database: Path, documents: Path = EXAMPLE_DOCS):
     class Handler(BaseHTTPRequestHandler):
         def respond(self, allowed: bool):
             self.send_response(200 if allowed else 403)
@@ -50,7 +62,9 @@ def make_handler(hostname: str, database: Path):
                             allowed = True
                         elif domain.endswith("." + hostname):
                             label = domain[: -(len(hostname) + 1)]
-                            if label and "." not in label:
+                            if label and "." not in label and is_example_document(label, domain, documents):
+                                allowed = True
+                            elif label and "." not in label:
                                 with sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=2) as db:
                                     found = db.execute(
                                         'SELECT 1 FROM actor AS a JOIN account AS c ON c.did = a.did '
@@ -81,12 +95,14 @@ def main() -> None:
     parser.add_argument("--env-file", type=Path, default=Path("/etc/open-dating-protocol/pds.env"))
     parser.add_argument("--hostname-file", type=Path)
     parser.add_argument("--database", type=Path, default=Path("/var/lib/open-dating-protocol/pds/account.sqlite"))
+    parser.add_argument("--example-documents", type=Path, default=EXAMPLE_DOCS)
     parser.add_argument("--port", type=int, default=31340)
     args = parser.parse_args()
     hostname = args.hostname_file.read_text(encoding="utf-8").strip() if args.hostname_file else read_hostname(args.env_file)
     if not HOST_RE.fullmatch(hostname):
         raise ValueError("PDS_HOSTNAME is missing or invalid")
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(hostname, args.database))
+    server = ThreadingHTTPServer(("127.0.0.1", args.port),
+                                 make_handler(hostname, args.database, args.example_documents))
     server.serve_forever(poll_interval=0.5)
 
 

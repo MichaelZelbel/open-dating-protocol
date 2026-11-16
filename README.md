@@ -22,12 +22,12 @@ Two independently operated PDS hosts would give people a choice of where to keep
 - [Protocol changes](spec/CHANGES.md): corrections to Space URI validation and optional client/member identifiers.
 - [Media design](spec/MEDIA.md): ordered profile images and short video blobs on the account's PDS, with the limits and client playback work.
 - [Profile Lexicon](lexicons/com/opendatingprotocol/profile.json), [listing Lexicon](lexicons/com/opendatingprotocol/listing.json), and [dating Space type](lexicons/com/opendatingprotocol/datingSpace.json): published under the neutral authority DID. [Single](spec/examples/single-profile.json), [couple](spec/examples/profile.json), [video](spec/examples/video-profile.json), and [listing](spec/examples/listing.json) examples have matching JSON Schemas for design checks.
-- [Durable self-host setup](deploy/self-host/README.md): the PDS installer and production authority/account-service overlay, with health recovery, backups, neutral mail, and a separate reverse proxy.
+- [Durable self-host setup](deploy/self-host/README.md): the PDS installer and production authority/account-service overlay, with health recovery, backups, neutral mail, a separate reverse proxy, and an optional loader for ten clearly fictional example identities.
 - [Cherishly connection contract](docs/CHERISHLY-SPACES.md): account invitations, membership, Space access and change feed.
 - [Account migration](docs/ACCOUNT-MIGRATION.md): tested private Space export/import, media and user-held recovery key sequence.
 - [Upstream PDS guide](docs/HOSTING.md) and [wrapper](install/install-pds.sh): the official standard PDS installer for a fresh Linux server with free ports 80/443.
 - [Disposable Spaces alpha lab](docs/SPACES-ALPHA.md): a small local test container, separate from the durable setup.
-- [Fictional test profiles](fixtures/demo-profiles.json): ten varied accounts, profiles and listings loaded by an optional command into the disposable lab.
+- [Fictional test profiles](fixtures/demo-profiles.json): ten varied accounts, profiles and listings. One optional command loads them into the [disposable lab](docs/SPACES-ALPHA.md), and another loads them into a [production home](deploy/self-host/FULL-HOME.md#optional-ten-fictional-example-identities) as ten operator-owned `did:web` identities, with no public PLC write and a cleanup command for exactly those ten.
 
 ## Install the durable PDS
 
@@ -40,6 +40,8 @@ sudo bash deploy/self-host/install.sh --hostname pds.example.org --contact admin
 The installer uses a local port and leaves existing web services alone. Read the [self-host guide](deploy/self-host/README.md) for DNS, TLS, mail, backups and the production overlay.
 
 ## Current verification limits
+
+The optional example loader for a production home has not been run against a live home yet. Its logic, including the `did:web` account creation order, idempotent reruns and the cleanup of exactly its own ten identities, is covered by tests against a fake PDS that enforces the same constraints, and both reverse-proxy layouts were validated and exercised with the pinned Caddy version. The first live run still has to confirm that the real PDS accepts a `did:web` account whose document this home publishes.
 
 The alpha Space and published Lexicons work on the live PDS. Same-DID private Space migration, including image and video, was verified across isolated PDS hosts with a private PLC and a user-held recovery key. Off-host restore and a second independent client remain unverified. The [Spaces beta notice](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta) warns that alpha installations are not smoothly migratable. Source deletion must be reflected in client indexes, but it cannot erase another party's exported copy.
 

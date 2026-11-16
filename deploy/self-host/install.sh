@@ -164,6 +164,8 @@ install -m 0644 "$SOURCE/systemd/odp-pds-backup.timer" /etc/systemd/system/odp-p
 install -m 0644 "$SOURCE/systemd/odp-pds-tls-ask.service" /etc/systemd/system/odp-pds-tls-ask.service
 systemctl daemon-reload
 systemctl enable --now odp-pds-health.timer odp-pds-backup.timer odp-pds-tls-ask.service >/dev/null
+# This run may have replaced tls-ask.py, so adopt the installed copy.
+systemctl restart odp-pds-tls-ask.service
 
 if [[ "$resume" == 'true' ]]; then
   port="$(sed -n 's/^PDS_LOCAL_PORT=//p' "$CONFIG/deploy.env")"

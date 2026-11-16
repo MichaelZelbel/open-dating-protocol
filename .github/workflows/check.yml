@@ -21,8 +21,11 @@ jobs:
           bash -n deploy/self-host/install-home.sh deploy/self-host/check-home-port.sh deploy/self-host/authority-health-generic.sh
           bash tests/check-home-ports.sh
           bash deploy/self-host/install-home.sh --help | grep -q 'odp-home.env'
-          python3 -m py_compile deploy/self-host/render-home-proxy.py
+          python3 -m py_compile deploy/self-host/render-home-proxy.py deploy/self-host/tls-ask.py
           node --check deploy/authority-service/create-recovery-key.mjs
+          node --check deploy/authority-service/examples.mjs
+          grep -q 'examples.mjs' deploy/self-host/install-home.sh
+          grep -q 'examples.mjs' deploy/self-host/install-production-authority.sh
           python3 -m py_compile deploy/self-host/offsite-receive.py deploy/self-host/verify-offsite.py
           bash deploy/self-host/install.sh --help | grep -q 'persistent Open Dating Protocol PDS'
           grep -qx 'WantedBy=multi-user.target' deploy/self-host/systemd/odp-pds-tls-ask.service
@@ -53,6 +56,11 @@ jobs:
         run: python3 tests/check-space-lexicon.py
       - name: Verify DID-centric admission migration and grants
         run: node --test deploy/authority-service/membership-store.test.mjs
+      - name: Verify the optional fictional example loader
+        run: |
+          (cd deploy/authority-service && npm ci --omit=dev --ignore-scripts)
+          node deploy/authority-service/examples.mjs --help | grep -q 'no public PLC write'
+          node --test deploy/authority-service/examples.test.mjs
       - name: Validate the draft profile example and boundaries
         run: |
           python3 -m pip install 'jsonschema==4.25.1'

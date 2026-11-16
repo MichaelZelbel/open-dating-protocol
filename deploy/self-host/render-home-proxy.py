@@ -12,6 +12,9 @@ contact = os.environ['ODP_CONTACT_EMAIL']
 port = os.environ['ODP_PDS_PORT']
 caddy = os.environ['ODP_CADDY_BIN']
 data = Path('/var/lib/open-dating-protocol/caddy')
+# Optional fictional example identities are did:web, so this home publishes their
+# documents itself. Any other request on these names still goes to the PDS.
+EXAMPLE_DOCS = '/var/lib/open-dating-protocol/examples/did'
 
 (config / 'Caddyfile').write_text(f'''{{
   admin off
@@ -25,7 +28,23 @@ data = Path('/var/lib/open-dating-protocol/caddy')
   tls {{
     on_demand
   }}
-  reverse_proxy 127.0.0.1:{port}
+  @odp_example_did {{
+    path /.well-known/did.json
+    file {{
+      root {EXAMPLE_DOCS}
+      try_files {{http.request.host}}/did.json
+    }}
+  }}
+  handle @odp_example_did {{
+    root * {EXAMPLE_DOCS}
+    rewrite * /{{http.request.host}}/did.json
+    header Content-Type application/did+ld+json
+    header Cache-Control no-store
+    file_server
+  }}
+  handle {{
+    reverse_proxy 127.0.0.1:{port}
+  }}
 }}
 
 {accounts} {{

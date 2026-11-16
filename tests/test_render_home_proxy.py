@@ -29,6 +29,47 @@ class HomeProxyTests(unittest.TestCase):
             self.assertNotIn('cherishly', caddy.lower())
             self.assertIn('ExecStart=/usr/bin/caddy run', service)
 
+    def test_home_publishes_prepared_example_did_documents_and_proxies_the_rest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ,
+                       ODP_PDS_HOST='pds.example.org',
+                       ODP_ACCOUNTS_HOST='accounts.example.org',
+                       ODP_CONTACT_EMAIL='admin@example.org',
+                       ODP_PDS_PORT='31338',
+                       ODP_CADDY_BIN='/usr/bin/caddy')
+            subprocess.run([sys.executable, str(RENDER), directory], env=env, check=True)
+            caddy = (Path(directory) / 'Caddyfile').read_text()
+            site = caddy.split('pds.example.org, *.pds.example.org {', 1)[1].split('\n}\n', 1)[0]
+            # The document route matches only when the file is already there, so a
+            # home with no examples loaded behaves exactly as before.
+            self.assertIn('path /.well-known/did.json', site)
+            self.assertIn('try_files {http.request.host}/did.json', site)
+            self.assertIn('root /var/lib/open-dating-protocol/examples/did', site)
+            self.assertIn('header Content-Type application/did+ld+json', site)
+            self.assertIn('handle @odp_example_did {', site)
+            # Everything that is not a prepared example document still reaches the PDS.
+            self.assertIn('handle {\n    reverse_proxy 127.0.0.1:31338\n  }', site)
+            self.assertNotIn('/etc/open-dating-protocol', site)
+
+    def test_the_two_proxy_layouts_publish_the_same_document_route(self):
+        snippet = (ROOT / 'deploy' / 'self-host' / 'integrations'
+                   / 'pds.opendatingprotocol.com.caddy').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ,
+                       ODP_PDS_HOST='pds.opendatingprotocol.com',
+                       ODP_ACCOUNTS_HOST='accounts.opendatingprotocol.com',
+                       ODP_CONTACT_EMAIL='admin@opendatingprotocol.com',
+                       ODP_PDS_PORT='31338',
+                       ODP_CADDY_BIN='/usr/bin/caddy')
+            subprocess.run([sys.executable, str(RENDER), directory], env=env, check=True)
+            caddy = (Path(directory) / 'Caddyfile').read_text()
+        for directive in ('path /.well-known/did.json',
+                          'try_files {http.request.host}/did.json',
+                          'root /var/lib/open-dating-protocol/examples/did',
+                          'reverse_proxy 127.0.0.1:31338'):
+            self.assertIn(directive, snippet, directive)
+            self.assertIn(directive, caddy, directive)
+
 
 if __name__ == '__main__':
     unittest.main()
