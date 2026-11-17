@@ -136,7 +136,7 @@ curl --silent --show-error --fail "http://127.0.0.1:${ODP_PDS_PORT}/xrpc/_health
 bash "$source_dir/deploy/self-host/install-authority.sh"
 
 install -d -m 0755 "$app"
-for file in package.json package-lock.json server.mjs membership-store.mjs profile-directory.mjs register-client.mjs register-existing-client.mjs; do
+for file in package.json package-lock.json server.mjs membership-store.mjs profile-directory.mjs intimate-access.mjs register-client.mjs register-existing-client.mjs; do
   install -m 0644 "$source_dir/deploy/authority-service/$file" "$app/$file"
 done
 install -m 0750 "$source_dir/deploy/authority-service/member-policy.mjs" "$app/member-policy.mjs"

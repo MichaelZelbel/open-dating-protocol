@@ -75,6 +75,7 @@ install -m 0644 "$SOURCE/deploy/authority-service/package-lock.json" "$APP/packa
 install -m 0644 "$SOURCE/deploy/authority-service/server.mjs" "$APP/server.mjs"
 install -m 0644 "$SOURCE/deploy/authority-service/membership-store.mjs" "$APP/membership-store.mjs"
 install -m 0644 "$SOURCE/deploy/authority-service/profile-directory.mjs" "$APP/profile-directory.mjs"
+install -m 0644 "$SOURCE/deploy/authority-service/intimate-access.mjs" "$APP/intimate-access.mjs"
 install -m 0644 "$SOURCE/deploy/authority-service/register-client.mjs" "$APP/register-client.mjs"
 install -m 0644 "$SOURCE/deploy/authority-service/register-existing-client.mjs" "$APP/register-existing-client.mjs"
 install -m 0750 "$SOURCE/deploy/authority-service/member-policy.mjs" "$APP/member-policy.mjs"

@@ -103,6 +103,59 @@ reconciles the native policy first, then the directory, using the saved all-app 
 Removing an app stops it from obtaining new credentials. Already issued credentials
 can remain valid until expiry, and an app may still hold a copy from an earlier read.
 
+## Private intimate tags
+
+Each consenting adult writes their own intimate tags to a Space on their own PDS.
+`com.opendatingprotocol.intimateProfile` uses the record key `self`. Its `tags` and
+`tagLabels` arrays carry the same tags in the same order, with a human-readable
+label for each ID. A partner in a household uses their own AT account for the
+intimate record. The ordinary profile and its directory entry carry no intimate
+tags, audience settings, or links to these private Spaces.
+
+The app stores each revision at a fresh
+`at://{personDid}/space/com.opendatingprotocol.intimateSpace/intimate-{32-lowercase-hex}`.
+For `nobody`, use an owner-only `com.atproto.personalspace.policy`. A shared
+revision uses `com.atproto.managedspace.policy` with `managingApp` set to the
+`intimateManagingApp` value from `/v1/config`. In production this is
+`did:web:accounts.opendatingprotocol.com#odp-intimate` and the accounts service
+publishes its DID document at `/.well-known/did.json`.
+
+A registered dating app can request a private pointer on behalf of a signed-in
+reader through `POST /v1/intimate-space`. Send the app's server-only partner
+feed bearer and `{ownerDid,delegationToken}`. Use the individual's DID for
+`ownerDid`. If the ordinary profile is a household, use the household DID
+and add the person's published `memberKey` to the body. The one-use token is
+issued by the reader's PDS for the shared enrollment Space in `/v1/config`.
+The result is `{spaceUri}` if the exact two people are eligible through that
+app, or `{spaceUri:null}` otherwise. Never share this pointer in a public
+profile, directory, or feed. The result carries no tag values.
+
+To read a shared record, ask the owner's PDS for a Space credential through
+`com.atproto.space.authorizeSpaceSync`. Supply the reader's separate, fresh
+PDS delegation for the returned intimate Space and the approved app's client
+attestation. The PDS verifies them and calls the managing service at
+`GET /xrpc/com.atproto.managedspace.checkAccess` with `space`, `repo` (the
+reader DID), and `clientId`. The manager verifies the owner PDS's Service Auth
+signature, owner, audience, method, time window and one-use nonce. It resolves
+the app through the approved registry and checks the live revision, consent
+and match in Cherishly. It returns the read decision and always denies writes.
+The individual's owner access is enforced directly by their PDS.
+
+For connected apps, both individuals must allow the app and have an active,
+verified Cherishly match. Cherishly also supports a local reciprocal audience.
+Blocking, withdrawal, ineligible accounts and private revisions deny new
+credentials. A match made solely on another app is currently outside the
+authorization service. An app's claim that two people matched is insufficient
+to grant access.
+
+The pinned alpha grants credentials lasting up to ten minutes. They remain
+usable until expiry unless individually revoked. A reader's old credential
+only covers its original Space URI. When changing tags or their audience, write
+a fresh revision and remove the old source record before completing the edit.
+Never write newly hidden data to a previously shared URI. A credential issued
+before a block or unmatch can still read an unchanged old record until expiry.
+In every case the app may already hold a copy from a previous read.
+
 ## Partner projection for the legacy shared Space
 
 A registered client service can call `GET /v1/space/changes?after=0&limit=100`
