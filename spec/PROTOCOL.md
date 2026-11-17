@@ -86,9 +86,37 @@ The included JSON Schemas are design aids for the examples and Cherishly mapping
 
 The space authority decides who can read a Space. A Spaces-capable PDS can host a basic authority and list the accounts that wrote in a Space. Each dating app may build its own search from records it is allowed to read. No single Open Dating Protocol search service is required.
 
-Spaces grant read access at the Space boundary, not per field or per profile. Any client authorized to read a dating Space can receive the records in it. A future field that needs a narrower audience belongs in another Space or another access design, not merely a new optional field in this record.
+Spaces grant read access at the Space boundary. Any client authorized to read a dating Space can receive the records in it. Intimate tags follow the narrower policy below.
 
 Clients use account DIDs and AT record URIs, and accept compatible accounts from independently operated PDS hosts. When a writer deletes a profile or listing, or access is revoked, compliant clients stop serving it and purge their own indexes and caches. Deletion cannot erase screenshots, backups, or copies already made by another party. Access revocation and account migration must be measured against the Spaces beta before a stronger promise is made.
+
+## Intimate profile records
+
+`com.opendatingprotocol.intimateProfile` is a separate portable record owned by
+one individual. It lives at key `self` in a
+[`com.opendatingprotocol.intimateSpace`](../lexicons/com/opendatingprotocol/intimateSpace.json)
+Space that the same individual owns. For a couple or household, each partner
+controls their own intimate record through their personal DID. The main dating
+profile and listings omit the intimate values and their private Space URI.
+
+The [record Lexicon](../lexicons/com/opendatingprotocol/intimateProfile.json)
+carries an ordered list of tag IDs in `tags`, each paired with a human-readable
+`{id,label}` in `tagLabels` in the same order. Readers can display labels for
+unfamiliar IDs and should preserve those IDs when editing. `show` is the owner's
+preference for seeing choices a match shares. `appIds` refers to the approved
+app registry. `visibility` is `nobody`, `matches`, or `reciprocal`. Connected apps
+may read `matches` records only with an active, verified match and consent from
+both people. `reciprocal` is an audience available inside Cherishly.
+
+Writer clients use a fresh `intimate-` key followed by 32 lowercase hex digits
+for every revision and remove the previous record when saving an edit. An
+owner-only record uses the native personal Space policy. A shared record uses
+the native managed Space policy, which requires a valid app attestation and a
+separate reader delegation for the exact intimate Space. The authority verifies
+the native callback and checks the current match, consent and record anchor
+before granting reads. See the [app integration contract](../docs/CHERISHLY-SPACES.md#private-intimate-tags)
+for protected discovery and the current Cherishly match provider. The draft
+does not define an interoperable way to attest a match formed elsewhere.
 
 ## Work before a public version
 

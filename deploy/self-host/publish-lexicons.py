@@ -25,7 +25,7 @@ def publish(base, pds_env, authority_env, lexicon_dir, space_config):
     expected = space["authorityDid"]
     if did != expected:
         raise SetupError("Authority DID does not match live Space")
-    for name in ("defs", "profile", "listing", "datingSpace"):
+    for name in ("defs", "profile", "listing", "datingSpace", "intimateProfile", "intimateSpace"):
         lexicon = json.loads((Path(lexicon_dir) / f"{name}.json").read_text())
         nsid = f"com.opendatingprotocol.{name}"
         if lexicon.get("id") != nsid:

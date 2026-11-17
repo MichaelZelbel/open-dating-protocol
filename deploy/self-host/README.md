@@ -131,7 +131,7 @@ The AX41 deployment uses a separate site-specific overlay after the base PDS and
 sudo bash deploy/self-host/install-production-authority.sh
 ```
 
-This step configures branded recovery email and the 16 MiB upload limit, verifies the authority and private Space, publishes the four ODP Lexicons, installs the account/admission and feed service on localhost port 31342, adds its Caddy site, refreshes the PDS site snippet and adapter under `/opt/open-dating-protocol-pds/integrations` and reapplies them before validating and restarting Godspeed's proxy, and enables a five-minute health timer. It preserves existing account data. The public endpoint is `https://accounts.opendatingprotocol.com`; its [API contract](../../docs/CHERISHLY-SPACES.md) is separate from the PDS. DNS and mail provider setup are external prerequisites: the live deployment uses Migadu for `support@opendatingprotocol.com` and Resend for `no-reply@mail.opendatingprotocol.com`. Verify both inbound forwarding and a real PDS password reset after any DNS or mail change.
+This step configures branded recovery email and the 16 MiB upload limit, verifies the authority and private Space, publishes the six ODP Lexicons, installs the account/admission and feed service on localhost port 31342, adds its Caddy site, refreshes the PDS site snippet and adapter under `/opt/open-dating-protocol-pds/integrations` and reapplies them before validating and restarting Godspeed's proxy, and enables a five-minute health timer. It preserves existing account data. The public endpoint is `https://accounts.opendatingprotocol.com`; its [API contract](../../docs/CHERISHLY-SPACES.md) is separate from the PDS. DNS and mail provider setup are external prerequisites: the live deployment uses Migadu for `support@opendatingprotocol.com` and Resend for `no-reply@mail.opendatingprotocol.com`. Verify both inbound forwarding and a real PDS password reset after any DNS or mail change.
 
 The service is configured through root-only `admission.env`. `ODP_SPACE_AUTHORITY_PASSWORD` is required. The live first adapter also uses `ODP_CHERISHLY_SUPABASE_URL`, `ODP_CHERISHLY_SUPABASE_PUBLIC_KEY`, and `ODP_CHERISHLY_SUPABASE_SERVICE_KEY`. A host that registers other clients stores a mode-600 `partners.json` beside `admission.env`; the installer copies it to the private service data directory. Each partner has an HTTPS origin and one trusted adult verification adapter. A `supabase-adult` entry has `url`, `publicKey`, and `serviceKey`; an `http-adult` entry has `verifyUrl` and `secret`. The [API contract](../../docs/CHERISHLY-SPACES.md) describes its required response. The installer copies the PDS admin key and Space URI from their existing root-only files. A partner notification callback is activated only when `cherishly-webhook-token` exists. Keep all token files out of Git. The live Caddy integration depends on Godspeed's existing Caddy service; a new host must adapt the site snippet to its own reverse proxy.
 
@@ -144,6 +144,15 @@ with a private `d` member. Register each connected app's server-only feed bearer
 with `register-client.mjs`. The stable `ODP_ACCOUNTS_ORIGIN` is the HTTPS origin
 for the app IDs and directly serves their client metadata. Restart and confirm
 `/v1/apps` and each metadata URL before enabling any profile policy that names them.
+
+The accounts origin also publishes a `did:web` document at `/.well-known/did.json`.
+Its `#odp-intimate` service points to the origin that handles native PDS access
+checks. Keep that hostname stable while it manages Spaces. Confirm the public DID
+document resolves and that `/v1/config` returns its matching `intimateManagingApp`
+before enabling shared intimate records. Apply the Cherishly service-only RPCs
+`authorize_intimate_space_read` and `find_intimate_space_for_reader` first. The
+authority uses its existing Cherishly Supabase adapter's server-only credential
+for those RPCs. If the adapter or a check is unavailable, access is denied.
 
 Local backups are not enough to guarantee account survival after a host failure. Configure and test encrypted off-host copies before making that claim.
 

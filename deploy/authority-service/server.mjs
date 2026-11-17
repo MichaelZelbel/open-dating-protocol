@@ -9,6 +9,7 @@ import { P256Keypair } from '@atproto/crypto'
 import { createSpaceSigHeaders, isP256DidKey, parseSpaceToken, verifySpaceToken, spaceHostAud } from '@atproto/space'
 import { membershipStore } from './membership-store.mjs'
 import { ownerProfileSpace, profileAppRegistry, profileDirectory, ProfileDirectoryError, resolveProfileSharing } from './profile-directory.mjs'
+import { checkIntimateAccess, intimateAccessMethod, intimateAccessReplayStore, intimateManager, intimateSpaceOwner, IntimateAccessError } from './intimate-access.mjs'
 
 const config = {
   port: Number(process.env.ODP_ADMISSION_PORT || 31342),
@@ -66,6 +67,8 @@ const memberships=membershipStore(db)
 const apps=profileAppRegistry(partners,config.accountsOrigin,
   process.env.ODP_CHERISHLY_APP_PUBLIC_JWK ? JSON.parse(process.env.ODP_CHERISHLY_APP_PUBLIC_JWK) : undefined)
 const directory=profileDirectory(db)
+const intimate=intimateManager(config.accountsOrigin)
+const claimIntimateProof=intimateAccessReplayStore(db)
 db.exec(`CREATE TABLE IF NOT EXISTS feed_clients (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS writer_state (did TEXT PRIMARY KEY, repo_rev TEXT, space_rev TEXT, active INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS writer_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, did TEXT NOT NULL, repo_rev TEXT, space_rev TEXT, removed INTEGER NOT NULL, changed_at INTEGER NOT NULL);`)
@@ -174,9 +177,9 @@ async function adultUser(request) {
   }
   return `${id}:${result.subject}`
 }
-async function signingKey(issuer) {
+async function signingKey(issuer, signal) {
   if (!/^did:plc:[a-z2-7]{24}$/.test(issuer)) throw new ApiError(400, 'Unsupported AT identity')
-  const doc = await jsonRequest(`${config.plcUrl}/${issuer}`)
+  const doc = await jsonRequest(`${config.plcUrl}/${issuer}`, signal ? {signal} : undefined)
   if (doc.id !== issuer || !Array.isArray(doc.verificationMethod)) throw new ApiError(400, 'Invalid AT identity')
   const method = doc.verificationMethod.find(x => x.id === `${issuer}#atproto`)
   if (!method?.publicKeyMultibase) throw new ApiError(400, 'AT signing key missing')
@@ -345,6 +348,48 @@ function profileDirectoryPage(request) {
   const events=directory.page(clientId,after,limit)
   return {clientId,events,cursor:events.at(-1)?.seq||after}
 }
+async function intimateRpc(name,params) {
+  const adapter=partners.cherishly
+  if(adapter?.type!=='supabase-adult')
+    throw new ApiError(503,'Private profile sharing is unavailable')
+  return jsonRequest(`${adapter.url}/rest/v1/rpc/${name}`,{
+    method:'POST',redirect:'error',signal:AbortSignal.timeout(4500),
+    headers:{apikey:adapter.serviceKey,authorization:`Bearer ${adapter.serviceKey}`,'content-type':'application/json'},
+    body:JSON.stringify(params),
+  })
+}
+function intimateParameters(ownerDid,readerDid,appId) {
+  return {p_owner_did:ownerDid,p_reader_did:readerDid,p_app_id:appId}
+}
+async function managedIntimateAccess(req,url) {
+  return checkIntimateAccess({
+    url,auth:req.headers.authorization,manager:intimate,
+    signingKey:did=>signingKey(did,AbortSignal.timeout(3500)),
+    claim:claimIntimateProof,
+    appIdForClient:clientId=>apps.list().find(app=>app.clientId===clientId)?.id,
+    checkRead:({ownerDid,readerDid,appId,spaceUri})=>intimateRpc('authorize_intimate_space_read',{
+      ...intimateParameters(ownerDid,readerDid,appId),p_space_uri:spaceUri,p_record_cid:null,
+    }),
+  })
+}
+async function discoverIntimateSpace(req,input) {
+  const appId=authenticateFeed(req)
+  if(!apps.has(appId))throw new ApiError(403,'Client is not registered for profile discovery')
+  const ownerDid=input?.ownerDid
+  if(typeof ownerDid!=='string'||!/^did:plc:[a-z2-7]{24}$/.test(ownerDid))
+    throw new ApiError(400,'An AT profile identity is required')
+  const memberKey=input?.memberKey
+  if(memberKey!==undefined&&(typeof memberKey!=='string'||!memberKey.trim()||Buffer.byteLength(memberKey)>80))
+    throw new ApiError(400,'Invalid profile member key')
+  const proof=await validateDelegation(input.delegationToken)
+  if(!claimIntimateProof(proof))throw new ApiError(409,'Delegation token has already been used')
+  const denied={spaceUri:null}
+  const spaceUri=await intimateRpc('find_intimate_space_for_reader',{
+    ...intimateParameters(ownerDid,proof.iss,appId),p_member_key:memberKey??null,
+  })
+  const sourceOwner=intimateSpaceOwner(spaceUri)
+  return sourceOwner&&sourceOwner!==proof.iss&&(memberKey!==undefined||sourceOwner===ownerDid) ? {spaceUri} : denied
+}
 async function refreshWriters() {
   if(refreshing)return refreshing
   refreshing=(async()=>{
@@ -429,27 +474,34 @@ const server=http.createServer(async(req,res)=>{
       await jsonRequest(`${config.pds}/xrpc/_health`)
       return respond(res,200,{ok:true},origin)
     }
-    if(req.url==='/v1/config'&&req.method==='GET') return respond(res,200,{pdsUrl:config.publicPds,spaceUri:config.space},origin)
+    if(req.url==='/v1/config'&&req.method==='GET') return respond(res,200,{
+      pdsUrl:config.publicPds,spaceUri:config.space,intimateManagingApp:intimate.ref,
+    },origin)
     if(req.url?.startsWith('/v1/space/changes')&&req.method==='GET') return respond(res,200,await changes(req),origin)
     if(req.method==='GET'){
-      const path=new URL(req.url,'http://127.0.0.1').pathname
+      const url=new URL(req.url,'http://127.0.0.1')
+      const path=url.pathname
+      if(path==='/.well-known/did.json')return respond(res,200,intimate.document,origin)
+      if(path===`/xrpc/${intimateAccessMethod}`)return respond(res,200,await managedIntimateAccess(req,url),origin)
       if(path==='/v1/apps')return respond(res,200,{apps:apps.list()},origin)
       const metadata=/^\/v1\/apps\/([a-z][a-z0-9-]{1,40})\/client-metadata\.json$/.exec(path)
       if(metadata)return respond(res,200,apps.metadata(metadata[1]),origin)
       if(path==='/v1/profile-directory')return respond(res,200,profileDirectoryPage(req),origin)
     }
-    if(req.method!=='POST'||!['/v1/invites','/v1/admit','/v1/withdraw','/v1/space/credential','/v1/profile-directory'].includes(req.url)) throw new ApiError(404,'Not found')
+    if(req.method!=='POST'||!['/v1/invites','/v1/admit','/v1/withdraw','/v1/space/credential','/v1/profile-directory','/v1/intimate-space'].includes(req.url)) throw new ApiError(404,'Not found')
     let body=''
     for await(const chunk of req){body+=chunk;if(body.length>16384)throw new ApiError(413,'Request too large')}
     const input=body?JSON.parse(body):{}
     if(req.url==='/v1/space/credential')return respond(res,200,await partnerCredential(req,input.credentialKey),origin)
     if(req.url==='/v1/withdraw')return respond(res,200,await withdraw(input.delegationToken),origin)
+    if(req.url==='/v1/intimate-space')return respond(res,200,await discoverIntimateSpace(req,input),origin)
     const sub=await adultUser(req)
     if(req.url==='/v1/profile-directory')return respond(res,200,await updateProfileDirectory(sub,input),origin)
     const output=req.url==='/v1/invites'?await invite(sub):await admit(sub,input.delegationToken)
     respond(res,200,output,origin)
   }catch(error){
-    const status=error instanceof ApiError||error instanceof ProfileDirectoryError?error.status:error instanceof SyntaxError?400:500
+    const status=error instanceof ApiError||error instanceof ProfileDirectoryError||error instanceof IntimateAccessError
+      ? error.status : error instanceof SyntaxError ? 400 : 500
     if(status===500)console.error('admission request failed',error)
     respond(res,status,{error:status===500?'Internal error':error.message},origin)
   }
