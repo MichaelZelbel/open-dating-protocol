@@ -69,7 +69,41 @@ records against the published Lexicons before writing and after reading, then
 sends `validate:false` to this PDS for the custom record. This does not require
 another independent host to install an ODP-specific PDS image.
 
-## Partner projection
+## Owner Spaces and app sharing
+
+The owner-held profile and listing live at
+`at://{ownerDid}/space/com.opendatingprotocol.datingSpace/profile`. The Space starts
+with Cherishly as its only allowed app. The owner can keep that setting, enable selected
+apps, or opt into all connected apps. Cherishly stays available in all three modes.
+Only approved, registered clients appear in the available-app list.
+
+- `GET /v1/apps` returns `{apps:[{id,name,clientId}]}`.
+- `GET /v1/apps/{id}/client-metadata.json` publishes the public attestation key at
+  the app's OAuth client ID. The app signs an attestation for each Space credential
+  request with its own private key. Its app identity is separate from the user's login.
+- `POST /v1/profile-directory` accepts a signed-in, verified adult member's bearer token
+  and `X-ODP-Client`. Its body is `{delegationToken, mode, appIds}`. A one-time
+  delegation token for the existing shared enrollment Space proves the owner's AT DID
+  and must match the signed-in account's active admission. Mode is `cherishly-only`,
+  `selected`, or `all`. Pass the peer app IDs already applied to the native policy
+  in `appIds` for `selected` and `all`. Send an empty list for `cherishly-only`.
+  The response returns the effective opted-in peer app IDs and owner Space URI.
+- `GET /v1/profile-directory?after=0&limit=100` uses the partner's server-only feed
+  bearer. It returns `{clientId,cursor,events}`. Active events contain `seq`,
+  `profileId`, `did`, `spaceUri` and `removed:false`. Removal events contain
+  `seq`, the opaque `profileId` and `removed:true`. Even a client replaying the
+  feed from the beginning cannot recover a revoked profile's directory link.
+
+Publish a link after the matching native Space policy succeeds. The directory carries
+links only and grants no read permission. It omits Cherishly-only profiles. Apps use their
+signed identity at the owner's PDS to request a read credential. All mode resolves the
+current registry to a native allowlist. Adding a partner does not immediately give it
+directory links or profile access. On the next owner session the managing client
+reconciles the native policy first, then the directory, using the saved all-app choice.
+Removing an app stops it from obtaining new credentials. Already issued credentials
+can remain valid until expiry, and an app may still hold a copy from an earlier read.
+
+## Partner projection for the legacy shared Space
 
 A registered client service can call `GET /v1/space/changes?after=0&limit=100`
 with its server-only bearer token. The response has `events` (sequence, DID,
