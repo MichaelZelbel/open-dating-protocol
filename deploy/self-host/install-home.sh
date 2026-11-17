@@ -136,7 +136,7 @@ curl --silent --show-error --fail "http://127.0.0.1:${ODP_PDS_PORT}/xrpc/_health
 bash "$source_dir/deploy/self-host/install-authority.sh"
 
 install -d -m 0755 "$app"
-for file in package.json package-lock.json server.mjs membership-store.mjs register-client.mjs register-existing-client.mjs; do
+for file in package.json package-lock.json server.mjs membership-store.mjs profile-directory.mjs register-client.mjs register-existing-client.mjs; do
   install -m 0644 "$source_dir/deploy/authority-service/$file" "$app/$file"
 done
 install -m 0750 "$source_dir/deploy/authority-service/member-policy.mjs" "$app/member-policy.mjs"
@@ -160,6 +160,7 @@ values={
   'PDS_ADMIN_PASSWORD':pds['PDS_ADMIN_PASSWORD'],
   'ODP_PDS_URL':'http://127.0.0.1:'+os.environ['ODP_LOCAL_PORT'],
   'ODP_PUBLIC_PDS_URL':'https://'+os.environ['ODP_PDS_HOST'],
+  'ODP_ACCOUNTS_ORIGIN':'https://'+os.environ['ODP_ACCOUNTS_HOST'],
   'ODP_SPACE_URI':space['spaceUri'],
   'ODP_SPACE_AUTHORITY_DID':space['authorityDid'],
   'ODP_SPACE_AUTHORITY_HANDLE':space['authorityHandle'],

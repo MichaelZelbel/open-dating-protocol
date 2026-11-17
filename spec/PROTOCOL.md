@@ -12,7 +12,26 @@ The published Space type is `com.opendatingprotocol.datingSpace` in [`../lexicon
 at://{authorityDid}/space/com.opendatingprotocol.datingSpace/{spaceKey}/{authorDid}/com.opendatingprotocol.profile/self
 ```
 
-The first Space authority is `did:plc:d3dxmnets3bsqzyrkuja6alw`, with a private memberspace policy. Other hosts may operate their own authorities. Two apps can reuse a profile when both are authorized to read the same Space. Writing the same fields into two unrelated Spaces does not create automatic synchronization. This Space type follows the current [Spaces proposal](https://github.com/bluesky-social/proposals/blob/main/0016-permissioned-data/README.md) and is published as a public Lexicon record.
+The account that owns a profile is also the authority for that profile's Space. Use
+`at://{authorDid}/space/com.opendatingprotocol.datingSpace/profile` as the Space URI and
+`self` as the profile record key. Current users can keep their existing AT DID and member
+keys. The legacy shared Space remains an enrollment and demo surface through migration.
+
+Use a `com.atproto.memberspace.policy` with `publicWrite: false` and an explicit nonempty
+`allowedApps` list of approved OAuth client IDs. With a nonempty list, `publicRead: true`
+allows approved apps to obtain a Space credential without logging in as a member. The Space
+authority verifies the app's signed client attestation and denies unauthorized apps and
+requests without attestation. A writer must never enable public reads with an omitted or
+empty app list. Reuse one Space and one profile when owners add or remove apps.
+
+An app that passes the Space's reader policy can read the fields inside it. The people
+who see data in the app are a different audience. When restricting people, only share
+the fields those people may see. A directory entry must never include those fields.
+
+Two apps can reuse a profile when both are authorized to read that Space. Writing the same
+fields into two unrelated Spaces does not create automatic synchronization. This Space type
+follows the current [Spaces proposal](https://github.com/bluesky-social/proposals/blob/main/0016-permissioned-data/README.md)
+and is published as a public Lexicon record.
 
 The account DID and record URI identify the owner and record. The hosting PDS and dating app do not become the owner. A couple or group may be represented by one account, as Cherishly does today. A person's `did` inside `people` is optional. It is a link to an identity, not proof of consent, ownership, or verification. The account holder can edit or delete the group record. A represented person without control of that account cannot independently delete it through AT Protocol. Clients must not claim otherwise, and must provide a way to report or challenge an unwanted representation.
 

@@ -135,6 +135,16 @@ This step configures branded recovery email and the 16 MiB upload limit, verifie
 
 The service is configured through root-only `admission.env`. `ODP_SPACE_AUTHORITY_PASSWORD` is required. The live first adapter also uses `ODP_CHERISHLY_SUPABASE_URL`, `ODP_CHERISHLY_SUPABASE_PUBLIC_KEY`, and `ODP_CHERISHLY_SUPABASE_SERVICE_KEY`. A host that registers other clients stores a mode-600 `partners.json` beside `admission.env`; the installer copies it to the private service data directory. Each partner has an HTTPS origin and one trusted adult verification adapter. A `supabase-adult` entry has `url`, `publicKey`, and `serviceKey`; an `http-adult` entry has `verifyUrl` and `secret`. The [API contract](../../docs/CHERISHLY-SPACES.md) describes its required response. The installer copies the PDS admin key and Space URI from their existing root-only files. A partner notification callback is activated only when `cherishly-webhook-token` exists. Keep all token files out of Git. The live Caddy integration depends on Godspeed's existing Caddy service; a new host must adapt the site snippet to its own reverse proxy.
 
+Owner Spaces use a P-256 signing key per dating app. Give each partner a display name
+and a public `profilePublicJwk` with a stable `kid`. The signer keeps the private key.
+For Cherishly, the fallback registry also accepts the single public JWK in
+`ODP_CHERISHLY_APP_PUBLIC_JWK` in `admission.env`. Put matching private JWK material
+only in Cherishly's Edge secret `ODP_CHERISHLY_APP_JWK`. The service rejects a key
+with a private `d` member. Register each connected app's server-only feed bearer
+with `register-client.mjs`. The stable `ODP_ACCOUNTS_ORIGIN` is the HTTPS origin
+for the app IDs and directly serves their client metadata. Restart and confirm
+`/v1/apps` and each metadata URL before enabling any profile policy that names them.
+
 Local backups are not enough to guarantee account survival after a host failure. Configure and test encrypted off-host copies before making that claim.
 
 ## Optional fictional example identities

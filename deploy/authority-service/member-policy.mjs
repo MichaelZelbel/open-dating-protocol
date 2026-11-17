@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {DatabaseSync} from 'node:sqlite'
+import {profileDirectory} from './profile-directory.mjs'
 
 // Local operator command. It is deliberately not exposed by the HTTPS API.
 const [action,did,reason]=process.argv.slice(2)
@@ -10,6 +11,7 @@ if(!['suspend','allow-readmission'].includes(action)||!/^did:plc:[a-z2-7]{24}$/.
 const lines=fs.readFileSync(process.env.ODP_ADMISSION_ENV_FILE||'/etc/open-dating-protocol/admission.env','utf8').split(/\r?\n/)
 const values=Object.fromEntries(lines.filter(x=>x.includes('=')).map(x=>{const i=x.indexOf('=');return [x.slice(0,i),x.slice(i+1)]}))
 const db=new DatabaseSync(values.ODP_ADMISSION_DB||'/var/lib/open-dating-protocol/admission/admission.sqlite')
+const directory=profileDirectory(db)
 const row=db.prepare('SELECT status FROM memberships WHERE did=?').get(did)
 if(!row)throw Error('No admitted member with that DID')
 db.exec('CREATE TABLE IF NOT EXISTS member_actions (did TEXT NOT NULL, action TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL)')
@@ -45,6 +47,7 @@ if(action==='allow-readmission'){
   db.exec('BEGIN IMMEDIATE')
   try{
     db.prepare("UPDATE memberships SET status='suspended' WHERE did=?").run(did)
+    directory.update(did,[])
     db.prepare('INSERT INTO member_actions VALUES (?,?,?,?)').run(did,action,reason,Date.now())
     db.exec('COMMIT')
   }catch(error){db.exec('ROLLBACK');throw error}

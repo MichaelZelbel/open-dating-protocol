@@ -8,11 +8,13 @@ import { createHash } from 'node:crypto'
 import { P256Keypair } from '@atproto/crypto'
 import { createSpaceSigHeaders, isP256DidKey, parseSpaceToken, verifySpaceToken, spaceHostAud } from '@atproto/space'
 import { membershipStore } from './membership-store.mjs'
+import { ownerProfileSpace, profileAppRegistry, profileDirectory, ProfileDirectoryError, resolveProfileSharing } from './profile-directory.mjs'
 
 const config = {
   port: Number(process.env.ODP_ADMISSION_PORT || 31342),
   pds: process.env.ODP_PDS_URL || 'http://127.0.0.1:31338',
   publicPds: process.env.ODP_PUBLIC_PDS_URL || 'https://pds.opendatingprotocol.com',
+  accountsOrigin: process.env.ODP_ACCOUNTS_ORIGIN || 'https://accounts.opendatingprotocol.com',
   space: process.env.ODP_SPACE_URI,
   authorityDid: process.env.ODP_SPACE_AUTHORITY_DID,
   authorityHandle: process.env.ODP_SPACE_AUTHORITY_HANDLE || 'authority.pds.opendatingprotocol.com',
@@ -61,6 +63,9 @@ CREATE TABLE IF NOT EXISTS admissions (sub TEXT PRIMARY KEY, did TEXT UNIQUE NOT
 CREATE TABLE IF NOT EXISTS used_tokens (jti_hash TEXT PRIMARY KEY, used_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS pending_admissions (sub TEXT PRIMARY KEY, did TEXT UNIQUE NOT NULL, jti_hash TEXT UNIQUE NOT NULL, started_at INTEGER NOT NULL);`)
 const memberships=membershipStore(db)
+const apps=profileAppRegistry(partners,config.accountsOrigin,
+  process.env.ODP_CHERISHLY_APP_PUBLIC_JWK ? JSON.parse(process.env.ODP_CHERISHLY_APP_PUBLIC_JWK) : undefined)
+const directory=profileDirectory(db)
 db.exec(`CREATE TABLE IF NOT EXISTS feed_clients (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS writer_state (did TEXT PRIMARY KEY, repo_rev TEXT, space_rev TEXT, active INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS writer_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, did TEXT NOT NULL, repo_rev TEXT, space_rev TEXT, removed INTEGER NOT NULL, changed_at INTEGER NOT NULL);`)
@@ -284,6 +289,7 @@ async function withdraw(token) {
     db.exec('BEGIN IMMEDIATE')
     try {
       memberships.withdraw(did)
+      directory.update(did,[])
       saveToken.run(jtiHash,Date.now())
       removePending.run(`@withdraw:${did}`,did,jtiHash)
       db.exec('COMMIT')
@@ -310,6 +316,34 @@ function authenticateFeed(request) {
   const client=feedClient.get(hash)
   if(!client)throw new ApiError(403,'Client token rejected')
   return client.id
+}
+async function updateProfileDirectory(sub,input) {
+  const { mode, appIds }=resolveProfileSharing(input,apps)
+  const proof=await validateDelegation(input.delegationToken)
+  const did=proof.iss
+  const spaceUri=ownerProfileSpace(did)
+  const hash=createHash('sha256').update(proof.jti).digest('hex')
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    if(memberships.getGrant(sub)?.did!==did||memberships.getMember(did)?.status!=='active')
+      throw new ApiError(403,'This account has no active grant for that AT identity')
+    if(usedToken.get(hash))throw new ApiError(409,'Delegation token has already been used')
+    directory.update(did,appIds)
+    saveToken.run(hash,Date.now())
+    db.exec('COMMIT')
+  }catch(error){db.exec('ROLLBACK');throw error}
+  return {did,spaceUri,mode,appIds}
+}
+function profileDirectoryPage(request) {
+  const clientId=authenticateFeed(request)
+  if(!apps.has(clientId))throw new ApiError(403,'Client is not registered for profile discovery')
+  const url=new URL(request.url,'http://127.0.0.1')
+  const after=Number(url.searchParams.get('after')||'0')
+  const limit=Number(url.searchParams.get('limit')||'100')
+  if(!Number.isSafeInteger(after)||after<0||!Number.isSafeInteger(limit)||limit<1||limit>100)
+    throw new ApiError(400,'Invalid profile directory cursor or limit')
+  const events=directory.page(clientId,after,limit)
+  return {clientId,events,cursor:events.at(-1)?.seq||after}
 }
 async function refreshWriters() {
   if(refreshing)return refreshing
@@ -397,17 +431,25 @@ const server=http.createServer(async(req,res)=>{
     }
     if(req.url==='/v1/config'&&req.method==='GET') return respond(res,200,{pdsUrl:config.publicPds,spaceUri:config.space},origin)
     if(req.url?.startsWith('/v1/space/changes')&&req.method==='GET') return respond(res,200,await changes(req),origin)
-    if(req.method!=='POST'||!['/v1/invites','/v1/admit','/v1/withdraw','/v1/space/credential'].includes(req.url)) throw new ApiError(404,'Not found')
+    if(req.method==='GET'){
+      const path=new URL(req.url,'http://127.0.0.1').pathname
+      if(path==='/v1/apps')return respond(res,200,{apps:apps.list()},origin)
+      const metadata=/^\/v1\/apps\/([a-z][a-z0-9-]{1,40})\/client-metadata\.json$/.exec(path)
+      if(metadata)return respond(res,200,apps.metadata(metadata[1]),origin)
+      if(path==='/v1/profile-directory')return respond(res,200,profileDirectoryPage(req),origin)
+    }
+    if(req.method!=='POST'||!['/v1/invites','/v1/admit','/v1/withdraw','/v1/space/credential','/v1/profile-directory'].includes(req.url)) throw new ApiError(404,'Not found')
     let body=''
     for await(const chunk of req){body+=chunk;if(body.length>16384)throw new ApiError(413,'Request too large')}
     const input=body?JSON.parse(body):{}
     if(req.url==='/v1/space/credential')return respond(res,200,await partnerCredential(req,input.credentialKey),origin)
     if(req.url==='/v1/withdraw')return respond(res,200,await withdraw(input.delegationToken),origin)
     const sub=await adultUser(req)
+    if(req.url==='/v1/profile-directory')return respond(res,200,await updateProfileDirectory(sub,input),origin)
     const output=req.url==='/v1/invites'?await invite(sub):await admit(sub,input.delegationToken)
     respond(res,200,output,origin)
   }catch(error){
-    const status=error instanceof ApiError?error.status:error instanceof SyntaxError?400:500
+    const status=error instanceof ApiError||error instanceof ProfileDirectoryError?error.status:error instanceof SyntaxError?400:500
     if(status===500)console.error('admission request failed',error)
     respond(res,status,{error:status===500?'Internal error':error.message},origin)
   }
