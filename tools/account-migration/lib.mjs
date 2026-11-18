@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { pdsEndpoint, plcDocument, signerFromHex, updatePlc } from './plc.mjs'
 
@@ -18,6 +19,7 @@ export class HttpError extends Error {
 
 // ---- small pure helpers (covered by migrate.test.mjs) --------------------------------
 
+const sha256Hex = text => createHash('sha256').update(text).digest('hex')
 export const didPattern = /^did:plc:[a-z2-7]{24}$/
 
 /** Canonical JSON, so two copies of a record compare equal whatever their key order. */
@@ -50,6 +52,8 @@ export function destinationPolicy(sourcePolicy, allowedApps) {
     return policy
   }
   policy.allowedApps = allowedApps
+  // An empty app list with public reads on would let any app read the Space (spec/PROTOCOL.md): never write that.
+  if (allowedApps.length === 0) policy.publicRead = false
   return policy
 }
 
@@ -102,6 +106,7 @@ async function* pages(home, nsid, params, token) {
   do {
     const page = await xrpcGet(home, nsid, { ...params, limit: '100', ...(cursor ? { cursor } : {}) }, { token })
     yield page
+    if (page.cursor && page.cursor === cursor) throw new Error(`${nsid} returned the same cursor twice`)
     cursor = page.cursor
   } while (cursor)
 }
@@ -137,6 +142,7 @@ export function buildConfig(options, env = process.env) {
     spaces,
     collections: options.collection?.length ? options.collection : DEFAULT_COLLECTIONS,
     allowedApps,
+    acceptStateLoss: Boolean(options.acceptStateLoss),
     recoveryKeyType: options.recoveryKeyType ?? 'k256',
     sourceIdentifier: env.ODP_MIGRATE_SOURCE_IDENTIFIER || did,
     sourcePassword: env.ODP_MIGRATE_SOURCE_PASSWORD,
@@ -157,12 +163,32 @@ function markDone(config, step, detail) {
   fs.writeFileSync(config.statePath, JSON.stringify(state, null, 2), { mode: 0o600 })
 }
 
-const spaceDir = (config, index) => path.join(config.exportDir, 'spaces', String(index))
+// Keyed by the Space's address, not by its position in --space, so steps run with different flags can never mix Spaces up.
+export const spaceKey = uri => sha256Hex(uri).slice(0, 16)
+const spaceDir = (config, space) => path.join(config.exportDir, 'spaces', spaceKey(space.uri))
+function exportedSpaceDir(config, space) {
+  const dir = spaceDir(config, space)
+  if (!fs.existsSync(path.join(dir, 'records.json'))) throw new Error(`${space.uri} is not in the export at ${config.exportDir}; export it first`)
+  return dir
+}
 const write = (file, data) => { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); fs.writeFileSync(file, data, { mode: 0o600 }) }
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'))
 const rkeyOf = record => record.rkey ?? record.uri.split('/').pop()
 
 // ---- the steps ---------------------------------------------------------------------
+
+/**
+ * The Space's host-side state (member list and other policy state, writers other than the owner) travels in
+ * meta.star, but the destination can only be given the policy back. Rather than lose members silently, stop.
+ */
+async function refuseUnmovableSpaceState(bytes, config, space) {
+  const { readSpaceMetaStar } = await import('@atproto/space')
+  const archive = await readSpaceMetaStar((async function* () { yield new Uint8Array(bytes) })())
+  const others = archive.writers.filter(writer => writer.did !== config.did)
+  if ((archive.policyState.length || others.length) && !config.acceptStateLoss) {
+    throw new Error(`${space.uri} has ${archive.policyState.length} policy-state entries and ${others.length} writer(s) besides the owner (for example a member list). This tool cannot move them, and the readers they admit would lose access. Re-admit them on the new home yourself and pass --accept-state-loss to continue.`)
+  }
+}
 
 /** 1. Read everything from the source home while the account is still active there. */
 export async function exportAccount(config) {
@@ -173,12 +199,13 @@ export async function exportAccount(config) {
   write(path.join(config.exportDir, 'repo.car'), car.bytes)
   log(`exported the public repository (${car.bytes.length} bytes)`)
   const manifest = { did: config.did, source: config.source, spaces: [] }
-  for (const [index, space] of config.spaces.entries()) {
-    const dir = spaceDir(config, index)
+  for (const space of config.spaces) {
+    const dir = spaceDir(config, space)
     const star = await xrpcGet(config.source, 'com.atproto.space.getRepo', { space: space.uri, repo: config.did }, { token, raw: true, timeout: 120000 })
     write(path.join(dir, 'space.star'), star.bytes)
     const meta = await xrpcGet(config.source, 'com.atproto.space.exportSpaceMeta', { space: space.uri }, { token, raw: true })
     write(path.join(dir, 'meta.star'), meta.bytes)
+    await refuseUnmovableSpaceState(meta.bytes, config, space)
     const info = await xrpcGet(config.source, 'com.atproto.space.getSpace', { space: space.uri }, { token })
     write(path.join(dir, 'policy.json'), JSON.stringify(info))
     const blobs = []
@@ -200,7 +227,7 @@ export async function exportAccount(config) {
     write(path.join(dir, 'records.json'), JSON.stringify(records, null, 1))
     const counts = Object.entries(records).map(([name, list]) => `${list.length} ${name.split('.').pop()}`).join(', ')
     log(`exported ${space.uri}: ${counts}, ${blobs.length} blob(s)`)
-    manifest.spaces.push({ ...space, index, blobs: blobs.length })
+    manifest.spaces.push({ ...space, dir: spaceKey(space.uri), blobs: blobs.length, records: Object.fromEntries(Object.entries(records).map(([name, list]) => [name, list.length])) })
   }
   write(path.join(config.exportDir, 'manifest.json'), JSON.stringify(manifest, null, 1))
   markDone(config, 'export', { spaces: manifest.spaces.length })
@@ -214,13 +241,21 @@ export async function createAccount(config) {
   let destToken
   if (!state['create-account']) {
     const auth = await xrpcGet(config.source, 'com.atproto.server.getServiceAuth', { aud: hostDid(config.dest), lxm: 'com.atproto.server.createAccount' }, { token })
-    const created = await xrpcPost(config.dest, 'com.atproto.server.createAccount', {
-      did: config.did, handle: need(config.handle, '--handle'), email: need(config.email, '--email'),
-      password: need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'), inviteCode: need(config.inviteCode, 'ODP_MIGRATE_INVITE_CODE'),
-    }, { token: auth.token })
-    destToken = created.accessJwt
-    markDone(config, 'create-account', { handle: created.handle })
-    log(`created the account on ${config.dest} as ${created.handle} (deactivated)`)
+    try {
+      const created = await xrpcPost(config.dest, 'com.atproto.server.createAccount', {
+        did: config.did, handle: need(config.handle, '--handle'), email: need(config.email, '--email'),
+        password: need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'), inviteCode: need(config.inviteCode, 'ODP_MIGRATE_INVITE_CODE'),
+      }, { token: auth.token })
+      destToken = created.accessJwt
+      markDone(config, 'create-account', { handle: created.handle })
+      log(`created the account on ${config.dest} as ${created.handle} (deactivated)`)
+    } catch (error) {
+      // A repeat after a lost progress record: the account is already there, carry on from it.
+      if (!(error instanceof HttpError) || !/already|exist|taken/i.test(error.message)) throw error
+      destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
+      markDone(config, 'create-account', { resumed: true })
+      log('the account already exists on the destination; continuing with it')
+    }
   } else {
     destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
   }
@@ -251,6 +286,13 @@ export async function switchIdentity(config) {
     const recoveryDid = signer.did()
     await updatePlc(config.plcUrl, config.did, signer, data => {
       if (!data.rotationKeys.includes(recoveryDid)) throw new Error('The recovery key is not a rotation key of this identity')
+      const names = recommended.alsoKnownAs ?? []
+      if (!names.length || names.some(name => !/^at:\/\/[a-z0-9.-]+$/i.test(name) || /\.invalid$/i.test(name))) {
+        throw new Error(`The destination recommends no usable handle (${JSON.stringify(names)}); fix the handle on the destination first`)
+      }
+      const droppedNames = (data.alsoKnownAs ?? []).filter(name => !names.includes(name))
+      const droppedServices = Object.keys(data.services ?? {}).filter(id => !(id in recommended.services))
+      if (droppedNames.length || droppedServices.length) log(`replacing: handle(s) ${droppedNames.join(', ') || 'none'}, service(s) ${droppedServices.join(', ') || 'none'} are not carried over`)
       return {
         ...data,
         rotationKeys: [recoveryDid, ...recommended.rotationKeys.filter(key => key !== recoveryDid)],
@@ -285,8 +327,8 @@ export async function activate(config) {
 export async function importSpaces(config) {
   const { log } = config
   const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
-  for (const [index, space] of config.spaces.entries()) {
-    const dir = spaceDir(config, index)
+  for (const space of config.spaces) {
+    const dir = exportedSpaceDir(config, space)
     const exported = readJson(path.join(dir, 'policy.json'))
     const policy = destinationPolicy(exported.policy, config.allowedApps)
     try {
@@ -322,9 +364,11 @@ export async function verify(config) {
   const document = await plcDocument(config.plcUrl, config.did)
   check(new URL(pdsEndpoint(document)).origin === config.dest, 'the identity points at the destination')
   const repo = await fetch(xrpc(config.dest, 'com.atproto.repo.describeRepo', { repo: config.did }))
-  check(repo.ok, 'the public repository answers on the destination')
-  for (const [index, space] of config.spaces.entries()) {
-    const dir = spaceDir(config, index)
+  check(repo.ok, 'the public repository answers on the destination (it holds no private records, so this only proves it is live)')
+  const manifest = readJson(path.join(config.exportDir, 'manifest.json'))
+  check(manifest.did === config.did, 'the export belongs to this account')
+  for (const space of config.spaces) {
+    const dir = exportedSpaceDir(config, space)
     for (const [collection, list] of Object.entries(readJson(path.join(dir, 'records.json')))) {
       for (const record of list) {
         const got = await xrpcGet(config.dest, 'com.atproto.space.getRecord', { space: space.uri, repo: config.did, collection, rkey: rkeyOf(record) }, { token: destToken }).catch(() => null)
@@ -332,6 +376,12 @@ export async function verify(config) {
       }
     }
     const blobs = readJson(path.join(dir, 'blobs.json'))
+    const exportedRecords = readJson(path.join(dir, 'records.json'))
+    const total = Object.values(exportedRecords).reduce((sum, list) => sum + list.length, 0)
+    const entry = manifest.spaces.find(item => item.uri === space.uri)
+    check(total > 0, `${space.uri}: the export holds at least one record (a move of nothing is not verified)`)
+    check(entry !== undefined && Object.entries(entry.records).every(([name, count]) => exportedRecords[name]?.length === count) && entry.blobs === blobs.length,
+      `${space.uri}: the export on disk matches what was read from the source`)
     for (const blob of blobs) {
       const got = await xrpcGet(config.dest, 'com.atproto.space.getBlob', { space: space.uri, repo: config.did, cid: blob.cid }, { token: destToken, raw: true }).catch(() => null)
       check(got !== null && got.bytes.equals(fs.readFileSync(path.join(dir, 'blobs', blob.cid))), `blob ${blob.cid} is byte for byte identical`)

@@ -6,14 +6,15 @@ receives only its public `did:key` during signup. A host-held key alone does not
 prove user control.
 
 The same sequence is automated, with checks and a resumable progress record, by
-[`tools/account-migration`](../tools/account-migration/README.md). It was exercised on
-16 November 2026 with two PDSs and a third authority inside an isolated Docker network with
-a private PLC, and again as a repeatable lab (`bash demo/migration-run.sh`, fictional accounts,
-private PLC, never the public one). It kept the same account DID, profile, image and MP4,
-changed the DID document to the new PDS and its signing/KEM keys, activated the destination,
-deactivated the source, and read the profile back through the new DID endpoint. On 18
-November 2026 it moved the first real account (the operator's own) from the
-public home to the Cherishly home. No synthetic public PLC identifiers were created.
+[`tools/account-migration`](../tools/account-migration/README.md). The sequence was exercised
+on 16 November 2026 with two PDSs and a third authority inside an isolated Docker network
+with a private PLC, and on 18 November 2026 it moved the first real account (the operator's
+own) from the public home to the Cherishly home, using the ad-hoc scripts that the tool
+replaces. The tool itself has so far been proven in a repeatable lab
+(`bash demo/migration-run.sh`: fictional accounts, a private PLC, never the public one). In
+each run the account kept its DID, profile, image and MP4, the DID document changed to the
+new PDS and its signing/KEM keys, the destination was activated and the source deactivated.
+No synthetic public PLC identifiers were created.
 
 **The order matters on the alpha server.** A deactivated account cannot create a Space
 (`AccountDeactivated`), and a Space must exist before its private data can be imported. So the

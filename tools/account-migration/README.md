@@ -26,7 +26,7 @@ once the account is verified on the new home. The secrets are read from the envi
 
 ## The steps
 
-Each step can also be run alone, and any step can be repeated; progress is recorded in
+Each step can also be run alone, and a step can be repeated after an interruption; progress is recorded in
 `<export-dir>/migration-state.json`.
 
 1. `export`: public repository, each Space's private data, policy, records and blobs, from the source.

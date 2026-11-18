@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import https from 'node:https'
 import { createRequire } from 'node:module'
@@ -110,7 +110,7 @@ const invite = async home => (await call(xrpc(home, 'com.atproto.server.createIn
 try {
   const tool = path.join(scratch, 'account-migration')
   fs.cpSync('/code/tools/account-migration', tool, { recursive: true, filter: file => !file.split(path.sep).includes('node_modules') })
-  linkSdk(tool, ['crypto'])
+  linkSdk(tool, ['crypto', 'space'])
   await startRouting()
   for (const home of Object.values(homes)) await until(`${home.id} to start`, async () => (await fetch(xrpc(home, '_health'))).ok)
   assert.equal((await call(xrpc(homes.a, 'com.atproto.server.describeServer'))).spacesAlpha, true)
@@ -141,12 +141,21 @@ try {
   pass(`River (${did}) has a private profile, a listing, a photo and a video on home A`)
   assert.equal((await call(`${PLC}/${did}/data`)).rotationKeys[0], recovery.did())
 
+  // A second fictional member admitted as a reader of River's Space: state this tool cannot move.
+  const rowan = await call(xrpc(homes.a, 'com.atproto.server.createAccount'), {
+    body: { handle: `rowan.${homes.a.hostname}`, email: 'rowan@example.test', password: randomBytes(24).toString('base64url'), inviteCode: await invite(homes.a) },
+  })
+  await call(xrpc(homes.a, 'com.atproto.memberspace.putMembers'), {
+    token: asRiver, body: { space, members: [{ $type: 'com.atproto.memberspace.defs#member', did: rowan.did, read: true, write: false }] },
+  })
+
   const env = {
     ...process.env,
     ODP_MIGRATE_SOURCE_PASSWORD: password, ODP_MIGRATE_DEST_PASSWORD: randomBytes(24).toString('base64url'),
     ODP_MIGRATE_INVITE_CODE: await invite(homes.b), ODP_MIGRATE_RECOVERY_KEY: Buffer.from(await recovery.export()).toString('hex'),
   }
   const exportDir = path.join(scratch, 'export')
+  const spaceKey = createHash('sha256').update(space).digest('hex').slice(0, 16)
   const common = ['--did', did, '--source', homes.a.pds, '--dest', homes.b.pds, '--export-dir', exportDir, '--plc-url', PLC, '--recovery-key-type', 'p256']
   // Asynchronous on purpose: this process also plays the web server the tool talks to.
   const migrate = (command, extra = [], extraEnv = {}) => new Promise(resolve => {
@@ -168,8 +177,12 @@ try {
 
   step('2. The plan, then the first steps: export, then the empty account on home B')
   assert.match((await mustSucceed('plan')).stdout, /4\. activate[\s\S]*5\. import-spaces/)
-  await mustSucceed('export')
-  assert.ok(fs.existsSync(path.join(exportDir, 'repo.car')) && fs.existsSync(path.join(exportDir, 'spaces/0/space.star')))
+  const refused = await migrate('export')
+  assert.notEqual(refused.status, 0)
+  assert.match(refused.stderr, /accept-state-loss/)
+  pass('a Space with a member list is not exported silently: the tool stops and says what would be lost')
+  await mustSucceed('export', ['--accept-state-loss'])
+  assert.ok(fs.existsSync(path.join(exportDir, 'repo.car')) && fs.existsSync(path.join(exportDir, 'spaces', spaceKey, 'space.star')))
   await mustSucceed('create-account', ['--handle', `river.${homes.b.hostname}`, '--email', 'river@example.test'])
   pass('the export holds the public repository, the private records and both blobs, and home B has a deactivated account for the same DID')
 
@@ -186,6 +199,10 @@ try {
   assert.notEqual(noApps.status, 0)
   assert.match(noApps.stderr, /--allowed-app/)
   pass('a Space policy that names apps is not copied unless the operator says which apps the new home admits')
+  const wrongSpace = await migrate('import-spaces', [...apps, '--space', `at://${did}/space/${SPACE_TYPE}/other`])
+  assert.notEqual(wrongSpace.status, 0)
+  assert.match(wrongSpace.stderr, /not in the export/)
+  pass('a Space that was not exported cannot be imported from the folder of another Space')
   const early = await migrate('deactivate-source', [], {})
   assert.notEqual(early.status, 0)
   assert.match(early.stderr, /verify first/)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildConfig, destinationPolicy, hostDid, parseSpaceUri, plan, sameRecords, spaceUri } from './lib.mjs'
+import { buildConfig, destinationPolicy, hostDid, parseSpaceUri, plan, sameRecords, spaceKey, spaceUri } from './lib.mjs'
 
 const did = 'did:plc:abcdefghijklmnopqrstuvwx'
 const base = { did, source: 'https://pds.old.test', dest: 'https://pds.new.test', exportDir: '/tmp/odp-export-test' }
@@ -15,7 +15,9 @@ test('the policy of a Space that names apps is never copied by accident', () => 
   assert.throws(() => destinationPolicy(source, undefined), /--allowed-app/)
   assert.deepEqual(destinationPolicy(source, ['https://accounts.new.test/v1/apps/x/client-metadata.json']).allowedApps,
     ['https://accounts.new.test/v1/apps/x/client-metadata.json'])
-  assert.deepEqual(destinationPolicy(source, []).allowedApps, [])
+  const closed = destinationPolicy({ ...source, publicRead: true }, [])
+  assert.deepEqual(closed.allowedApps, [])
+  assert.equal(closed.publicRead, false, 'an empty app list never keeps public reads on')
   assert.deepEqual(destinationPolicy({ visibility: 'private' }, undefined), { visibility: 'private' })
 })
 
@@ -23,6 +25,11 @@ test('Space addresses must belong to the account', () => {
   assert.equal(parseSpaceUri(spaceUri(did, 'profile'), did).skey, 'profile')
   assert.throws(() => parseSpaceUri(spaceUri('did:plc:zzzzzzzzzzzzzzzzzzzzzzzz', 'profile'), did), /Not a Space/)
   assert.throws(() => parseSpaceUri('at://nope', did), /Not a Space/)
+})
+
+test('Space folders are keyed by the Space address, not by position', () => {
+  assert.equal(spaceKey(spaceUri(did, 'a')), spaceKey(spaceUri(did, 'a')))
+  assert.notEqual(spaceKey(spaceUri(did, 'a')), spaceKey(spaceUri(did, 'b')))
 })
 
 test('the destination home is named by did:web', () => {

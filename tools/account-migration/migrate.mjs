@@ -10,7 +10,7 @@ Commands
   plan              print what will happen, change nothing
   run               export, create-account, switch-identity, activate, import-spaces, verify (never deactivates the source)
   export | create-account | switch-identity | activate | import-spaces | verify
-                    one step; each can be repeated safely
+                    one step; each can be repeated
   deactivate-source switch the old account off, only after a clean verify
 
 Options
@@ -27,6 +27,7 @@ Options
   --allowed-app URL|none     the apps the destination Space admits (repeat). Needed when the Space policy names apps
   --recovery-key-type k256|p256   curve of the recovery key (default k256)
   --state-file FILE          progress record (default <export-dir>/migration-state.json)
+  --accept-state-loss        continue although the Space has a member list or other writers that cannot be moved
   --allow-insecure           accept http:// addresses (private test networks only)
 
 Secrets are read from the environment, never from options:
@@ -44,7 +45,7 @@ const { values, positionals } = parseArgs({
     handle: { type: 'string' }, email: { type: 'string' }, 'plc-url': { type: 'string' },
     space: { type: 'string', multiple: true }, collection: { type: 'string', multiple: true },
     'allowed-app': { type: 'string', multiple: true }, 'recovery-key-type': { type: 'string' },
-    'state-file': { type: 'string' }, 'allow-insecure': { type: 'boolean' }, help: { type: 'boolean' },
+    'state-file': { type: 'string' }, 'allow-insecure': { type: 'boolean' }, 'accept-state-loss': { type: 'boolean' }, help: { type: 'boolean' },
   },
 })
 const command = positionals[0]
@@ -55,7 +56,7 @@ try {
     did: values.did, source: values.source, dest: values.dest, exportDir: values['export-dir'], handle: values.handle,
     email: values.email, plcUrl: values['plc-url'], space: values.space, collection: values.collection,
     allowedApp: values['allowed-app'], recoveryKeyType: values['recovery-key-type'], stateFile: values['state-file'],
-    allowInsecure: values['allow-insecure'],
+    allowInsecure: values['allow-insecure'], acceptStateLoss: values['accept-state-loss'],
   })
   if (command === 'plan') console.log(plan(config))
   else if (command === 'run') await runAll(config)
