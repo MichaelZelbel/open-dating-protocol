@@ -42,6 +42,36 @@ test('only approved apps with a key enter the effective audience', () => {
   assert.throws(() => resolveProfileSharing({mode:'selected',appIds:['cherishly']},registry), /one other app/)
   assert.throws(() => resolveProfileSharing({mode:'cherishly-only',appIds:['spark']},registry), /no other apps/)
   assert.throws(() => resolveProfileSharing({mode:'selected',appIds:['spark','spark']},registry), /valid profile sharing/)
+  assert.deepEqual(resolveProfileSharing({mode:'selected', appIds:['cherishly','spark']}, registry, 'spark').appIds, ['cherishly'])
+})
+
+test('an independent home offers discovery to Cherishly when a user shares with it', () => {
+  const openMeetOrigin = 'https://accounts.open-meet.example'
+  const openMeetRegistry = profileAppRegistry({
+    cherishly: { ...partners.cherishly, profilePublicJwk: key('cherishly-open-meet') },
+    meet: partners.meet,
+    spark: partners.spark,
+  }, openMeetOrigin)
+  assert.equal(openMeetRegistry.metadata('cherishly').client_id, openMeetOrigin + '/v1/apps/cherishly/client-metadata.json')
+  const db = new DatabaseSync(':memory:')
+  try {
+    membershipStore(db).admit('meet:member', owner, 1)
+    const directory = profileDirectory(db)
+    const local = resolveProfileSharing({ mode: 'home-only' }, openMeetRegistry, 'meet')
+    directory.update(owner, local.appIds)
+    assert.deepEqual(directory.page('cherishly', 0, 100), [])
+    const shared = resolveProfileSharing({
+      mode: 'selected', appIds: ['cherishly', 'meet', 'spark'],
+    }, openMeetRegistry, 'meet')
+    assert.deepEqual(shared.appIds, ['cherishly', 'spark'])
+    directory.update(owner, shared.appIds)
+    assert.equal(directory.page('cherishly', 0, 100)[0].spaceUri, ownerProfileSpace(owner))
+    assert.equal(directory.page('spark', 0, 100)[0].spaceUri, ownerProfileSpace(owner))
+    assert.deepEqual(directory.page('meet', 0, 100), [])
+    assert.throws(() => resolveProfileSharing({ mode: 'cherishly-only' }, openMeetRegistry, 'meet'), /valid profile sharing/)
+  } finally {
+    db.close()
+  }
 })
 
 test('the directory exposes only the allowed profile links and redacts them after removal', () => {

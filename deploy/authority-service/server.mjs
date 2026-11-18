@@ -16,6 +16,7 @@ const config = {
   pds: process.env.ODP_PDS_URL || 'http://127.0.0.1:31338',
   publicPds: process.env.ODP_PUBLIC_PDS_URL || 'https://pds.opendatingprotocol.com',
   accountsOrigin: process.env.ODP_ACCOUNTS_ORIGIN || 'https://accounts.opendatingprotocol.com',
+  homeAppId: process.env.ODP_HOME_APP_ID || 'cherishly',
   space: process.env.ODP_SPACE_URI,
   authorityDid: process.env.ODP_SPACE_AUTHORITY_DID,
   authorityHandle: process.env.ODP_SPACE_AUTHORITY_HANDLE || 'authority.pds.opendatingprotocol.com',
@@ -36,6 +37,7 @@ for (const name of ['space', 'authorityDid', 'authorityPassword', 'adminPassword
   if (!config[name]) throw new Error(`Missing ${name}`)
 }
 if (!config.space.startsWith(`at://${config.authorityDid}/space/`)) throw new Error('Space authority mismatch')
+if (!/^[a-z][a-z0-9-]{1,40}$/.test(config.homeAppId)) throw Error('Invalid home app ID')
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(config.pds)) throw new Error('PDS admin endpoint must be loopback')
 if(config.plcUrl!=='https://plc.directory' &&
     !(process.env.ODP_ALLOW_LOCAL_PLC==='true' && /^http:\/\/127\.0\.0\.1:\d+$/.test(config.plcUrl))){
@@ -150,9 +152,9 @@ async function adultUser(request) {
   const auth = request.headers.authorization || ''
   if (!auth.startsWith('Bearer ') || auth.length > 8192) throw new ApiError(401, 'Sign in to your dating client')
   const jwt = auth.slice(7)
-  const id=request.headers['x-odp-client']||'cherishly'
+  const id=request.headers['x-odp-client']||config.homeAppId
+  if(typeof id !== 'string' || !Object.hasOwn(partners,id))throw new ApiError(403,'Unknown dating client')
   const partner=partners[id]
-  if(!partner)throw new ApiError(403,'Unknown dating client')
   if(partner.type==='supabase-adult'){
     const user=await jsonRequest(`${partner.url}/auth/v1/user`,{
       headers:{apikey:partner.publicKey,authorization:`Bearer ${jwt}`},
@@ -166,7 +168,7 @@ async function adultUser(request) {
     if(!account||Number(account.age)<18||!account.adult_confirmed_at||!account.consent_at||!account.person_id){
       throw new ApiError(403,'Adult account confirmation is required')
     }
-    return id==='cherishly'?user.id:`${id}:${user.id}`
+    return { appId:id, sub:id==='cherishly'?user.id:`${id}:${user.id}` }
   }
   const result=await jsonRequest(partner.verifyUrl,{
     method:'POST',headers:{authorization:`Bearer ${jwt}`,'x-odp-partner-key':partner.secret},
@@ -175,7 +177,7 @@ async function adultUser(request) {
       result.emailConfirmed!==true||result.adultConfirmed!==true||result.consent!==true){
     throw new ApiError(403,'Adult account confirmation is required')
   }
-  return `${id}:${result.subject}`
+  return { appId:id, sub:`${id}:${result.subject}` }
 }
 async function signingKey(issuer, signal) {
   if (!/^did:plc:[a-z2-7]{24}$/.test(issuer)) throw new ApiError(400, 'Unsupported AT identity')
@@ -320,8 +322,8 @@ function authenticateFeed(request) {
   if(!client)throw new ApiError(403,'Client token rejected')
   return client.id
 }
-async function updateProfileDirectory(sub,input) {
-  const { mode, appIds }=resolveProfileSharing(input,apps)
+async function updateProfileDirectory(sub,appId,input) {
+  const { mode, appIds }=resolveProfileSharing(input,apps,appId)
   const proof=await validateDelegation(input.delegationToken)
   const did=proof.iss
   const spaceUri=ownerProfileSpace(did)
@@ -475,7 +477,7 @@ const server=http.createServer(async(req,res)=>{
       return respond(res,200,{ok:true},origin)
     }
     if(req.url==='/v1/config'&&req.method==='GET') return respond(res,200,{
-      pdsUrl:config.publicPds,spaceUri:config.space,intimateManagingApp:intimate.ref,
+      pdsUrl:config.publicPds,spaceUri:config.space,homeAppId:config.homeAppId,intimateManagingApp:intimate.ref,
     },origin)
     if(req.url?.startsWith('/v1/space/changes')&&req.method==='GET') return respond(res,200,await changes(req),origin)
     if(req.method==='GET'){
@@ -495,8 +497,8 @@ const server=http.createServer(async(req,res)=>{
     if(req.url==='/v1/space/credential')return respond(res,200,await partnerCredential(req,input.credentialKey),origin)
     if(req.url==='/v1/withdraw')return respond(res,200,await withdraw(input.delegationToken),origin)
     if(req.url==='/v1/intimate-space')return respond(res,200,await discoverIntimateSpace(req,input),origin)
-    const sub=await adultUser(req)
-    if(req.url==='/v1/profile-directory')return respond(res,200,await updateProfileDirectory(sub,input),origin)
+    const {sub,appId}=await adultUser(req)
+    if(req.url==='/v1/profile-directory')return respond(res,200,await updateProfileDirectory(sub,appId,input),origin)
     const output=req.url==='/v1/invites'?await invite(sub):await admit(sub,input.delegationToken)
     respond(res,200,output,origin)
   }catch(error){

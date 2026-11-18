@@ -73,18 +73,19 @@ export function profileAppRegistry(partners, accountsOrigin, cherishlyPublicKey)
   }
 }
 
-export function resolveProfileSharing(input, registry) {
+export function resolveProfileSharing(input, registry, originatingAppId = 'cherishly') {
   if (!input || typeof input !== 'object' || Array.isArray(input))
     throw new ProfileDirectoryError(400, 'Choose a valid profile sharing option')
   const { mode, appIds = [] } = input
-  if (!registry.has('cherishly')) throw new ProfileDirectoryError(503, 'Profile sharing is unavailable')
-  if (!['cherishly-only', 'selected', 'all'].includes(mode) || !Array.isArray(appIds) || appIds.length > 128 ||
+  if (!registry.has(originatingAppId)) throw new ProfileDirectoryError(503, 'Profile sharing is unavailable')
+  const homeOnly = mode === 'home-only' || (mode === 'cherishly-only' && originatingAppId === 'cherishly')
+  if ((!homeOnly && mode !== 'selected' && mode !== 'all') || !Array.isArray(appIds) || appIds.length > 128 ||
       new Set(appIds).size !== appIds.length || appIds.some(id => typeof id !== 'string' || !registry.has(id))) {
     throw new ProfileDirectoryError(400, 'Choose a valid profile sharing option')
   }
-  const selected = appIds.filter(id => id !== 'cherishly')
+  const selected = appIds.filter(id => id !== originatingAppId)
   if (mode === 'selected' && !selected.length) throw new ProfileDirectoryError(400, 'Choose at least one other app')
-  if (mode === 'cherishly-only' && selected.length) throw new ProfileDirectoryError(400, 'Cherishly-only profiles have no other apps')
+  if (homeOnly && selected.length) throw new ProfileDirectoryError(400, 'Home-only profiles have no other apps')
   // The owner-side writer has already applied this list to the native policy.
   // Never widen it just because a new partner has joined the registry.
   return { mode, appIds: selected.sort() }

@@ -47,7 +47,9 @@ class HomeProxyTests(unittest.TestCase):
             self.assertIn('root /var/lib/open-dating-protocol/examples/did', site)
             self.assertIn('header Content-Type application/did+ld+json', site)
             self.assertIn('handle @odp_example_did {', site)
-            # Everything that is not a prepared example document still reaches the PDS.
+            # The alpha's unauthenticated blob endpoint stays blocked on every home.
+            self.assertIn('@odp_public_blob path /xrpc/com.atproto.sync.getBlob', site)
+            self.assertIn('handle @odp_public_blob {\n    respond "Not found" 404\n  }', site)
             self.assertIn('handle {\n    reverse_proxy 127.0.0.1:31338\n  }', site)
             self.assertNotIn('/etc/open-dating-protocol', site)
 
@@ -66,6 +68,7 @@ class HomeProxyTests(unittest.TestCase):
         for directive in ('path /.well-known/did.json',
                           'try_files {http.request.host}/did.json',
                           'root /var/lib/open-dating-protocol/examples/did',
+                          'path /xrpc/com.atproto.sync.getBlob',
                           'reverse_proxy 127.0.0.1:31338'):
             self.assertIn(directive, snippet, directive)
             self.assertIn(directive, caddy, directive)
