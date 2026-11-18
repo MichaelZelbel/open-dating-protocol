@@ -39,6 +39,12 @@ if grep -q '^examples/' "$listing"; then
   grep -Eq '^examples/did/[^/]+/did\.json$' "$listing" || {
     echo 'Backup holds example credential state but no published example document.' >&2; exit 1; }
 fi
+# A home that is another home's standby: copies without the attestation key and
+# database are not a recoverable standby (a restored service would invent a new key).
+if grep -q '^standby/' "$listing"; then
+  grep -qx 'standby/attestation-key.json' "$listing" && grep -qx 'standby/standby.sqlite' "$listing" || {
+    echo 'Backup holds standby data but not its attestation key and database.' >&2; exit 1; }
+fi
 if grep -Eq '(^/|(^|/)\.\.(/|$))' "$listing"; then
   echo 'Backup contains an unsafe path.' >&2
   exit 1

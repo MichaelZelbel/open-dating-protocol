@@ -41,6 +41,9 @@ finish() {
   exit "$result"
 }
 trap finish EXIT
+# A Ctrl-C or a stop request must still run finish, so no service stays stopped.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [[ "$was_running" == 'true' ]]; then
   docker compose --env-file "$CONFIG" -f "$COMPOSE" stop pds >/dev/null

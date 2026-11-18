@@ -100,17 +100,26 @@ bash "$ROOT/deploy/self-host/verify-backup.sh" "$archive"
 install -d -m 0700 /var/lib/open-dating-protocol/standby/copies
 printf 'synthetic-key' >/var/lib/open-dating-protocol/standby/attestation-key.json
 printf 'synthetic-copy' >/var/lib/open-dating-protocol/standby/copies/member.json
+python3 -c "import sqlite3; c=sqlite3.connect('/var/lib/open-dating-protocol/standby/standby.sqlite'); c.execute('CREATE TABLE t (v TEXT)'); c.commit(); c.close()"
 run_backup
-tar -tzf "$archive" | grep -qx 'standby/attestation-key.json' || {
-  echo 'Backup left out the standby attestation key.' >&2; exit 1; }
-tar -tzf "$archive" | grep -qx 'standby/copies/member.json' || {
-  echo 'Backup left out the standby copies.' >&2; exit 1; }
+tar -tzf "$archive" >/tmp/odp-standby-listing
+for entry in standby/attestation-key.json standby/copies/member.json standby/standby.sqlite; do
+  grep -qx "$entry" /tmp/odp-standby-listing || { echo "Backup left out $entry." >&2; exit 1; }
+done
 bash "$ROOT/deploy/self-host/verify-backup.sh" "$archive"
+# Standby copies without the attestation key are not a recoverable standby.
+rm -f -- /var/lib/open-dating-protocol/standby/attestation-key.json
+run_backup
+if bash "$ROOT/deploy/self-host/verify-backup.sh" "$archive" >/dev/null 2>&1; then
+  echo 'Verification accepted a standby backup without its attestation key.' >&2; exit 1
+fi
 rm -rf -- /var/lib/open-dating-protocol/standby
 run_backup
-if tar -tzf "$archive" | grep -q '^standby/'; then
+tar -tzf "$archive" >/tmp/odp-standby-listing
+if grep -q '^standby/' /tmp/odp-standby-listing; then
   echo 'Backup invented a standby directory that this home does not have.' >&2; exit 1
 fi
+rm -f /tmp/odp-standby-listing
 
 # An incomplete examples directory must not pass as a recoverable backup.
 rm -f -- /var/lib/open-dating-protocol/examples/did/demo-07.pds.example.org/did.json
