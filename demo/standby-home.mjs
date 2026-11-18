@@ -6,6 +6,7 @@ import http from 'node:http'
 import https from 'node:https'
 import { createRequire } from 'node:module'
 import os from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
@@ -161,7 +162,7 @@ async function startRouting() {
     if (!home) return response.writeHead(404).end()
     // The only fixture: a signed-in fictional adult for the real admission adapter.
     if (request.method === 'POST' && request.url === '/demo/verify-adult') {
-      const member = members.find(item => item.home === home &&
+      const member = members.find(item =>
         request.headers.authorization === `Bearer ${item.consentToken}` &&
         request.headers['x-odp-partner-key'] === item.app.eligibilitySecret)
       if (!member) return response.writeHead(403).end('{}')
@@ -530,6 +531,23 @@ try {
   step('6. Switching: Ash moves from standby B to standby C')
   const ashB = await enroll(ash, homeB)
   assert.equal(ashB.status.status, 'active')
+  // Drill: a misbehaving standby uses its key. The member's key ranks above it, so the
+  // app sees the operation and overrides it inside PLC's 72-hour window.
+  const { keypairFromHex, updatePlc } = await import(pathToFileURL(path.join(standbySource, 'plc.mjs')).href)
+  const { unwrapSecret } = await import(pathToFileURL(path.join(standbySource, 'common.mjs')).href)
+  const stored = new DatabaseSync(path.join(homeB.standbyData, 'standby.sqlite'), { readOnly: true })
+    .prepare('SELECT rotation_key FROM enrollments WHERE did=?').get(ash.did)
+  const rogue = await keypairFromHex(unwrapSecret(homeB.keySecret, stored.rotation_key))
+  const goodKeys = await rotationKeys(ash.did)
+  await updatePlc(PLC_LOCAL, ash.did, rogue, data => ({ ...data, rotationKeys: [rogue.did()] }))
+  assert.deepEqual(await rotationKeys(ash.did), [rogue.did()])
+  const seenOps = await sdk.standbyOperations({ plcUrl: PLC_LOCAL, did: ash.did, standbyKey: ashB.begun.rotationKey })
+  assert.equal(seenOps.length, 1)
+  await sdk.overrideFrom({ plcUrl: PLC_LOCAL, did: ash.did, recoveryKeypair: ash.recovery, unwantedCid: seenOps[0].cid })
+  assert.deepEqual(await rotationKeys(ash.did), goodKeys)
+  const auditAfter = await json(`http://plc:3000/${ash.did}/log/audit`)
+  assert(auditAfter.data.some(entry => entry.cid === seenOps[0].cid && entry.nullified))
+  pass('drill: an unwanted standby operation was detected in the PLC log and overridden with the member key')
   const ashC = await enroll(ash, homeC, { replace: [ashB.begun.rotationKey] })
   ash.standbyClients.delete(ashB.begun.standbyClientId)
   await setPolicy(ash)
@@ -592,6 +610,17 @@ try {
   for (const app of apps) assert.equal((await readFromCurrentHome(app, river)).profile.about, afterEdit.about)
   pass('the enrolling app signs in at home B, edits the profile, and all apps read the edit')
 
+  river.home = homeB
+  await admissionRequest(river, '/v1/invites', {})
+  await admissionRequest(river, '/v1/admit', { delegationToken: await delegation(homeB, river.session) })
+  await admissionRequest(river, '/v1/profile-directory', {
+    mode: 'selected', appIds: [cityWalks.id, worldHangouts.id], delegationToken: await delegation(homeB, river.session),
+  })
+  for (const app of [cityWalks, worldHangouts]) {
+    const { data: page } = await json(`${homeB.accounts}/v1/profile-directory?after=0`, { token: homeB.feedTokens.get(app.id) })
+    assert(page.events.some(item => item.did === river.did && !item.removed), `${app.name} must find River in home B's directory`)
+  }
+  pass('the app republished River in the new home directory, and the other apps find her there')
   await removeKey({ plcUrl: PLC_LOCAL, did: river.did, recoveryKeypair: river.recovery, key: (await rotationKeys(river.did)).find(k => k !== river.recovery.did() && k !== enrolled.begun.rotationKey) })
   const clean = await rotationKeys(river.did)
   assert(clean.includes(river.recovery.did()))
