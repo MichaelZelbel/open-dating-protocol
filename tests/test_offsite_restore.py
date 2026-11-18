@@ -1,9 +1,12 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sqlite3
+import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SOURCE = Path(__file__).resolve().parents[1] / 'deploy' / 'self-host' / 'verify-offsite.py'
@@ -113,6 +116,31 @@ class OffsiteRestoreTests(unittest.TestCase):
         (self.restored / 'admission' / 'state.sqlite').unlink()
         with self.assertRaisesRegex(ValueError, 'PDS or admission SQLite state'):
             verifier.check_restore(self.restored)
+
+    def test_stage_refuses_existing_destination_and_live_tree(self):
+        with self.assertRaisesRegex(ValueError, 'must not exist'):
+            verifier.staging_destination(self.restored)
+        with patch.object(verifier, 'LIVE_PATHS', (self.restored.resolve(),)):
+            with self.assertRaisesRegex(ValueError, 'outside the live home'):
+                verifier.staging_destination(self.restored / 'new')
+
+    @unittest.skipIf(os.name == 'nt', 'The backup format requires a Linux filesystem')
+    def test_verified_restore_can_be_staged_without_changing_live_files(self):
+        root = self.restored.parent
+        archive = root / 'test.tar.gz'
+        with tarfile.open(archive, 'w:gz') as package:
+            for path in self.restored.iterdir():
+                package.add(path, arcname=path.name)
+
+        def decrypt(_arguments, *, stdout, **_kwargs):
+            stdout.write(archive.read_bytes())
+
+        stage = root / 'staged'
+        with patch.object(verifier.subprocess, 'run', side_effect=decrypt):
+            self.assertEqual(verifier.verify(archive, root / 'test.key', stage), (2, 0))
+        self.assertEqual(stage.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(verifier.check_restore(stage), (2, 0))
+        self.assertEqual(verifier.check_restore(self.restored), (2, 0))
 
 
 if __name__ == '__main__':

@@ -3,8 +3,24 @@ set -Eeuo pipefail
 
 usage() {
   echo 'Usage: sudo install-offsite-sender.sh --recipient age1... --host tailnet-host --host-key-file /path/to/verified-known-hosts' >&2
+  echo '       sudo install-offsite-sender.sh --prepare-key' >&2
 }
+if [[ "${1:-}" == '--help' ]]; then usage; exit 0; fi
 [[ "${EUID:-$(id -u)}" -eq 0 ]] || { usage; exit 2; }
+CONFIG=/etc/open-dating-protocol
+PDS=/opt/open-dating-protocol-pds
+prepare_key() {
+  [[ -d "$CONFIG" && -d "$PDS" ]] || { echo 'Install the PDS first.' >&2; exit 1; }
+  if [[ ! -f "$CONFIG/offsite-ssh" ]]; then
+    ssh-keygen -q -t ed25519 -N '' -f "$CONFIG/offsite-ssh" -C 'odp-offsite-backup'
+  fi
+  chmod 0600 "$CONFIG/offsite-ssh"
+}
+if [[ $# -eq 1 && "$1" == '--prepare-key' ]]; then
+  prepare_key
+  echo "Sender public key: $CONFIG/offsite-ssh.pub"
+  exit 0
+fi
 recipient='' host='' host_key_file=''
 while (($#)); do
   case "$1" in
@@ -19,13 +35,7 @@ for command in age ssh ssh-keygen systemctl; do command -v "$command" >/dev/null
 [[ "$(wc -l <"$host_key_file")" -eq 1 ]] || { echo 'Use one verified SSH host key.' >&2; exit 2; }
 grep -Eq "^${host//./\.} ssh-ed25519 [A-Za-z0-9+/=]+$" "$host_key_file" || { echo 'Host key entry does not match target.' >&2; exit 2; }
 SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-CONFIG=/etc/open-dating-protocol
-PDS=/opt/open-dating-protocol-pds
-[[ -d "$CONFIG" && -d "$PDS" ]] || { echo 'Install the PDS first.' >&2; exit 1; }
-if [[ ! -f "$CONFIG/offsite-ssh" ]]; then
-  ssh-keygen -q -t ed25519 -N '' -f "$CONFIG/offsite-ssh" -C 'odp-offsite-backup'
-fi
-chmod 0600 "$CONFIG/offsite-ssh"
+prepare_key
 install -m 0644 "$host_key_file" "$CONFIG/offsite-known-hosts"
 install -m 0755 "$SOURCE/offsite-send.sh" "$PDS/offsite-send.sh"
 install -m 0755 "$SOURCE/health.sh" "$PDS/health.sh"
