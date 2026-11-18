@@ -31,6 +31,12 @@ while (($#)); do
   esac
 done
 [[ "$recipient" =~ ^age1[a-z0-9]{58}$ && "$host" =~ ^[a-zA-Z0-9.-]+$ && -f "$host_key_file" ]] || { usage; exit 2; }
+# Homes installed before age joined the base packages lack it (found on the first real-domain install).
+if ! command -v age >/dev/null; then
+  { DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 -y -qq update >/dev/null &&
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 -y -qq install age >/dev/null; } ||
+    { echo 'Could not install age.' >&2; exit 1; }
+fi
 for command in age ssh ssh-keygen systemctl; do command -v "$command" >/dev/null || exit 1; done
 [[ "$(wc -l <"$host_key_file")" -eq 1 ]] || { echo 'Use one verified SSH host key.' >&2; exit 2; }
 grep -Eq "^${host//./\.} ssh-ed25519 [A-Za-z0-9+/=]+$" "$host_key_file" || { echo 'Host key entry does not match target.' >&2; exit 2; }
