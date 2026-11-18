@@ -2,7 +2,7 @@ import { createPrivateKey, sign } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { HttpError, appIdPattern, didPattern, jfetch, stable, wrapSecret } from './common.mjs'
+import { HttpError, appIdPattern, didPattern, assertPublicHttps, jfetch, stable, wrapSecret } from './common.mjs'
 import { loadConfig } from './config.mjs'
 import { handleOf, newRotationKey, pdsEndpoint, plcData, plcDocument } from './plc.mjs'
 import { checkDeliveryKey } from './seal.mjs'
@@ -104,7 +104,7 @@ export function createService(config = loadConfig()) {
     let readerAccess = 'removed'
     try {
       const doc = await plcDocument(config.plcUrl, e.did)
-      await openReader({ pds: pdsEndpoint(doc), did: e.did, space: ownerSpace(e.did), key: config.attestationKey, clientId })
+      await openReader({ pds: await assertPublicHttps(pdsEndpoint(doc), config.allowLocal), did: e.did, space: ownerSpace(e.did), key: config.attestationKey, clientId })
       throw new HttpError(409, `Remove ${clientId} from the Space policy first`, 'StillAllowedReader')
     } catch (error) {
       if (error instanceof HttpError && error.code === 'StillAllowedReader') throw error

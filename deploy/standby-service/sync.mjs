@@ -7,6 +7,9 @@ import { readCopy, writeCopy } from './store.mjs'
 
 const MAX_BLOB_BYTES = 64 * 1024 * 1024
 const MAX_REPO_BYTES = 64 * 1024 * 1024
+const MAX_RECORDS = 2000
+const MAX_BLOBS = 100
+const MAX_TOTAL_BYTES = 512 * 1024 * 1024
 
 const networkError = error => error.name === 'TimeoutError' || error.name === 'TypeError' || error.status >= 500
 
@@ -31,7 +34,9 @@ export async function syncEnrollment(ctx, e, { force = false } = {}) {
     }
     const dir = store.dir(e.did)
     const records = (await reader.records()).map(({ collection, rkey, value }) => ({ collection, rkey, value }))
+    if (records.length > MAX_RECORDS) throw new Error(`The Space holds more than ${MAX_RECORDS} records`)
     const wanted = await reader.blobCids()
+    if (wanted.length > MAX_BLOBS) throw new Error(`The Space references more than ${MAX_BLOBS} blobs`)
     const held = new Map()
     try { for (const item of readCopy(dir).manifest.blobs) held.set(item.cid, item) } catch {}
     const blobs = new Map()
@@ -42,8 +47,8 @@ export async function syncEnrollment(ctx, e, { force = false } = {}) {
         manifestBlobs.push(held.get(cid))
         continue
       }
-      const { bytes, headers } = await reader.blob(cid)
-      if (bytes.length > MAX_BLOB_BYTES || !blobMatchesCid(cid, bytes)) throw new Error(`Blob ${cid} failed verification`)
+      const { bytes, headers } = await reader.blob(cid, MAX_BLOB_BYTES)
+      if (!blobMatchesCid(cid, bytes)) throw new Error(`Blob ${cid} failed verification`)
       blobs.set(cid, bytes)
       manifestBlobs.push({ cid, mime: headers.get('content-type') ?? 'application/octet-stream', size: bytes.length })
     }
@@ -53,12 +58,14 @@ export async function syncEnrollment(ctx, e, { force = false } = {}) {
     try {
       const latest = await jfetch(`${pds}/xrpc/com.atproto.sync.getLatestCommit?${new URLSearchParams({ did: e.did })}`)
       if (latest.rev !== e.last_repo_rev) {
-        const { bytes } = await jfetch(`${pds}/xrpc/com.atproto.sync.getRepo?${new URLSearchParams({ did: e.did })}`, { raw: true, timeout: 60000 })
-        if (bytes.length <= MAX_REPO_BYTES) { repoCar = bytes; repoRev = latest.rev }
+        const { bytes } = await jfetch(`${pds}/xrpc/com.atproto.sync.getRepo?${new URLSearchParams({ did: e.did })}`, { raw: true, timeout: 60000, maxBytes: MAX_REPO_BYTES })
+        repoCar = bytes
+        repoRev = latest.rev
       }
     } catch { /* the public repository is optional */ }
     const digest = contentDigest(records)
     const bytes = manifestBlobs.reduce((sum, b) => sum + b.size, 0)
+    if (bytes > MAX_TOTAL_BYTES) throw new Error('The media in the Space exceed the standby size limit')
     const manifest = {
       did: e.did, space: ownerSpace(e.did), rev, repoRev, syncedAt: now, digest,
       records: records.map(r => ({ collection: r.collection, rkey: r.rkey })), blobs: manifestBlobs,
@@ -80,7 +87,13 @@ export async function syncEnrollment(ctx, e, { force = false } = {}) {
 }
 
 export function startPolling(ctx, log = console) {
+  let running = false
   const run = async () => {
+    if (running) return
+    running = true
+    try { await pass() } finally { running = false }
+  }
+  const pass = async () => {
     for (const e of ctx.store.all('active')) {
       try { await syncEnrollment(ctx, ctx.store.get(e.did)) } catch (error) { log.error(`sync ${e.did.slice(-6)}: ${error.message}`) }
     }

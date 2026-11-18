@@ -55,7 +55,7 @@ export async function assertPublicHttps(urlText, allowLocal = false) {
   return url.origin
 }
 
-export async function jfetch(url, { method, body, headers, token, raw, timeout = 15000 } = {}) {
+export async function jfetch(url, { method, body, headers, token, raw, timeout = 15000, maxBytes = 64 * 1024 * 1024 } = {}) {
   const h = new Headers(headers)
   if (token) h.set('authorization', `Bearer ${token}`)
   let payload
@@ -69,7 +69,16 @@ export async function jfetch(url, { method, body, headers, token, raw, timeout =
   })
   if (raw) {
     if (!response.ok) throw new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status}`)
-    return { bytes: Buffer.from(await response.arrayBuffer()), headers: response.headers }
+    // The sender may be hostile: refuse a declared size over the cap and stop reading at the cap.
+    if (Number(response.headers.get('content-length')) > maxBytes) throw new HttpError(413, 'Response too large')
+    const parts = []
+    let size = 0
+    for await (const part of response.body) {
+      size += part.length
+      if (size > maxBytes) throw new HttpError(413, 'Response too large')
+      parts.push(part)
+    }
+    return { bytes: Buffer.concat(parts), headers: response.headers }
   }
   const text = await response.text()
   let data

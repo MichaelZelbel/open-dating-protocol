@@ -56,7 +56,7 @@ export async function openReader({ pds, did, space, key, clientId, kem }) {
   const headers = async () => (await createSpaceSigHeaders({
     authorization: `Atproto-Space-Credential ${grant.credential}`, audience: did, keypair,
   })).headers
-  const get = async (method, query, raw) => jfetch(xrpc(pds, method, { space, repo: did, ...query }), { headers: await headers(), raw })
+  const get = async (method, query, raw, maxBytes) => jfetch(xrpc(pds, method, { space, repo: did, ...query }), { headers: await headers(), raw, maxBytes })
   return {
     // The host answers a commit request only with a MAC, so ask for one. The revision in
     // the body is a hint that decides whether to fetch more; the records are fetched anyway.
@@ -86,6 +86,6 @@ export async function openReader({ pds, did, space, key, clientId, kem }) {
       } while (cursor)
       return out
     },
-    blob: cid => get('com.atproto.space.getBlob', { cid }, true),
+    blob: (cid, maxBytes) => get('com.atproto.space.getBlob', { cid }, true, maxBytes),
   }
 }

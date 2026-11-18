@@ -80,11 +80,20 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
     const jwt = await serviceJwt({ iss: did, aud: `did:web:${config.pdsHostname}`, lxm: 'com.atproto.server.createAccount', keypair: temp })
     const label = plan.handleLabel.replace(/[^a-z0-9-]/g, '').slice(0, 30) || 'member'
     const handle = state.handle ?? `${label}.${config.pdsHostname}`
+    const retry = Boolean(state.attempted)
+    if (!retry) save({ attempted: true, step: state.step })
     log(`Home: creating the account for ${handle}`)
-    session = await jfetch(xrpc(config.pds, 'com.atproto.server.createAccount'), {
-      headers: { authorization: `Bearer ${jwt}` },
-      body: { did, handle, email: `member-${did.slice(-8)}@${config.memberEmailDomain}`, password, inviteCode: code },
-    })
+    try {
+      session = await jfetch(xrpc(config.pds, 'com.atproto.server.createAccount'), {
+        headers: { authorization: `Bearer ${jwt}` },
+        body: { did, handle, email: `member-${did.slice(-8)}@${config.memberEmailDomain}`, password, inviteCode: code },
+      })
+    } catch (error) {
+      // A run that stopped after the account was created but before it was saved: the
+      // account exists with this password, so sign in and carry on.
+      if (retry) session = await jfetch(xrpc(config.pds, 'com.atproto.server.createSession'), { body: { identifier: did, password } })
+      else throw error
+    }
     save({ step: 'account', handle })
   }
   session ??= await jfetch(xrpc(config.pds, 'com.atproto.server.createSession'), { body: { identifier: did, password } })
