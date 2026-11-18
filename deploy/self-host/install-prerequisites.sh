@@ -165,7 +165,7 @@ main() {
   log 'Installing base packages.'
   apt_get update
   apt_get install ca-certificates curl gnupg openssl python3 acl tar xz-utils util-linux coreutils \
-    iproute2 passwd bind9-dnsutils git
+    iproute2 passwd bind9-dnsutils git age
   $base_only && exit 0
   install_docker
   install_node

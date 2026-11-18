@@ -31,9 +31,11 @@ while (($#)); do
   esac
 done
 [[ "$recipient" =~ ^age1[a-z0-9]{58}$ && "$host" =~ ^[a-zA-Z0-9.-]+$ && -f "$host_key_file" ]] || { usage; exit 2; }
-# A home made by install-home.sh has no age yet (found on the first real-domain install).
+# Homes installed before age joined the base packages lack it (found on the first real-domain install).
 if ! command -v age >/dev/null; then
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq age >/dev/null || { echo 'Could not install age.' >&2; exit 1; }
+  { DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 -y -qq update >/dev/null &&
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 -y -qq install age >/dev/null; } ||
+    { echo 'Could not install age.' >&2; exit 1; }
 fi
 for command in age ssh ssh-keygen systemctl; do command -v "$command" >/dev/null || exit 1; done
 [[ "$(wc -l <"$host_key_file")" -eq 1 ]] || { echo 'Use one verified SSH host key.' >&2; exit 2; }
