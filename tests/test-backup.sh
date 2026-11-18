@@ -96,6 +96,22 @@ for index in 01 02 03 04 05 06 07 08 09 10; do
 done
 bash "$ROOT/deploy/self-host/verify-backup.sh" "$archive"
 
+# A home that is another home's standby: its keys and copies are in the archive.
+install -d -m 0700 /var/lib/open-dating-protocol/standby/copies
+printf 'synthetic-key' >/var/lib/open-dating-protocol/standby/attestation-key.json
+printf 'synthetic-copy' >/var/lib/open-dating-protocol/standby/copies/member.json
+run_backup
+tar -tzf "$archive" | grep -qx 'standby/attestation-key.json' || {
+  echo 'Backup left out the standby attestation key.' >&2; exit 1; }
+tar -tzf "$archive" | grep -qx 'standby/copies/member.json' || {
+  echo 'Backup left out the standby copies.' >&2; exit 1; }
+bash "$ROOT/deploy/self-host/verify-backup.sh" "$archive"
+rm -rf -- /var/lib/open-dating-protocol/standby
+run_backup
+if tar -tzf "$archive" | grep -q '^standby/'; then
+  echo 'Backup invented a standby directory that this home does not have.' >&2; exit 1
+fi
+
 # An incomplete examples directory must not pass as a recoverable backup.
 rm -f -- /var/lib/open-dating-protocol/examples/did/demo-07.pds.example.org/did.json
 run_backup
