@@ -2,23 +2,39 @@
 set -Eeuo pipefail
 
 usage() {
-  echo 'Usage: sudo install-offsite-sender.sh --recipient age1... --host tailnet-host --host-key-file /path/to/verified-known-hosts' >&2
-  echo '       sudo install-offsite-sender.sh --prepare-key' >&2
+  echo 'Usage: sudo install-offsite-sender.sh [--name destination] --recipient age1... --host tailnet-host --host-key-file /path/to/verified-known-hosts' >&2
+  echo '       sudo install-offsite-sender.sh [--name destination] --prepare-key' >&2
+  echo 'Without --name this sets the main destination. With --name an extra destination is added beside it, with its own key, host key and age recipient.' >&2
 }
 if [[ "${1:-}" == '--help' ]]; then usage; exit 0; fi
 [[ "${EUID:-$(id -u)}" -eq 0 ]] || { usage; exit 2; }
 CONFIG=/etc/open-dating-protocol
 PDS=/opt/open-dating-protocol-pds
+name=''
+if [[ "${1:-}" == '--name' ]]; then
+  [[ $# -ge 3 && "$2" =~ ^[a-z][a-z0-9-]{1,40}$ ]] || { usage; exit 2; }
+  name="$2"
+  shift 2
+fi
+if [[ -n "$name" ]]; then
+  key_file="$CONFIG/offsite-ssh-$name"
+  known_file="$CONFIG/offsite-known-hosts-$name"
+  env_file="$CONFIG/offsite-backup.d/$name.env"
+else
+  key_file="$CONFIG/offsite-ssh"
+  known_file="$CONFIG/offsite-known-hosts"
+  env_file="$CONFIG/offsite-backup.env"
+fi
 prepare_key() {
   [[ -d "$CONFIG" && -d "$PDS" ]] || { echo 'Install the PDS first.' >&2; exit 1; }
-  if [[ ! -f "$CONFIG/offsite-ssh" ]]; then
-    ssh-keygen -q -t ed25519 -N '' -f "$CONFIG/offsite-ssh" -C 'odp-offsite-backup'
+  if [[ ! -f "$key_file" ]]; then
+    ssh-keygen -q -t ed25519 -N '' -f "$key_file" -C "odp-offsite-backup${name:+-$name}"
   fi
-  chmod 0600 "$CONFIG/offsite-ssh"
+  chmod 0600 "$key_file"
 }
 if [[ $# -eq 1 && "$1" == '--prepare-key' ]]; then
   prepare_key
-  echo "Sender public key: $CONFIG/offsite-ssh.pub"
+  echo "Sender public key: $key_file.pub"
   exit 0
 fi
 recipient='' host='' host_key_file=''
@@ -42,7 +58,7 @@ for command in age ssh ssh-keygen systemctl; do command -v "$command" >/dev/null
 grep -Eq "^${host//./\.} ssh-ed25519 [A-Za-z0-9+/=]+$" "$host_key_file" || { echo 'Host key entry does not match target.' >&2; exit 2; }
 SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 prepare_key
-install -m 0644 "$host_key_file" "$CONFIG/offsite-known-hosts"
+install -m 0644 "$host_key_file" "$known_file"
 install -m 0755 "$SOURCE/offsite-send.sh" "$PDS/offsite-send.sh"
 install -m 0755 "$SOURCE/health.sh" "$PDS/health.sh"
 {
@@ -51,10 +67,10 @@ install -m 0755 "$SOURCE/health.sh" "$PDS/health.sh"
   printf 'ODP_OFFSITE_USER=odp-offsite\n'
   printf 'ODP_OFFSITE_SSH_KEY=%q\n' "$CONFIG/offsite-ssh"
   printf 'ODP_OFFSITE_KNOWN_HOSTS=%q\n' "$CONFIG/offsite-known-hosts"
-} | install -m 0600 /dev/stdin "$CONFIG/offsite-backup.env"
+} | install -m 0600 /dev/stdin "$env_file"
 install -m 0644 "$SOURCE/systemd/odp-pds-offsite.service" /etc/systemd/system/
 install -m 0644 "$SOURCE/systemd/odp-pds-offsite.timer" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now odp-pds-offsite.timer >/dev/null
 echo 'Offsite sender installed. Give its public key to install-offsite-receiver.sh on the backup host:'
-echo "$CONFIG/offsite-ssh.pub"
+echo "$key_file.pub"

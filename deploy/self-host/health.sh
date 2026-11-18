@@ -27,14 +27,17 @@ case "$state:$health" in
        curl --silent --fail --max-time 3 "http://127.0.0.1:${port}/xrpc/_health" >/dev/null; then
       space_reply="$(curl --silent --max-time 3 "http://127.0.0.1:${port}/xrpc/com.atproto.space.getRepo" 2>/dev/null || true)"
       if [[ "$space_reply" == *'Invalid com.atproto.space.getRepo params'* ]]; then
-        if [[ -f /etc/open-dating-protocol/offsite-backup.env ]]; then
-          marker=/var/lib/open-dating-protocol/offsite-last-success
-          timestamp="$(cat "$marker" 2>/dev/null || true)"
+        # The main destination is offsite-backup.env; extra ones are offsite-backup.d/NAME.env.
+        for config in /etc/open-dating-protocol/offsite-backup.env /etc/open-dating-protocol/offsite-backup.d/*.env; do
+          [[ -f "$config" ]] || continue
+          suffix=''
+          if [[ "$config" == */offsite-backup.d/*.env ]]; then suffix=".$(basename "$config" .env)"; fi
+          timestamp="$(cat "/var/lib/open-dating-protocol/offsite-last-success$suffix" 2>/dev/null || true)"
           if [[ ! "$timestamp" =~ ^[0-9]+$ ]] || (( $(date -u +%s) - timestamp > 172800 )); then
-            echo 'The encrypted off-host backup has not succeeded within 48 hours.' >&2
+            echo "The encrypted off-host backup${suffix:+ to ${suffix#.}} has not succeeded within 48 hours." >&2
             exit 1
           fi
-        fi
+        done
         exit 0
       fi
     fi
