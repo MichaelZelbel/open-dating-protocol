@@ -1,7 +1,6 @@
 import { loadConfig } from './config.mjs'
 import { abortTakeover, takeover, takeoverPlan } from './takeover.mjs'
 import { openStore } from './store.mjs'
-import { syncEnrollment } from './sync.mjs'
 
 // Operator command. Run on the standby host with the service's environment:
 //   node takeover-cli.mjs list
@@ -27,10 +26,8 @@ try {
     console.log(JSON.stringify(result, null, 2))
   } else if (command === 'abort' && did) {
     console.log(JSON.stringify(await abortTakeover(ctx, did)))
-  } else if (command === 'sync' && did) {
-    console.log(JSON.stringify(await syncEnrollment(ctx, store.get(did), { force: true })))
   } else {
-    console.error('Usage: takeover-cli.mjs list | plan <did> | run <did> [--force] | abort <did> | sync <did>')
+    console.error('Usage: takeover-cli.mjs list | plan <did> | run <did> [--force] | abort <did>')
     process.exitCode = 2
   }
 } catch (error) {

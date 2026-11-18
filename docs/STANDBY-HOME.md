@@ -34,7 +34,7 @@ Every managed member has a **primary home** (for Cherishly, a Cherishly-run home
 `deploy/standby-service/` (Node 24, no runtime dependency beyond `@atproto/crypto`, `@atproto/space` and `@did-plc/lib`):
 
 * `server.mjs`: the HTTP API below, plus a polling loop that keeps copies current (`ODP_STANDBY_POLL_SECONDS`, default 60). Binds to loopback; the web server sends `/v1/standby/*` to it.
-* `takeover-cli.mjs`: the operator command (`list`, `plan <did>`, `run <did> [--force]`, `abort <did>`, `sync <did>`). Only this command needs the PDS admin password (`PDS_ADMIN_PASSWORD`), which lives in a separate root-only file, `standby-operator.env`; the long-running service's unit never loads it.
+* `takeover-cli.mjs`: the operator command (`list`, `plan <did>`, `run <did> [--force]`, `abort <did>`; it never writes a member's live copy, so only the service process does). Only this command needs the PDS admin password (`PDS_ADMIN_PASSWORD`), which lives in a separate root-only file, `standby-operator.env`; the long-running service's unit never loads it.
 * `register-app.mjs`: registers an app and writes its bearer token to a mode-600 file.
 * `app-client.mjs`: reference client for the enrolling app (PLC signing, enrollment, opt-out, switching, sealed records, takeover, receipt check, PLC log audit, 72-hour override). An app in another language follows the HTTP contract below.
 * `odp-standby-service.service`, `standby.example.env`, `standby-operator.example.env`: systemd unit and settings (the operator file holds the PDS admin password and is not loaded by the unit).
@@ -126,7 +126,7 @@ The standby polls each active enrollment (default every 60 s): a Space credentia
     "signature":"base64url ES256 (IEEE P1363) over the canonical JSON of receipt","kid":"...","verifyWith":"https://.../client-metadata.json"}
    ```
 
-   Verify with the key (matching `kid`) in the `jwks` of the standby's client metadata, using the client ID the app already trusts for this standby (`standbyClientId` from `begin`), not the `verifyWith` value in the receipt (`verifyDeletionReceipt(proof, standbyClientId)`). Afterwards `GET /enrollments/{did}` returns `404`. The standby keeps only a one-way hash of the DID to say it once held an enrollment.
+   Verify with the key (matching `kid`) in the `jwks` of the standby's client metadata, using the client ID the app already trusts for this standby (`standbyClientId` from `begin`), not the `verifyWith` value in the receipt (`verifyDeletionReceipt(proof, {standbyClientId, did, standbyPds})`, which also checks the receipt names the DID just removed). Afterwards `GET /enrollments/{did}` returns `404`. The standby keeps only a one-way hash of the DID and a timestamp (a record that an enrollment once existed; it does not block a later one).
 
 A deletion receipt proves the standby deleted its files. It cannot prove it kept no other copy (see [Limits](#limits)).
 
@@ -163,7 +163,7 @@ What `run` does (each step is saved and a failed run resumes where it stopped wi
 6. **Space.** Creates the member's `profile` Space with the old app list mapped to this home's app IDs (an app not registered here is reported in `skippedApps`), uploads each blob (CID checked) right before the records, writes the records.
 7. **Credentials for the app.** Seals `{did, handle, password, pds}` to the delivery key given at enrollment.
 
-`abort` works only before step 4: it signs a PLC operation that restores the identity's original signing key (saved in step 1), deletes the half-made account and returns the enrollment to `active`. After step 4 the identity points at the standby and the only way is forward (`run` again). The member's recovery key can also undo any of these operations for 72 hours. `abort` is not exercised in the lab.
+`abort` works only before step 4 (it checks the PLC entry, not only its own notes, and refuses if the identity already points at the standby): it signs a PLC operation that restores the identity's original signing key (saved in step 1), deletes the half-made account and returns the enrollment to `active`. After step 4 the identity points at the standby and the only way is forward (`run` again). The member's recovery key can also undo any of these operations for 72 hours. `abort` is not exercised in the lab.
 
 The app then:
 
@@ -180,7 +180,7 @@ Every other app finds the profile by resolving the DID: the PLC entry now names 
 
 * The standby cannot silently take an identity: its key ranks below the member's key, so the app can override any standby operation for 72 hours (proved in the lab), and the app should read the PLC log regularly (`standbyOperations`).
 * A member, or an app acting for one, can enrol a DID it does not control only as a pending record: `complete` succeeds only when the standby's key is on the PLC entry, which needs a rotation key.
-* The standby fetches the primary PDS address from the DID document. It accepts HTTPS to public addresses only, and checks the address at connection time rather than only before it, so neither an internal address nor a name that changes its answer reaches an internal service. Every response from a primary is read with a size cap (16 MiB for JSON, 64 MiB per blob and for the public repository; at most 2000 records, 100 blobs and 256 MiB of media per member).
+* The standby fetches the primary PDS address from the DID document. It accepts HTTPS to public addresses only, and checks the address at connection time rather than only before it, so neither an internal address nor a name that changes its answer reaches an internal service. Every response from a primary is read with a size cap (16 MiB for JSON, 64 MiB per blob and for the public repository; at most 2000 records and 16 MiB of record data, 100 blobs and 256 MiB of media per member; a host that pages without end or answers too slowly is cut off).
 * Rotation keys and takeover secrets are written to the standby's database wrapped with `ODP_STANDBY_KEY_SECRET` (AES-256-GCM, scrypt). The service refuses to start without it. The service still must be treated as holding keys that can rewrite its enrolled members' PLC entries; give it its own host user, disk encryption and no shell access for apps.
 * The app's bearer token is server-side only, like the partner feed token.
 * Media bytes are written only after their SHA-256 matches their CID.

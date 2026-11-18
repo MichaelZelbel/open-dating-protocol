@@ -10,6 +10,7 @@ const MAX_REPO_BYTES = 64 * 1024 * 1024
 const MAX_RECORDS = 2000
 const MAX_BLOBS = 100
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024
+const MAX_RECORD_BYTES = 16 * 1024 * 1024
 
 const networkError = error => error.name === 'TimeoutError' || error.name === 'TypeError' || error.status >= 500
 
@@ -52,6 +53,7 @@ async function syncLocked(ctx, did, { force, allowPending, activate }) {
     }
     const dir = store.dir(did)
     const records = (await reader.records(MAX_RECORDS)).map(({ collection, rkey, value }) => ({ collection, rkey, value }))
+    if (Buffer.byteLength(JSON.stringify(records)) > MAX_RECORD_BYTES) throw new Error('The records in the Space exceed the standby size limit')
     const wanted = await reader.blobCids(MAX_BLOBS)
     const held = new Map()
     try { for (const item of readCopy(dir).manifest.blobs) held.set(item.cid, item) } catch {}

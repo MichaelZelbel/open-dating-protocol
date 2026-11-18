@@ -68,8 +68,17 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
   const dir = `${live}.takeover`
   if (!fs.existsSync(dir)) {
     // Copy aside and rename, so an interrupted copy is never mistaken for a snapshot.
-    fs.rmSync(`${dir}.partial`, { recursive: true, force: true })
-    fs.cpSync(live, `${dir}.partial`, { recursive: true })
+    // A sync that was already running can still swap the live directory for a moment, so retry.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        fs.rmSync(`${dir}.partial`, { recursive: true, force: true })
+        fs.cpSync(live, `${dir}.partial`, { recursive: true })
+        break
+      } catch (error) {
+        if (attempt === 4) throw error
+        await new Promise(resolve => setTimeout(resolve, 500))
+      }
+    }
     fs.renameSync(`${dir}.partial`, dir)
   }
   const { records, manifest } = readCopy(dir)
@@ -135,16 +144,20 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
 
   if (!done('identity')) {
     const recommended = await jfetch(xrpc(config.pds, 'com.atproto.identity.getRecommendedDidCredentials'), { headers: auth })
+    const current = await plcDocument(config.plcUrl, did)
+    // The operation may already have been accepted by a run that stopped before saving.
+    if (new URL(pdsEndpoint(current)).origin !== new URL(config.publicPds).origin) {
     log('PLC: pointing the identity at this home')
     await updatePlc(config.plcUrl, did, signer, data => ({
       ...data,
       // Existing rotation keys keep their rank, so the member's own key stays first. The new
       // PDS refuses to activate unless its own rotation key is on the entry; it goes last.
-      rotationKeys: [...data.rotationKeys, ...recommended.rotationKeys.filter(key => !data.rotationKeys.includes(key))],
+      rotationKeys: ceilingChecked([...data.rotationKeys, ...recommended.rotationKeys.filter(key => !data.rotationKeys.includes(key))]),
       verificationMethods: recommended.verificationMethods,
       alsoKnownAs: recommended.alsoKnownAs,
       services: recommended.services,
     }))
+    }
     save({ step: 'identity' })
   }
   if (!done('activated')) {
@@ -171,6 +184,12 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
   return { ...result, sealedCredentials: undefined }
 }
 
+// A PLC entry holds at most ten rotation keys; fail clearly before sending the operation.
+function ceilingChecked(keys) {
+  if (keys.length > 10) throw new HttpError(409, 'The PLC entry would exceed ten rotation keys; remove unused keys with the member recovery key first', 'TooManyKeys')
+  return keys
+}
+
 // Undo a takeover that stopped before the identity moved: give the identity back its
 // original signing key, remove the half-made account, and make the enrollment active again.
 // Once the identity points here (step `identity` or later) the only way is forward.
@@ -179,7 +198,12 @@ export async function abortTakeover(ctx, did) {
   const e = store.get(did)
   if (!e || e.status !== 'takeover-running') throw new HttpError(409, 'No unfinished takeover for this identity', 'NotRunning')
   const state = e.takeover_state ? JSON.parse(e.takeover_state) : { step: 'start' }
-  if (['identity', 'activated', 'restored'].includes(state.step)) throw new HttpError(409, 'The identity already moved here; resume with run instead', 'TooLate')
+  // Trust the PLC entry over the saved step: the identity operation may have been accepted
+  // just before the process stopped.
+  const doc = await plcDocument(config.plcUrl, did)
+  if (['identity', 'activated', 'restored'].includes(state.step) || new URL(pdsEndpoint(doc)).origin === new URL(config.publicPds).origin) {
+    throw new HttpError(409, 'The identity already moved here; resume with run instead', 'TooLate')
+  }
   if (state.originalSigningKey) {
     const signer = await keypairFromHex(unwrapSecret(config.keySecret, e.rotation_key))
     await updatePlc(config.plcUrl, did, signer, data => ({ ...data, verificationMethods: { ...data.verificationMethods, atproto: state.originalSigningKey } }))
@@ -187,7 +211,7 @@ export async function abortTakeover(ctx, did) {
   if (state.attempted || ['account', 'public'].includes(state.step)) {
     await jfetch(xrpc(config.pds, 'com.atproto.admin.deleteAccount'), { headers: { authorization: basic(config.adminPassword) }, body: { did } }).catch(() => {})
   }
-  fs.rmSync(`${store.dir(did)}.takeover`, { recursive: true, force: true })
+  for (const leftover of [`${store.dir(did)}.takeover`, `${store.dir(did)}.takeover.partial`]) fs.rmSync(leftover, { recursive: true, force: true })
   store.update(did, { status: 'active', takeover_state: null })
   return { aborted: true, signingKeyRestored: Boolean(state.originalSigningKey) }
 }

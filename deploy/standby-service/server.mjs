@@ -70,7 +70,10 @@ export function createService(config = loadConfig()) {
     if (!registry.some(app => app.id === appId)) throw new HttpError(409, 'This app is not registered at this home', 'AppNotRegistered')
     const rotation = await newRotationKey()
     await withLock(did, async () => {
-    if (store.get(did)) { destroyCopy(store.dir(did)); store.remove(did) }
+    // The authoritative test: another call may have changed this row while the checks above ran.
+    const current = store.get(did)
+    if (current && !(current.status === 'pending' && current.app_id === appId)) throw new HttpError(409, 'This identity already has a standby enrollment here', 'AlreadyEnrolled')
+    if (current) { destroyCopy(store.dir(did)); store.remove(did) }
     store.insert({
       did, app_id: appId, status: 'pending', rotation_key: wrapSecret(config.keySecret, rotation.hex), rotation_did: rotation.did,
       recovery_key: recoveryKey, delivery_jwk: JSON.stringify(delivery), shared_apps: JSON.stringify(sharedAppIds),
@@ -97,7 +100,7 @@ export function createService(config = loadConfig()) {
       throw new HttpError(502, `First copy failed: ${error.message}`, 'FirstSyncFailed')
     }
     const fresh = store.get(e.did)
-    if (fresh?.status !== 'active') throw new HttpError(409, 'The enrollment expired; begin again', 'Expired')
+    if (fresh?.status !== 'active') throw new HttpError(409, 'The enrollment did not become active (it expired, was replaced, or the identity already lives here)', 'NotActive')
     return statusOf(fresh)
   }
 

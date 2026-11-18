@@ -56,7 +56,7 @@ export async function openReader({ pds, did, space, key, clientId, kem, guard = 
   const headers = async () => (await createSpaceSigHeaders({
     authorization: `Atproto-Space-Credential ${grant.credential}`, audience: did, keypair,
   })).headers
-  const get = async (method, query, raw, maxBytes) => jfetch(xrpc(pds, method, { space, repo: did, ...query }), { headers: await headers(), raw, maxBytes, guard })
+  const get = async (method, query, raw, maxBytes) => jfetch(xrpc(pds, method, { space, repo: did, ...query }), { headers: await headers(), raw, maxBytes, guard, timeout: raw ? 120000 : 20000 })
   return {
     // The host answers a commit request only with a MAC, so ask for one. The revision in
     // the body is a hint that decides whether to fetch more; the records are fetched anyway.
@@ -70,24 +70,26 @@ export async function openReader({ pds, did, space, key, clientId, kem, guard = 
     async records(max) {
       const out = []
       let cursor
-      do {
+      for (let pages = 0; ; pages += 1) {
         const page = await get('com.atproto.space.listRecords', { limit: '100', ...(cursor ? { cursor } : {}) })
         out.push(...page.records)
         if (out.length > max) throw new HttpError(413, `The Space holds more than ${max} records`)
+        if (!page.cursor) return out
+        if (page.cursor === cursor || pages >= Math.ceil(max / 100) + 2) throw new HttpError(502, 'The host does not stop paging')
         cursor = page.cursor
-      } while (cursor)
-      return out
+      }
     },
     async blobCids(max) {
       const out = []
       let cursor
-      do {
+      for (let pages = 0; ; pages += 1) {
         const page = await get('com.atproto.space.listBlobs', { limit: '100', ...(cursor ? { cursor } : {}) })
         out.push(...page.cids)
         if (out.length > max) throw new HttpError(413, `The Space references more than ${max} blobs`)
+        if (!page.cursor) return out
+        if (page.cursor === cursor || pages >= Math.ceil(max / 100) + 2) throw new HttpError(502, 'The host does not stop paging')
         cursor = page.cursor
-      } while (cursor)
-      return out
+      }
     },
     blob: (cid, maxBytes) => get('com.atproto.space.getBlob', { cid }, true, maxBytes),
   }
