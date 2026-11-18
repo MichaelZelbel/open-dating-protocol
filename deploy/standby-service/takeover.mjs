@@ -105,9 +105,7 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
     save({ step: 'identity' })
   }
   if (!done('activated')) {
-    await jfetch(xrpc(config.pds, 'com.atproto.server.activateAccount'), { headers: auth, body: {}, method: 'POST' }).catch(error => {
-      if (error.status !== 400) throw error
-    })
+    await jfetch(xrpc(config.pds, 'com.atproto.server.activateAccount'), { headers: auth, body: {}, method: 'POST' })
     save({ step: 'activated' })
   }
   if (!done('restored')) {
