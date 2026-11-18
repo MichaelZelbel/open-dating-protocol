@@ -67,19 +67,31 @@ function guardedRequest(url, { method, headers, payload, timeout }) {
     // An IP address in the URL skips name resolution, so it has to be checked here.
     const host = new URL(url).hostname.replace(/^\[|\]$/g, '')
     if (net.isIP(host) && isBlocked(host, net.isIP(host))) return reject(new HttpError(400, 'The primary home resolves to a non-public address'))
+    const timeoutError = () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+    let request
     // `timeout` below is an idle timeout; this is the total deadline for the whole exchange.
-    const deadline = setTimeout(() => request.destroy(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })), timeout)
-    const request = https.request(url, {
-      method, headers: Object.fromEntries(headers), timeout,
-      lookup: (hostname, options, callback) => dns.lookup(hostname, { ...options, all: false }).then(({ address, family }) => {
-        if (isBlocked(address, family)) throw new HttpError(400, 'The primary home resolves to a non-public address')
-        return callback(null, address, family)
-      }).catch(callback),
-    }, response => resolve({
-      ok: response.statusCode >= 200 && response.statusCode < 300, status: response.statusCode,
-      headers: new Headers(Object.entries(response.headers).filter(([, v]) => typeof v === 'string')), body: response,
-    }))
-    request.on('timeout', () => request.destroy(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })))
+    const deadline = setTimeout(() => request?.destroy(timeoutError()), timeout)
+    try {
+      request = https.request(url, {
+        method, headers: Object.fromEntries(headers), timeout,
+        lookup: (hostname, options, callback) => dns.lookup(hostname, { ...options, all: false }).then(({ address, family }) => {
+          if (isBlocked(address, family)) throw new HttpError(400, 'The primary home resolves to a non-public address')
+          return callback(null, address, family)
+        }).catch(callback),
+      }, response => {
+        try {
+          resolve({
+            ok: response.statusCode >= 200 && response.statusCode < 300, status: response.statusCode,
+            headers: new Headers(Object.entries(response.headers).filter(([, v]) => typeof v === 'string')), body: response,
+          })
+        } catch (error) { response.destroy(); reject(error) }
+      })
+    } catch (error) {
+      // https.request rejects some header values synchronously.
+      clearTimeout(deadline)
+      return reject(error)
+    }
+    request.on('timeout', () => request.destroy(timeoutError()))
     request.on('error', error => { clearTimeout(deadline); reject(error) })
     request.on('close', () => clearTimeout(deadline))
     request.end(payload)

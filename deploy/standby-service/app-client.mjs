@@ -22,7 +22,7 @@ export async function addStandbyKey({ plcUrl, did, recoveryKeypair, standbyKey, 
   return updatePlc(plcUrl, did, recoveryKeypair, data => {
     if (!data.rotationKeys.includes(recoveryKeypair.did())) throw new Error('The recovery key is not a rotation key')
     const kept = data.rotationKeys.filter(key => !replace.includes(key) && key !== standbyKey)
-    if (kept.length + 1 > 10) throw new Error('A PLC entry holds at most ten rotation keys')
+    if (kept.length + 1 > 5) throw new Error('A PLC entry holds at most five rotation keys')
     return { ...data, rotationKeys: [...kept, standbyKey] }
   })
 }

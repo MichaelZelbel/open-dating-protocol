@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { HttpError, assertPublicHttps, b64u, jfetch, unwrapSecret, wrapSecret } from './common.mjs'
+import { HttpError, assertPublicHttps, b64u, contentDigest, jfetch, unwrapSecret, wrapSecret } from './common.mjs'
 import { keypairFromHex, newRotationKey, pdsEndpoint, plcData, plcDocument, updatePlc } from './plc.mjs'
 import { seal } from './seal.mjs'
 import { DATING_SPACE, ownerSpace } from './space-read.mjs'
@@ -39,6 +39,8 @@ export async function takeoverPlan(ctx, did, { force = false } = {}) {
   const resuming = e.status === 'takeover-running'
   if (!resuming && new URL(pdsEndpoint(doc)).origin === new URL(config.publicPds).origin) throw new HttpError(409, 'The identity already lives on this home', 'AlreadyHere')
   if (!data.rotationKeys.includes(e.rotation_did)) throw new HttpError(409, 'This standby no longer holds a rotation key for the identity', 'KeyMissing')
+  // The takeover appends this home's own PDS key; refuse now rather than half-way through.
+  if (!resuming && data.rotationKeys.length >= MAX_ROTATION_KEYS) throw new HttpError(409, `The PLC entry already holds ${MAX_ROTATION_KEYS} rotation keys; remove an unused one with the member recovery key first`, 'TooManyKeys')
   const reachable = resuming ? false : await primaryReachable(ctx, e)
   if (reachable && !force) throw new HttpError(409, 'The primary home answers its health check; refusing to take over (use force only if it is broken)', 'PrimaryAlive')
   const registry = (await jfetch(`${config.accountsOrigin}/v1/apps`)).apps
@@ -73,6 +75,9 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
       try {
         fs.rmSync(`${dir}.partial`, { recursive: true, force: true })
         fs.cpSync(live, `${dir}.partial`, { recursive: true })
+        // A sync swapping the directory mid-copy can mix two generations without an error.
+        const copied = readCopy(`${dir}.partial`)
+        if (contentDigest(copied.records) !== copied.manifest.digest || copied.manifest.blobs.some(b => !fs.existsSync(path.join(`${dir}.partial`, 'blobs', b.cid)))) throw new Error('The copy changed while it was snapshotted')
         break
       } catch (error) {
         if (attempt === 4) throw error
@@ -147,16 +152,16 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
     const current = await plcDocument(config.plcUrl, did)
     // The operation may already have been accepted by a run that stopped before saving.
     if (new URL(pdsEndpoint(current)).origin !== new URL(config.publicPds).origin) {
-    log('PLC: pointing the identity at this home')
-    await updatePlc(config.plcUrl, did, signer, data => ({
-      ...data,
-      // Existing rotation keys keep their rank, so the member's own key stays first. The new
-      // PDS refuses to activate unless its own rotation key is on the entry; it goes last.
-      rotationKeys: ceilingChecked([...data.rotationKeys, ...recommended.rotationKeys.filter(key => !data.rotationKeys.includes(key))]),
-      verificationMethods: recommended.verificationMethods,
-      alsoKnownAs: recommended.alsoKnownAs,
-      services: recommended.services,
-    }))
+      log('PLC: pointing the identity at this home')
+      await updatePlc(config.plcUrl, did, signer, data => ({
+        ...data,
+        // Existing rotation keys keep their rank, so the member's own key stays first. The new
+        // PDS refuses to activate unless its own rotation key is on the entry; it goes last.
+        rotationKeys: ceilingChecked([...data.rotationKeys, ...recommended.rotationKeys.filter(key => !data.rotationKeys.includes(key))]),
+        verificationMethods: recommended.verificationMethods,
+        alsoKnownAs: recommended.alsoKnownAs,
+        services: recommended.services,
+      }))
     }
     save({ step: 'identity' })
   }
@@ -180,13 +185,15 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
     restored: state.restored, skippedApps: plan.skippedApps, sealedRecords: sealed, copyRev: manifest.rev, copySyncedAt: manifest.syncedAt,
   }
   store.update(did, { status: 'taken-over', takeover_result: JSON.stringify(result), takeover_state: null })
+  fs.rmSync(dir, { recursive: true, force: true })
   log(`Takeover complete: ${did} now lives at ${config.publicPds} as ${handle}`)
   return { ...result, sealedCredentials: undefined }
 }
 
-// A PLC entry holds at most ten rotation keys; fail clearly before sending the operation.
+// A PLC entry holds at most five rotation keys (@did-plc/lib rejects more); fail clearly before sending the operation.
+const MAX_ROTATION_KEYS = 5
 function ceilingChecked(keys) {
-  if (keys.length > 10) throw new HttpError(409, 'The PLC entry would exceed ten rotation keys; remove unused keys with the member recovery key first', 'TooManyKeys')
+  if (keys.length > MAX_ROTATION_KEYS) throw new HttpError(409, `The PLC entry would exceed ${MAX_ROTATION_KEYS} rotation keys; remove unused keys with the member recovery key first`, 'TooManyKeys')
   return keys
 }
 
@@ -209,7 +216,13 @@ export async function abortTakeover(ctx, did) {
     await updatePlc(config.plcUrl, did, signer, data => ({ ...data, verificationMethods: { ...data.verificationMethods, atproto: state.originalSigningKey } }))
   }
   if (state.attempted || ['account', 'public'].includes(state.step)) {
-    await jfetch(xrpc(config.pds, 'com.atproto.admin.deleteAccount'), { headers: { authorization: basic(config.adminPassword) }, body: { did } }).catch(() => {})
+    try {
+      await jfetch(xrpc(config.pds, 'com.atproto.admin.deleteAccount'), { headers: { authorization: basic(config.adminPassword) }, body: { did } })
+    } catch (error) {
+      // An account that was never created is fine; anything else must stop the abort, or the
+      // forgotten password would make the next run unable to sign in to the surviving account.
+      if (error.status !== 404 && !/not found/i.test(error.message)) throw error
+    }
   }
   for (const leftover of [`${store.dir(did)}.takeover`, `${store.dir(did)}.takeover.partial`]) fs.rmSync(leftover, { recursive: true, force: true })
   store.update(did, { status: 'active', takeover_state: null })

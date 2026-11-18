@@ -6,6 +6,8 @@ import { HttpError, jfetch } from './common.mjs'
 export const DATING_SPACE = 'com.opendatingprotocol.datingSpace'
 export const ownerSpace = did => `at://${did}/space/${DATING_SPACE}/profile`
 export const clientMetadataUrl = origin => `${origin}/v1/standby/client-metadata.json`
+// A host may return fewer than `limit` items per page, so the page ceiling is generous; the item caps do the real bounding.
+const MAX_PAGES = 200
 const xrpc = (base, method, query = {}) => `${base}/xrpc/${method}?${new URLSearchParams(query)}`
 
 export function newAttestationKey(kid) {
@@ -75,7 +77,7 @@ export async function openReader({ pds, did, space, key, clientId, kem, guard = 
         out.push(...page.records)
         if (out.length > max) throw new HttpError(413, `The Space holds more than ${max} records`)
         if (!page.cursor) return out
-        if (page.cursor === cursor || pages >= Math.ceil(max / 100) + 2) throw new HttpError(502, 'The host does not stop paging')
+        if (page.cursor === cursor || !page.records.length || pages >= MAX_PAGES) throw new HttpError(502, 'The host does not stop paging')
         cursor = page.cursor
       }
     },
@@ -87,7 +89,7 @@ export async function openReader({ pds, did, space, key, clientId, kem, guard = 
         out.push(...page.cids)
         if (out.length > max) throw new HttpError(413, `The Space references more than ${max} blobs`)
         if (!page.cursor) return out
-        if (page.cursor === cursor || pages >= Math.ceil(max / 100) + 2) throw new HttpError(502, 'The host does not stop paging')
+        if (page.cursor === cursor || !page.cids.length || pages >= MAX_PAGES) throw new HttpError(502, 'The host does not stop paging')
         cursor = page.cursor
       }
     },
