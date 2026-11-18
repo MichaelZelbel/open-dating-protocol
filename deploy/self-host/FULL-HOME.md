@@ -1,30 +1,59 @@
 # Complete independent ODP home
 
-This installer is for a **fresh dedicated Ubuntu 24.04 server** with Docker and Compose, Node 24 or later, Caddy, Python 3, OpenSSL, `setfacl`, `curl`, `tar`, `flock`, and systemd. Ports 80 and 443 must be free. An existing web server needs a separate proxy integration; this command refuses to replace one.
+For people who want to run their own node. You need a **fresh server running Ubuntu 24.04** (the installer also has a Debian 12 path, but only Ubuntu 24.04 has been run end to end), a domain you control, a mail account for sending, and the dating app whose adult check your home will trust. You do not install anything else first: the command below installs Docker, Node 24, Caddy and every other tool it needs, then the home itself.
 
 It installs one pinned Spaces-capable AT Protocol PDS, a private ODP dating Space authority, a neutral invite/admission/change-feed service, an HTTPS proxy with account-handle certificates, 16 MiB private media, five-minute health checks and automatic restarts, daily consistent local backups, and an optional command for ten fictional example identities. It does not create a second independent home or an off-host backup destination. The pinned Spaces implementation is alpha and its eventual beta migration still needs testing.
 
-## Prepare the operator-owned identity and trusted partner
+## The path: server, DNS, one command, answers
 
-On a trusted operator computer, generate a recovery key with Node 24. The file holds the **private** key. Put it in your encrypted vault and keep it off the PDS host. Only copy the printed public `did:key` into the server configuration.
+1. **Get a fresh server** with a public IPv4 address and ports 80 and 443 open to the internet. An existing web server on 80/443 makes the installer stop; use a dedicated machine.
+2. **Point DNS at it**, three A records: `pds.example.org`, `*.pds.example.org` (the wildcard; account handles live under it) and `accounts.example.org`. The installer checks these and tells you exactly which one is missing, so you can also do this while it waits.
+3. **Run one command** as root, from a copy of this repository (if `git` is missing, run `sudo apt-get install -y git` or download the repository archive from GitHub; the installer itself installs git for later runs):
+
+   ```sh
+   git clone https://github.com/MichaelZelbel/open-dating-protocol.git
+   sudo bash open-dating-protocol/deploy/self-host/install-home.sh
+   ```
+
+4. **Answer the questions.** It asks for the two DNS names, the name members see, a contact email, the sender address, the SMTP server, user and password, and the dating app's id, web address and age-check address. Everything else it creates itself: the PDS, admin and signing secrets, the authority password, and, unless you supply one, the shared key your dating app must accept.
+
+Before installing the home it checks everything that lives outside the server, and lists every problem at once:
+
+- **DNS**: each of the three names must resolve to this server.
+- **Mail**: it connects to the SMTP server and signs in (it sends nothing). It also warns when the sender domain has no SPF record. It cannot prove delivery to a real inbox: send one real password reset before announcing the home.
+- **Dating app**: its address must resolve, and its HTTPS age-check endpoint must answer, and must reject a made-up login token (HTTP 401 or 403). It cannot prove the endpoint accepts a real user or that the app already has the shared key; that is the app's own setup.
+
+When something is missing it prints `MISSING` lines naming the record, mail setting or address to fix, then waits; press Enter to check again. Your answers are saved to `/root/odp-home.env` (mode 600; or back into the settings file you named), so rerunning the same command continues where it stopped and is safe at any time: installed tools, secrets and the running home are reused, never replaced.
+
+### The recovery key
+
+The home's account identities sit on the public PLC registry, and the recovery key is the only thing that can take them back if the server is lost or attacked, so its **private half must not live on the server**. The installer's default: it creates the key, shows it **once** on screen, you store it in a password manager or vault, you type `saved`, and it is erased (it only ever touched memory-backed `/dev/shm`). The server keeps just the public `did:key`. The cost is that the key is on this server's screen and in your terminal's scrollback for a moment, so run it in a trusted terminal and clear it after. If you prefer, create the key on a computer you trust (`node deploy/authority-service/create-recovery-key.mjs /secure/location/key.json`) and give the installer only its public `did:key` (`--recovery-did`). Losing the private key does not break the home; it only means you cannot recover the identities without it.
+
+### Unattended installs
+
+Every answer can be a flag or an environment variable instead (`install-home.sh --help` lists them; sudo drops your environment, so use `sudo -E` or `sudo ODP_PDS_HOST=... bash ...`), and `--non-interactive` makes the command fail with the full list of missing answers instead of asking. A recovery key is required: pass `--recovery-did did:key:...`, or `--print-recovery-key-once` to create one and print it once into the command output (so keep that output out of shared logs). Example:
 
 ```sh
-cd deploy/authority-service
-npm ci --omit=dev --ignore-scripts
-node create-recovery-key.mjs /secure/location/odp-authority-recovery.json
+sudo bash deploy/self-host/install-home.sh --non-interactive \
+  --pds-host pds.example.org --contact-email admin@example.org \
+  --smtp-url 'smtps://user:password@smtp.example.org:465/' \
+  --partner-id first-client --partner-origin https://app.example.org \
+  --partner-verify-url https://app.example.org/odp/verify-adult \
+  --recovery-did did:key:z...
 ```
 
-Set up a real adult eligibility service. It must verify its own signed-in user and age/consent from trusted server data, not a browser claim. For an `http-adult` adapter, ODP calls its HTTPS `verifyUrl` with the user's `Authorization: Bearer` token and `X-ODP-Partner-Key`. It must return `{ "subject": "stable-client-user-id", "age": 18, "emailConfirmed": true, "adultConfirmed": true, "consent": true }` or a higher age. Another supported choice is `supabase-adult`, with the Supabase URL, public key, and service key in the partner JSON. Partner IDs are distinct, and the same AT DID can be verified through several clients.
+The dating app must verify its own signed-in user and age/consent from trusted server data, not a browser claim. For an `http-adult` adapter, ODP calls its HTTPS `verifyUrl` with the user's `Authorization: Bearer` token and `X-ODP-Partner-Key`. It must return `{ "subject": "stable-client-user-id", "age": 18, "emailConfirmed": true, "adultConfirmed": true, "consent": true }` or a higher age. The key to configure in the app is generated for you and printed at the end of a successful run; it is always in `/root/odp-partners.json` (mode 600). Several apps, or the `supabase-adult` adapter, go in a JSON file passed as `--partners-file` (format: `partners.example.json`; mode 600). Partner IDs are distinct, and the same AT DID can be verified through several clients. `ODP_HOME_APP_ID` (`--home-app-id`) is the partner that handles requests without an explicit `X-ODP-Client`; it is `cherishly` when present, otherwise the sole partner, and stays fixed once written.
 
-On the new server, copy `home.example.env` to `/root/odp-home.env` and `partners.example.json` to `/root/odp-partners.json`, fill in real values, and set both files to owner root and mode 600. URL-encode special characters in SMTP credentials. Keep this configuration and all generated private files out of Git. Point `pds.example.org`, `*.pds.example.org`, and `accounts.example.org` DNS A records to this server. Set up and verify the SMTP sender domain before inviting users.
+The old way still works: fill a copy of `home.example.env` and `partners.example.json`, set mode 600, and run `sudo bash deploy/self-host/install-home.sh /root/odp-home.env`. The installer rewrites that file with the values it generated; a copy of your original stays beside it as `*.before-installer`.
 
-Set `ODP_HOME_NAME` for the name shown by this PDS and `ODP_HOME_APP_ID` for the partner that handles requests without an explicit `X-ODP-Client`. The installer uses `cherishly` when that partner is present and otherwise uses the sole partner when there is one. A home with several partners and no Cherishly entry needs an explicit default. This setting stays fixed once a home has written its admission configuration.
+The installer refuses an existing unrelated PDS, occupied ports (80, 443, 31342), weak placeholders and incomplete partner policy, before it installs Docker, Node, Caddy or the home (only small base tools such as Python and curl come first). It does not rotate a recovery key or overwrite another service's web routes. To install only the prerequisites, run `sudo bash deploy/self-host/install-home.sh --prerequisites-only`.
 
-```sh
-sudo bash deploy/self-host/install-home.sh /root/odp-home.env
-```
+### What gets installed, and how it is trusted
 
-The command refuses an existing unrelated PDS, occupied ports, missing dependencies, weak placeholders, and incomplete partner policy. It can be rerun with the same authority identity. It does not rotate a recovery key or overwrite another service's web routes.
+- **Docker Engine and the Compose plugin** from Docker's official apt repository. The repository key is accepted only if it carries Docker's published fingerprint (`9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88`).
+- **Caddy** from Caddy's official apt repository, key pinned the same way (`6576 0C51 EDEA 2017 CEA2 CA15 155B 6D79 CA56 EA34`). The package's own web service is switched off; ODP runs a dedicated `odp-caddy` service.
+- **Node 24** from the official nodejs.org tarball of one fixed version, installed only if its SHA-256 matches the value pinned in `install-prerequisites.sh`. `install-pds.sh --verify-source` pins the upstream PDS installer the same way. Pins change only through a reviewed change.
+- Python 3, acl, curl, OpenSSL, xz and DNS tools from the distribution.
 
 The Space URI is in root-only `/etc/open-dating-protocol/space.json`. The public account endpoint is `https://accounts.example.org`; clients read `/v1/config`, then call `/v1/invites` and `/v1/admit` with `X-ODP-Client: <partner-id>` and their own verified bearer token. The user proves their AT DID with a PDS-signed delegation token. A partner's root-only feed token is at `/etc/open-dating-protocol/partner-<id>-feed-token`; its server can poll `/v1/space/changes` and request `/v1/space/credential`. Do not expose that token in a browser.
 

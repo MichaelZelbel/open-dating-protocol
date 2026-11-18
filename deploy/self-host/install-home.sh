@@ -1,44 +1,238 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-usage(){ echo 'Usage: sudo bash deploy/self-host/install-home.sh /root/odp-home.env'; }
-if [[ "${1:-}" == '--help' ]]; then usage; exit 0; fi
-[[ "${EUID:-$(id -u)}" -eq 0 && $# -eq 1 && -f "$1" ]] || { usage >&2; exit 2; }
-home_config="$(realpath "$1")"
-[[ "$(stat -c %u:%a "$home_config")" == 0:600 ]] || { echo 'Home config must be root-owned, mode 600.' >&2; exit 1; }
-# The root-owned operator configuration is the explicit input.
-# shellcheck disable=SC1090
-source "$home_config"
-: "${ODP_PDS_HOST:?}" "${ODP_ACCOUNTS_HOST:?}" "${ODP_CONTACT_EMAIL:?}" "${ODP_EMAIL_FROM:?}"
-: "${ODP_SMTP_URL:?}" "${ODP_AUTHORITY_PASSWORD:?}" "${ODP_AUTHORITY_RECOVERY_DID:?}" "${ODP_PARTNERS_FILE:?}"
-ODP_PDS_PORT="${ODP_PDS_PORT:-31338}"
-ODP_AUTHORITY_EMAIL="${ODP_AUTHORITY_EMAIL:-$ODP_CONTACT_EMAIL}"
-ODP_HOME_APP_ID="${ODP_HOME_APP_ID:-}"
-ODP_HOME_NAME="${ODP_HOME_NAME:-Open Dating Protocol}"
-export ODP_LAB_PLC_NETWORK ODP_LAB_PLC_HOST_URL
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-domain='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
-email='^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
-[[ "$ODP_PDS_HOST" =~ $domain && "$ODP_ACCOUNTS_HOST" =~ $domain && "$ODP_PDS_HOST" != "$ODP_ACCOUNTS_HOST" ]] || exit 2
-[[ "$ODP_CONTACT_EMAIL" =~ $email && "$ODP_AUTHORITY_EMAIL" =~ $email && "$ODP_EMAIL_FROM" =~ $email ]] || exit 2
-[[ "$ODP_SMTP_URL" =~ ^smtps?:// && ${#ODP_AUTHORITY_PASSWORD} -ge 32 && "$ODP_AUTHORITY_PASSWORD" != replace-with* ]] || exit 2
-[[ "$ODP_AUTHORITY_RECOVERY_DID" =~ ^did:key:z[A-Za-z0-9]{20,}$ ]] || { echo 'Use a real public did:key recovery DID.' >&2; exit 2; }
-[[ ${#ODP_HOME_NAME} -le 80 && "$ODP_HOME_NAME" != *[[:cntrl:]]* ]] || {
-  echo 'Use a short, single-line name for the home.' >&2; exit 2;
+self_host="$source_dir/deploy/self-host"
+default_settings=/root/odp-home.env
+default_partners=/root/odp-partners.json
+
+usage() {
+  cat <<'EOF'
+Install a complete Open Dating Protocol home on a fresh Ubuntu 24.04 (or Debian 12) server.
+
+  sudo bash deploy/self-host/install-home.sh
+
+Run it with no arguments and it asks what it needs: the two DNS names, a contact email,
+the mail account for sending, and the dating app whose adult check it should trust. It
+installs Docker, Node, Caddy and everything else itself, creates every secret it can, checks
+that DNS, the mail account and the app's age-check endpoint really work, and starts the home.
+
+Unattended runs pass the same answers as flags or ODP_* environment variables:
+  --pds-host H            ODP_PDS_HOST           name of the account server, e.g. pds.example.org
+  --accounts-host H       ODP_ACCOUNTS_HOST      name of the invite/admission service (default accounts.<domain>)
+  --home-name N           ODP_HOME_NAME          name shown to members (default "Open Dating Protocol")
+  --contact-email E       ODP_CONTACT_EMAIL      operator contact address
+  --email-from E          ODP_EMAIL_FROM         sender of reset and invite mail (default no-reply@<domain>)
+  --smtp-url URL          ODP_SMTP_URL           smtps://user:password@host:465/ (URL-encode special characters)
+  --authority-email E     ODP_AUTHORITY_EMAIL    account email of the dating Space authority (default: contact)
+  --recovery-did DID      ODP_AUTHORITY_RECOVERY_DID   public did:key of a recovery key you made elsewhere
+  --print-recovery-key-once   generate the recovery key here, print it once at the end of the
+                              questions, never store it (for unattended runs without --recovery-did)
+  --partner-id ID --partner-origin URL --partner-verify-url URL [--partner-secret S]
+                          ODP_PARTNER_ID / _ORIGIN / _VERIFY_URL / _SECRET   one trusted app (secret is
+                          generated when omitted and shown at the end)
+  --partners-file F       ODP_PARTNERS_FILE      JSON for several apps or the Supabase adapter (see partners.example.json)
+  --home-app-id ID        ODP_HOME_APP_ID        default app (cherishly, or the only one)
+  --pds-port N            ODP_PDS_PORT           local PDS port (default 31338)
+  --server-ip IP          this server's public address, when it cannot be detected
+  --non-interactive       never ask; fail listing every missing answer
+  --skip-dns-check  --skip-smtp-check  --skip-partner-check    skip one outside check (not advised)
+  --prerequisites-only    install Docker, Node, Caddy and the rest, then stop
+
+An existing settings file in the old format still works:
+  sudo bash deploy/self-host/install-home.sh /root/odp-home.env
+Answers are saved to /root/odp-home.env (mode 600), or back into the settings file you gave,
+so rerunning the command reuses them (name the same file again in that case).
+EOF
 }
-bash "$source_dir/deploy/self-host/check-home-port.sh" "$ODP_PDS_PORT"
-if [[ -n "${ODP_LAB_PLC_NETWORK:-}" || -n "${ODP_LAB_PLC_HOST_URL:-}" ]]; then
-  [[ "${ODP_LAB_PLC_NETWORK:-}" == 'odp-spaces-alpha-safe-net' &&
-     "${ODP_LAB_PLC_HOST_URL:-}" =~ ^http://127\.0\.0\.1:[0-9]+$ &&
-     "$(docker network inspect --format '{{.Internal}}' odp-spaces-alpha-safe-net 2>/dev/null)" == true ]] || {
-    echo 'Private PLC test hook requires the isolated ODP lab network and loopback PLC bridge.' >&2; exit 2;
-  }
+
+# The installers below rely on ordinary file modes (a private umask once made npm create a
+# node_modules directory the service user could not read).
+umask 022
+die() { printf '%s\n' "$1" >&2; exit "${2:-1}"; }
+log() { printf '==> %s\n' "$*"; }
+
+# ---- arguments: flags beat environment variables beat the settings file --------------------
+declare -A given=()
+for name in ODP_PDS_HOST ODP_ACCOUNTS_HOST ODP_HOME_NAME ODP_CONTACT_EMAIL ODP_EMAIL_FROM ODP_SMTP_URL \
+  ODP_AUTHORITY_EMAIL ODP_AUTHORITY_RECOVERY_DID ODP_AUTHORITY_PASSWORD ODP_PARTNER_ID ODP_PARTNER_ORIGIN \
+  ODP_PARTNER_VERIFY_URL ODP_PARTNER_SECRET ODP_PARTNERS_FILE ODP_HOME_APP_ID ODP_PDS_PORT ODP_SERVER_IP; do
+  [[ -z "${!name:-}" ]] || given[$name]="${!name}"
+done
+settings_file=''
+non_interactive=false; prerequisites_only=false; print_key_once=false
+skip_dns=false; skip_smtp=false; skip_partner=false
+while (($#)); do
+  flag="$1"
+  value_flag() { [[ -n "$2" ]] || die "Missing value for $flag." 2; given[$1]="$2"; }
+  case "$flag" in
+    --help|-h) usage; exit 0 ;;
+    --pds-host) value_flag ODP_PDS_HOST "${2:-}"; shift 2 ;;
+    --accounts-host) value_flag ODP_ACCOUNTS_HOST "${2:-}"; shift 2 ;;
+    --home-name) value_flag ODP_HOME_NAME "${2:-}"; shift 2 ;;
+    --contact-email) value_flag ODP_CONTACT_EMAIL "${2:-}"; shift 2 ;;
+    --email-from) value_flag ODP_EMAIL_FROM "${2:-}"; shift 2 ;;
+    --smtp-url) value_flag ODP_SMTP_URL "${2:-}"; shift 2 ;;
+    --authority-email) value_flag ODP_AUTHORITY_EMAIL "${2:-}"; shift 2 ;;
+    --recovery-did) value_flag ODP_AUTHORITY_RECOVERY_DID "${2:-}"; shift 2 ;;
+    --partner-id) value_flag ODP_PARTNER_ID "${2:-}"; shift 2 ;;
+    --partner-origin) value_flag ODP_PARTNER_ORIGIN "${2:-}"; shift 2 ;;
+    --partner-verify-url) value_flag ODP_PARTNER_VERIFY_URL "${2:-}"; shift 2 ;;
+    --partner-secret) value_flag ODP_PARTNER_SECRET "${2:-}"; shift 2 ;;
+    --partners-file) value_flag ODP_PARTNERS_FILE "${2:-}"; shift 2 ;;
+    --home-app-id) value_flag ODP_HOME_APP_ID "${2:-}"; shift 2 ;;
+    --pds-port) value_flag ODP_PDS_PORT "${2:-}"; shift 2 ;;
+    --server-ip) value_flag ODP_SERVER_IP "${2:-}"; shift 2 ;;
+    --print-recovery-key-once) print_key_once=true; shift ;;
+    --non-interactive|--yes|-y) non_interactive=true; shift ;;
+    --skip-dns-check) skip_dns=true; shift ;;
+    --skip-smtp-check) skip_smtp=true; shift ;;
+    --skip-partner-check) skip_partner=true; shift ;;
+    --prerequisites-only) prerequisites_only=true; shift ;;
+    -*) usage >&2; exit 2 ;;
+    *) [[ -z "$settings_file" ]] || { usage >&2; exit 2; }; settings_file="$1"; shift ;;
+  esac
+done
+[[ "${EUID:-$(id -u)}" -eq 0 ]] || { usage >&2; die 'Run this installer with sudo.' 2; }
+
+if $prerequisites_only; then exec bash "$self_host/install-prerequisites.sh"; fi
+
+log 'Installing the base tools (Python 3, curl, OpenSSL).'
+bash "$self_host/install-prerequisites.sh" --base-only
+
+# ---- settings file -------------------------------------------------------------------------
+if [[ -z "$settings_file" && -f "$default_settings" ]]; then
+  settings_file="$default_settings"
+  log "Reusing the answers saved in $default_settings."
 fi
-[[ -f "$ODP_PARTNERS_FILE" && "$(stat -c %u:%a "$ODP_PARTNERS_FILE")" == 0:600 ]] || { echo 'Partners JSON must be root-owned, mode 600.' >&2; exit 1; }
+if [[ -n "$settings_file" ]]; then
+  [[ -f "$settings_file" ]] || die "Settings file not found: $settings_file" 2
+  settings_file="$(realpath "$settings_file")"
+  [[ "$(stat -c %u:%a "$settings_file")" == 0:600 ]] || die 'Home config must be root-owned, mode 600.'
+  # The root-owned operator configuration is an explicit input.
+  # shellcheck disable=SC1090
+  source "$settings_file"
+fi
+for name in "${!given[@]}"; do printf -v "$name" '%s' "${given[$name]}"; done
+export ODP_LAB_PLC_NETWORK ODP_LAB_PLC_HOST_URL
+
 config=/etc/open-dating-protocol
 pds=/opt/open-dating-protocol-pds
 app=/opt/open-dating-protocol-admission
 data=/var/lib/open-dating-protocol
+
+# ---- questions -----------------------------------------------------------------------------
+interactive=false
+if ! $non_interactive && [[ -t 0 && -t 1 ]]; then interactive=true; fi
+missing=()
+domain='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
+email='^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
+
+# ask VAR LABEL DEFAULT REGEX HINT FLAG [secret]
+ask() {
+  local var="$1" label="$2" def="$3" re="$4" hint="$5" flag="$6" secret="${7:-}" reply
+  [[ -z "${!var:-}" ]] || return 0
+  if ! $interactive; then
+    if [[ -n "$def" ]]; then printf -v "$var" '%s' "$def"; else missing+=("$flag ($var)"); fi
+    return 0
+  fi
+  while :; do
+    if [[ -n "$secret" ]]; then read -r -s -p "$label: " reply; echo; else
+      read -r -p "$label${def:+ [$def]}: " reply; fi
+    reply="${reply:-$def}"
+    if [[ -n "$reply" && ( -z "$re" || "$reply" =~ $re ) ]]; then printf -v "$var" '%s' "$reply"; return 0; fi
+    echo "  $hint"
+  done
+}
+
+ask ODP_PDS_HOST 'Name of the account server (DNS name you control, e.g. pds.example.org)' '' "$domain" \
+  'Use a full lower-case domain name.' --pds-host
+pds_default=''
+if [[ -n "${ODP_PDS_HOST:-}" && "$ODP_PDS_HOST" =~ $domain ]]; then
+  if [[ "$ODP_PDS_HOST" == pds.*.* ]]; then pds_default="accounts.${ODP_PDS_HOST#pds.}"; else pds_default=""; fi
+fi
+ask ODP_ACCOUNTS_HOST 'Name of the invite and admission service' "$pds_default" "$domain" \
+  'Use a full lower-case domain name, different from the account server.' --accounts-host
+ask ODP_HOME_NAME 'Name members see for this home' 'Open Dating Protocol' '^[^[:cntrl:]]{1,80}$' \
+  'Use a short, single-line name.' --home-name
+ask ODP_CONTACT_EMAIL 'Operator contact email' '' "$email" 'Use an email address.' --contact-email
+mail_domain="${ODP_CONTACT_EMAIL:-}"; mail_domain="${mail_domain#*@}"
+ask ODP_EMAIL_FROM 'Sender address for password-reset and invite mail' "no-reply@${mail_domain:-}" "$email" \
+  'Use an email address.' --email-from
+if [[ -z "${ODP_SMTP_URL:-}" ]] && $interactive; then
+  echo 'Mail account the home sends through (any SMTP provider; the home cannot reset passwords without it).'
+  ask _smtp_host 'SMTP server name (e.g. smtp.example.org)' '' '^[A-Za-z0-9.-]+$' 'Enter a host name.' --smtp-url
+  ask _smtp_port 'SMTP port (465 = implicit TLS, 587 = STARTTLS)' 465 '^[0-9]{1,5}$' 'Enter a port number.' --smtp-url
+  ask _smtp_user 'SMTP user name' '' '' 'Enter the user name.' --smtp-url
+  ask _smtp_pass 'SMTP password (not shown)' '' '' 'Enter the password.' --smtp-url secret
+  export _smtp_host _smtp_port _smtp_user _smtp_pass
+  ODP_SMTP_URL="$(python3 - <<'PY'
+import os, urllib.parse
+host, port, user, password = (os.environ[k] for k in ('_smtp_host', '_smtp_port', '_smtp_user', '_smtp_pass'))
+scheme = 'smtps' if port == '465' else 'smtp'
+print(f"{scheme}://{urllib.parse.quote(user, safe='')}:{urllib.parse.quote(password, safe='')}@{host}:{port}/")
+PY
+)"
+  unset _smtp_pass _smtp_host _smtp_port _smtp_user
+fi
+[[ -n "${ODP_SMTP_URL:-}" ]] || missing+=('--smtp-url (ODP_SMTP_URL)')
+ODP_AUTHORITY_EMAIL="${ODP_AUTHORITY_EMAIL:-${ODP_CONTACT_EMAIL:-}}"
+ODP_PDS_PORT="${ODP_PDS_PORT:-31338}"
+ODP_HOME_APP_ID="${ODP_HOME_APP_ID:-}"
+
+# One trusted dating app, asked or taken from flags; several apps need a partners file.
+partner_secret_generated=''
+export ODP_PARTNER_ID ODP_PARTNER_ORIGIN ODP_PARTNER_VERIFY_URL ODP_PARTNER_SECRET
+if [[ -z "${ODP_PARTNERS_FILE:-}" ]]; then
+  ODP_PARTNERS_FILE="$default_partners"
+  if [[ ! -f "$default_partners" ]]; then
+    if [[ -z "${ODP_PARTNER_ID:-}" ]] && $interactive; then
+      echo 'The dating app whose adult check this home trusts. It must expose an HTTPS endpoint that'
+      echo 'verifies its own signed-in user is an adult (see FULL-HOME.md). More apps can be added later.'
+    fi
+    ask ODP_PARTNER_ID 'Short id for that app (lower case, e.g. first-client)' '' '^[a-z][a-z0-9-]{1,40}$' \
+      'Start with a letter; letters, digits and dashes only.' --partner-id
+    ask ODP_PARTNER_ORIGIN 'App web address (https://...)' '' '^https://[^/[:space:]]+$' \
+      'Use an https:// address without a path.' --partner-origin
+    ask ODP_PARTNER_VERIFY_URL 'App adult-check endpoint (https://...)' '' '^https://[^[:space:]]+$' \
+      'Use the full https:// address of the endpoint.' --partner-verify-url
+    if [[ -z "${ODP_PARTNER_SECRET:-}" ]]; then
+      ODP_PARTNER_SECRET="$(openssl rand -hex 32)"; partner_secret_generated=yes
+    fi
+    if ((${#missing[@]} == 0)); then
+      python3 - "$default_partners" <<'PY'
+import json, os, sys
+partner = {'type': 'http-adult', 'origin': os.environ['ODP_PARTNER_ORIGIN'],
+           'verifyUrl': os.environ['ODP_PARTNER_VERIFY_URL'], 'secret': os.environ['ODP_PARTNER_SECRET']}
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, 'w') as handle:
+    json.dump({os.environ['ODP_PARTNER_ID']: partner}, handle, indent=2); handle.write('\n')
+PY
+    fi
+  else
+    [[ -z "${ODP_PARTNER_ID:-}" ]] || die "$default_partners already exists; pass --partners-file or remove it before giving --partner-id." 2
+    log "Using the trusted app configuration already in $default_partners."
+  fi
+fi
+
+if ((${#missing[@]})); then
+  printf 'Missing answers (give them as flags or environment variables, or run without --non-interactive):\n' >&2
+  printf '  %s\n' "${missing[@]}" >&2
+  exit 2
+fi
+
+# ---- validation of what was given ----------------------------------------------------------
+[[ "$ODP_PDS_HOST" =~ $domain && "$ODP_ACCOUNTS_HOST" =~ $domain && "$ODP_PDS_HOST" != "$ODP_ACCOUNTS_HOST" ]] ||
+  die 'The account server and the admission service need two different, full domain names.' 2
+[[ "$ODP_CONTACT_EMAIL" =~ $email && "$ODP_AUTHORITY_EMAIL" =~ $email && "$ODP_EMAIL_FROM" =~ $email ]] ||
+  die 'Contact, authority and sender need to be email addresses.' 2
+[[ "$ODP_SMTP_URL" =~ ^smtps?:// ]] || die 'The SMTP address must start with smtp:// or smtps://.' 2
+[[ ${#ODP_HOME_NAME} -le 80 && "$ODP_HOME_NAME" != *[[:cntrl:]]* ]] ||
+  die 'Use a short, single-line name for the home.' 2
+[[ -f "$ODP_PARTNERS_FILE" && "$(stat -c %u:%a "$ODP_PARTNERS_FILE")" == 0:600 ]] ||
+  die 'Partners JSON must be root-owned, mode 600.'
+bash "$self_host/check-home-port.sh" "$ODP_PDS_PORT"
+
 current_home_app=''
 if [[ -f "$config/admission.env" ]]; then
   current_home_app="$(sed -n 's/^ODP_HOME_APP_ID=//p' "$config/admission.env")"
@@ -69,19 +263,53 @@ for name,partner in partners.items():
 print(home_app)
 PY
 )"
-for command in docker npm node caddy python3 systemctl curl setfacl useradd; do
-  command -v "$command" >/dev/null || { echo "Missing $command" >&2; exit 1; }
-done
-[[ "$(node -p 'process.versions.node.split(".")[0]')" -ge 24 ]] || { echo 'Node 24 or newer is required.' >&2; exit 1; }
 if [[ -n "$current_home_app" && "$current_home_app" != "$ODP_HOME_APP_ID" ]]; then
   echo 'Existing home app differs; changing it requires reconciling profile sharing policies.' >&2; exit 1
 fi
+
+# The authority password and recovery identity belong to a home once created.
+if [[ -z "${ODP_AUTHORITY_PASSWORD:-}" ]]; then
+  if [[ -f "$config/authority.env" ]]; then
+    ODP_AUTHORITY_PASSWORD="$(sed -n 's/^ODP_SPACE_AUTHORITY_PASSWORD=//p' "$config/authority.env")"
+  else
+    ODP_AUTHORITY_PASSWORD="$(openssl rand -hex 32)"
+  fi
+fi
+if [[ -z "${ODP_AUTHORITY_RECOVERY_DID:-}" && -f "$config/authority.env" ]]; then
+  ODP_AUTHORITY_RECOVERY_DID="$(sed -n 's/^ODP_SPACE_AUTHORITY_RECOVERY_DID=//p' "$config/authority.env")"
+fi
+[[ ${#ODP_AUTHORITY_PASSWORD} -ge 32 && "$ODP_AUTHORITY_PASSWORD" != replace-with* ]] ||
+  die 'The authority password must be at least 32 characters and not a placeholder.' 2
 if [[ -f "$config/authority.env" ]]; then
   [[ "$(sed -n 's/^ODP_SPACE_AUTHORITY_PASSWORD=//p' "$config/authority.env")" == "$ODP_AUTHORITY_PASSWORD" &&
-     "$(sed -n 's/^ODP_SPACE_AUTHORITY_RECOVERY_DID=//p' "$config/authority.env")" == "$ODP_AUTHORITY_RECOVERY_DID" ]] || {
+     "$(sed -n 's/^ODP_SPACE_AUTHORITY_RECOVERY_DID=//p' "$config/authority.env")" == "${ODP_AUTHORITY_RECOVERY_DID:-}" ]] || {
     echo 'Existing authority credentials differ; use the explicit recovery/rotation procedure.' >&2; exit 1;
   }
 fi
+
+save_target="${settings_file:-$default_settings}"
+if [[ -n "$settings_file" && "$settings_file" != "$default_settings" && ! -e "$settings_file.before-installer" ]]; then
+  cp -p "$settings_file" "$settings_file.before-installer"  # the operator's own file, kept as written
+fi
+save_settings() {
+  local old_umask; old_umask="$(umask)"; umask 077
+  {
+    echo '# Written by install-home.sh. Root only. Rerun the installer to reuse these answers.'
+    for name in ODP_PDS_HOST ODP_ACCOUNTS_HOST ODP_HOME_NAME ODP_CONTACT_EMAIL ODP_EMAIL_FROM ODP_SMTP_URL \
+      ODP_AUTHORITY_EMAIL ODP_AUTHORITY_PASSWORD ODP_PARTNERS_FILE ODP_PDS_PORT ODP_HOME_APP_ID ODP_SERVER_IP; do
+      [[ -z "${!name:-}" ]] || printf '%s=%q\n' "$name" "${!name}"
+    done
+    [[ -z "${ODP_AUTHORITY_RECOVERY_DID:-}" ]] || printf 'ODP_AUTHORITY_RECOVERY_DID=%q\n' "$ODP_AUTHORITY_RECOVERY_DID"
+    for name in ODP_LAB_PLC_NETWORK ODP_LAB_PLC_HOST_URL; do
+      [[ -z "${!name:-}" ]] || printf '%s=%q\n' "$name" "${!name}"
+    done
+  } >"$save_target.new"
+  chmod 0600 "$save_target.new"; mv "$save_target.new" "$save_target"
+  umask "$old_umask"
+}
+save_settings
+
+# ---- refusals that must happen before anything is installed ---------------------------------
 if ! systemctl is-active --quiet odp-caddy.service; then
   python3 - <<'PY'
 import socket
@@ -99,6 +327,81 @@ with socket.socket() as sock:
     except OSError: raise SystemExit('Account service port 31342 is occupied')
 PY
 fi
+
+# ---- what must exist outside this server ----------------------------------------------------
+export ODP_SMTP_URL  # read from the environment by the check, never from its command line
+preflight_args=(--pds-host "$ODP_PDS_HOST" --accounts-host "$ODP_ACCOUNTS_HOST"
+  --email-from "$ODP_EMAIL_FROM" --partners-file "$ODP_PARTNERS_FILE")
+[[ -z "${ODP_SERVER_IP:-}" ]] || preflight_args+=(--server-ip "$ODP_SERVER_IP")
+$skip_dns && preflight_args+=(--skip-dns)
+$skip_smtp && preflight_args+=(--skip-smtp)
+$skip_partner && preflight_args+=(--skip-partners)
+log 'Checking DNS, the mail account and the dating app (before Docker, Node, Caddy or the home are installed).'
+until python3 "$self_host/home-preflight.py" "${preflight_args[@]}"; do
+  $interactive || die 'Set up the items marked MISSING above, then run this installer again; your answers are saved.'
+  read -r -p 'Fix them, then press Enter to check again (Ctrl-C stops; your answers are saved): ' _
+  resolvectl flush-caches >/dev/null 2>&1 || true  # a negative DNS answer may still be cached
+done
+
+# ---- the recovery key: its private half never stays on this server --------------------------
+shown_key=''
+cleanup_key() { [[ -z "$shown_key" ]] || { shred -u "$shown_key" 2>/dev/null || rm -f "$shown_key"; shown_key=''; }; }
+trap cleanup_key EXIT
+if [[ -z "${ODP_AUTHORITY_RECOVERY_DID:-}" ]]; then
+  generate=false
+  if $interactive; then
+    cat <<'EOF'
+
+The recovery key
+  Your home's account identities are anchored on a public registry. If this server is ever lost or
+  attacked, only the holder of the recovery key can take them back. Its secret half must NOT stay
+  on this server. Two ways:
+    1) Make it here: this installer creates it, shows it ONCE, you put it in a password manager
+       or vault, and it is erased from the server. Only the public part is kept here.
+    2) Bring your own: you already made one elsewhere and paste its public did:key (starts did:key:z).
+EOF
+    read -r -p 'Choose 1 or 2 [1]: ' choice
+    until [[ "${choice:-1}" == 1 || "${choice:-1}" == 2 ]]; do read -r -p 'Please type 1 or 2: ' choice; done
+    if [[ "${choice:-1}" == 2 ]]; then
+      ask ODP_AUTHORITY_RECOVERY_DID 'Public recovery did:key' '' '^did:key:z[A-Za-z0-9]{20,}$' 'It starts with did:key:z.' --recovery-did
+    else generate=true; fi
+  elif $print_key_once; then generate=true
+  else
+    die 'Give --recovery-did <public did:key> (made elsewhere), or --print-recovery-key-once to create one here and print it once.' 2
+  fi
+  if $generate; then
+    [[ -d /dev/shm && -w /dev/shm ]] || die 'No memory-backed storage (/dev/shm) to hold the key; use --recovery-did instead.'
+    shown_key="$(mktemp -u /dev/shm/odp-recovery.XXXXXXXX)"
+    ODP_AUTHORITY_RECOVERY_DID="$(python3 "$self_host/make-recovery-key.py" "$shown_key")"
+    echo
+    echo '================ SAVE THIS RECOVERY KEY NOW. IT IS SHOWN ONCE AND ERASED. ================'
+    cat "$shown_key"
+    echo '==========================================================================================='
+    if $interactive; then
+      reply=''
+      until [[ "$reply" == 'saved' ]]; do read -r -p "Type 'saved' once it is stored somewhere other than this server: " reply; done
+    fi
+    cleanup_key
+    echo "Recovery key erased from this server. Its public part is $ODP_AUTHORITY_RECOVERY_DID"
+  fi
+fi
+[[ "$ODP_AUTHORITY_RECOVERY_DID" =~ ^did:key:z[A-Za-z0-9]{20,}$ ]] || die 'Use a real public did:key recovery DID.' 2
+save_settings
+
+# ---- everything this server lacks -----------------------------------------------------------
+bash "$self_host/install-prerequisites.sh"
+if [[ -n "${ODP_LAB_PLC_NETWORK:-}" || -n "${ODP_LAB_PLC_HOST_URL:-}" ]]; then
+  [[ "${ODP_LAB_PLC_NETWORK:-}" == 'odp-spaces-alpha-safe-net' &&
+     "${ODP_LAB_PLC_HOST_URL:-}" =~ ^http://127\.0\.0\.1:[0-9]+$ &&
+     "$(docker network inspect --format '{{.Internal}}' odp-spaces-alpha-safe-net 2>/dev/null)" == true ]] || {
+    echo 'Private PLC test hook requires the isolated ODP lab network and loopback PLC bridge.' >&2; exit 2;
+  }
+fi
+for command in docker npm node caddy python3 systemctl curl setfacl useradd; do
+  command -v "$command" >/dev/null || { echo "Missing $command" >&2; exit 1; }
+done
+[[ "$(node -p 'process.versions.node.split(".")[0]')" -ge 24 ]] || { echo 'Node 24 or newer is required.' >&2; exit 1; }
+
 if [[ -f "$config/pds.env" ]]; then
   [[ "$(sed -n 's/^PDS_HOSTNAME=//p' "$config/pds.env")" == "$ODP_PDS_HOST" ]] || { echo 'Existing PDS hostname differs.' >&2; exit 1; }
   [[ "$(sed -n 's/^PDS_LOCAL_PORT=//p' "$config/deploy.env")" == "$ODP_PDS_PORT" ]] || { echo 'Existing PDS local port differs.' >&2; exit 1; }
@@ -246,3 +549,28 @@ systemctl restart odp-caddy.service
 systemctl is-active --quiet odp-caddy.service
 echo 'Complete ODP home installed: PDS, dating Space authority, admission/feed, TLS proxy, health and local backups.'
 echo "The Space URI is stored in $config/space.json; partner feed tokens are root-only in $config."
+
+# ---- the end of the run: what answers, and what only the operator can still do --------------
+echo
+echo 'Local health checks'
+echo "  account server  $(curl --silent --fail --max-time 5 "http://127.0.0.1:${ODP_PDS_PORT}/xrpc/_health")"
+echo "  admission API   $(curl --silent --fail --max-time 5 http://127.0.0.1:31342/health)"
+if [[ "$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 "http://127.0.0.1:31340/?domain=${ODP_PDS_HOST}")" == 200 ]]; then
+  echo '  certificate permission service approves the account server name'
+fi
+echo 'Public HTTPS'
+if curl --silent --fail --max-time 30 "https://${ODP_PDS_HOST}/xrpc/_health" >/dev/null 2>&1; then
+  echo "  https://${ODP_PDS_HOST} answers with a valid certificate"
+else
+  echo "  https://${ODP_PDS_HOST} does not answer yet. Caddy requests the certificate on the first visit;"
+  echo '  this needs the DNS records to point here and ports 80 and 443 open to the internet.'
+fi
+if [[ -n "$partner_secret_generated" ]]; then
+  echo
+  echo "Configure the app '${ODP_PARTNER_ID}' with this shared key. This home sends it in the X-ODP-Partner-Key header"
+  echo "when it calls the app's age-check endpoint, and the app must reject calls without it (also stored in $ODP_PARTNERS_FILE):"
+  echo "  X-ODP-Partner-Key: ${ODP_PARTNER_SECRET}"
+fi
+echo
+echo 'Still yours to do: send one real password-reset email before announcing the home, and set up the'
+echo 'off-host encrypted backup (install-offsite-sender.sh / install-offsite-receiver.sh on another machine).'
