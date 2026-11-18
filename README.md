@@ -27,6 +27,7 @@ Two independently operated PDS hosts would give people a choice of where to keep
 - [Complete home installer](deploy/self-host/FULL-HOME.md): fresh server to running home with one command, for people who want to run their own node.
 - [Durable self-host setup](deploy/self-host/README.md): the PDS installer and production authority/account-service overlay, with health recovery, backups, neutral mail, a separate reverse proxy, and an optional loader for ten clearly fictional example identities.
 - [Cherishly connection contract](docs/CHERISHLY-SPACES.md): account invitations, membership, Space access and change feed.
+- [Standby homes](docs/STANDBY-HOME.md): a live copy of a member's profile on a second home, and takeover if the primary home is lost.
 - [Account migration](docs/ACCOUNT-MIGRATION.md): tested private Space export/import, media and user-held recovery key sequence.
 - [Upstream PDS guide](docs/HOSTING.md) and [wrapper](install/install-pds.sh): the official standard PDS installer for a fresh Linux server with free ports 80/443.
 - [Disposable Spaces alpha lab](docs/SPACES-ALPHA.md): a small local test container, separate from the durable setup.
