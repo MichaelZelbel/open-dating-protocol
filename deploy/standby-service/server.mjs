@@ -1,0 +1,215 @@
+import { createPrivateKey, sign } from 'node:crypto'
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import { HttpError, appIdPattern, didPattern, jfetch, stable, unwrapSecret, wrapSecret } from './common.mjs'
+import { loadConfig } from './config.mjs'
+import { handleOf, newRotationKey, pdsEndpoint, plcData, plcDocument } from './plc.mjs'
+import { checkDeliveryKey } from './seal.mjs'
+import { clientMetadata, clientMetadataUrl, openReader, ownerSpace } from './space-read.mjs'
+import { openStore, destroyCopy, readCopy, sealedNames } from './store.mjs'
+import { startPolling, syncEnrollment } from './sync.mjs'
+
+const PENDING_TTL_MS = 24 * 3600 * 1000
+const SEALED_MAX = 256 * 1024
+const keyPattern = /^did:key:z[1-9A-HJ-NP-Za-km-z]{20,120}$/
+
+export function createService(config = loadConfig()) {
+  const store = openStore(config.dataDir)
+  const ctx = { config, store }
+  const clientId = clientMetadataUrl(config.accountsOrigin)
+
+  const requireApp = req => {
+    const header = req.headers.authorization ?? ''
+    const appId = header.startsWith('Bearer ') ? store.app(header.slice(7)) : null
+    if (!appId) throw new HttpError(401, 'A registered app token is required', 'Unauthorized')
+    return appId
+  }
+  const owned = (req, did) => {
+    const appId = requireApp(req)
+    if (!didPattern.test(did)) throw new HttpError(400, 'Invalid identity', 'BadRequest')
+    const e = store.get(did)
+    // The same answer for "missing" and "someone else's" so an app cannot probe for members.
+    if (!e || e.app_id !== appId) throw new HttpError(404, 'No enrollment for this identity', 'NotEnrolled')
+    return e
+  }
+  const keyInPlc = async e => {
+    try { return (await plcData(config.plcUrl, e.did)).rotationKeys.includes(e.rotation_did) } catch { return null }
+  }
+  async function statusOf(e) {
+    const manifestOf = () => { try { return readCopy(store.dir(e.did)).manifest } catch { return null } }
+    return {
+      did: e.did, status: e.status, standbyPds: config.publicPds, standbyClientId: clientId,
+      rotationKey: e.rotation_did, keyInPlc: await keyInPlc(e),
+      enrolledAt: e.activated_at, lastSyncedAt: e.last_synced_at, lastCheckedAt: e.last_checked_at, spaceRev: e.last_rev,
+      copy: { records: e.record_count, blobs: e.blob_count, bytes: e.byte_count, digest: e.digest, collections: manifestOf()?.records?.map(r => `${r.collection}/${r.rkey}`) },
+      sealed: sealedNames(store.dir(e.did)),
+      primary: { reachable: e.fail_count === 0, unreachableSince: e.primary_down_since, consecutiveFailures: e.fail_count, lastError: e.last_error },
+    }
+  }
+  function signReceipt(payload) {
+    const key = createPrivateKey({ key: config.attestationKey.privateJwk, format: 'jwk' })
+    const signature = sign('sha256', Buffer.from(stable(payload)), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url')
+    return { receipt: payload, signature, kid: config.attestationKey.kid, verifyWith: clientId }
+  }
+
+  async function begin(appId, input) {
+    const { did, recoveryKey, deliveryKey, sharedAppIds = [] } = input ?? {}
+    if (!didPattern.test(did ?? '') || !keyPattern.test(recoveryKey ?? '')) throw new HttpError(400, 'did and recoveryKey are required', 'BadRequest')
+    if (!Array.isArray(sharedAppIds) || sharedAppIds.length > 32 || sharedAppIds.some(id => !appIdPattern.test(id))) throw new HttpError(400, 'Invalid sharedAppIds', 'BadRequest')
+    let delivery
+    try { delivery = checkDeliveryKey(deliveryKey) } catch (error) { throw new HttpError(400, error.message, 'BadRequest') }
+    const existing = store.get(did)
+    if (existing && !(existing.status === 'pending' && existing.app_id === appId)) throw new HttpError(409, 'This identity already has a standby enrollment here', 'AlreadyEnrolled')
+    const doc = await plcDocument(config.plcUrl, did)
+    const data = await plcData(config.plcUrl, did)
+    pdsEndpoint(doc)
+    if (!data.rotationKeys.includes(recoveryKey)) throw new HttpError(400, 'recoveryKey is not a rotation key of this identity', 'BadRecoveryKey')
+    const registry = (await jfetch(`${config.accountsOrigin}/v1/apps`)).apps
+    if (!registry.some(app => app.id === appId)) throw new HttpError(409, 'This app is not registered at this home', 'AppNotRegistered')
+    if (existing) store.remove(did)
+    const rotation = await newRotationKey()
+    store.insert({
+      did, app_id: appId, status: 'pending', rotation_key: wrapSecret(config.keySecret, rotation.hex), rotation_did: rotation.did,
+      recovery_key: recoveryKey, delivery_jwk: JSON.stringify(delivery), shared_apps: JSON.stringify(sharedAppIds),
+      handle: handleOf(doc), primary_pds: pdsEndpoint(doc), created_at: Date.now(),
+    })
+    return {
+      did, rotationKey: rotation.did, standbyClientId: clientId, standbyPds: config.publicPds,
+      expiresAt: Date.now() + PENDING_TTL_MS, space: ownerSpace(did),
+      next: 'Add rotationKey after your recovery key on the PLC entry, allow standbyClientId in the Space policy, then call complete.',
+    }
+  }
+
+  async function complete(e) {
+    if (e.status === 'active') return statusOf(e)
+    if (e.status !== 'pending') throw new HttpError(409, `Enrollment is ${e.status}`, 'BadState')
+    const data = await plcData(config.plcUrl, e.did)
+    const mine = data.rotationKeys.indexOf(e.rotation_did)
+    const theirs = data.rotationKeys.indexOf(e.recovery_key)
+    if (mine < 0) throw new HttpError(409, 'The standby rotation key is not on the PLC entry yet', 'KeyNotInPlc')
+    if (theirs < 0 || theirs > mine) throw new HttpError(409, 'The standby key must rank below the member recovery key', 'WrongRank')
+    try { await syncEnrollment(ctx, e, { force: true }) } catch (error) {
+      if (error.code === 'NotAllowedReader') throw new HttpError(409, `Allow ${clientId} in the Space policy first`, 'NotAllowedReader')
+      throw new HttpError(502, `First copy failed: ${error.message}`, 'FirstSyncFailed')
+    }
+    store.update(e.did, { status: 'active', activated_at: Date.now() })
+    return statusOf(store.get(e.did))
+  }
+
+  async function remove(e) {
+    if (e.status === 'taken-over' || e.status === 'takeover-running') throw new HttpError(409, 'A takeover is in progress or complete', 'BadState')
+    const inPlc = await keyInPlc(e)
+    if (inPlc !== false) throw new HttpError(409, 'Remove the standby rotation key from the PLC entry first', 'KeyStillInPlc')
+    let readerAccess = 'removed'
+    try {
+      const doc = await plcDocument(config.plcUrl, e.did)
+      await openReader({ pds: pdsEndpoint(doc), did: e.did, space: ownerSpace(e.did), key: config.attestationKey, clientId })
+      throw new HttpError(409, `Remove ${clientId} from the Space policy first`, 'StillAllowedReader')
+    } catch (error) {
+      if (error instanceof HttpError && error.code === 'StillAllowedReader') throw error
+      if (error.code !== 'NotAllowedReader') readerAccess = 'unverified-primary-unreachable'
+    }
+    const deleted = destroyCopy(store.dir(e.did))
+    store.remove(e.did)
+    store.recordRemoval(e.did)
+    return signReceipt({ did: e.did, removedAt: new Date().toISOString(), standby: config.publicPds, deleted, keyRemovedFromPlc: true, readerAccess })
+  }
+
+  async function route(req, res) {
+    const url = new URL(req.url, 'http://127.0.0.1')
+    const p = url.pathname
+    if (req.method === 'GET' && p === '/v1/standby/client-metadata.json') return [200, clientMetadata(config.accountsOrigin, `${config.homeName} standby`, config.attestationKey.publicJwk)]
+    if (req.method === 'GET' && p === '/v1/standby/health') { store.db.prepare('SELECT 1').get(); return [200, { ok: true }] }
+    if (req.method === 'GET' && p === '/v1/standby/config') {
+      return [200, { protocol: 1, homeName: config.homeName, standbyPds: config.publicPds, clientId, pollSeconds: config.pollSeconds }]
+    }
+    let body = {}
+    if (req.method === 'POST' || req.method === 'PUT') {
+      let text = ''
+      for await (const chunk of req) { text += chunk; if (text.length > SEALED_MAX + 4096) throw new HttpError(413, 'Request too large', 'TooLarge') }
+      try { body = text ? JSON.parse(text) : {} } catch { throw new HttpError(400, 'Invalid JSON', 'BadRequest') }
+    }
+    if (req.method === 'POST' && p === '/v1/standby/enrollments/begin') return [200, await begin(requireApp(req), body)]
+    const m = /^\/v1\/standby\/enrollments\/(did:plc:[a-z2-7]{24})(?:\/([a-z-]+)(?:\/([a-z0-9-]{1,64}))?)?$/.exec(p)
+    if (!m) throw new HttpError(404, 'Not found', 'NotFound')
+    const [, did, action, name] = m
+    const e = owned(req, did)
+    if (!action && req.method === 'GET') return [200, await statusOf(e)]
+    if (action === 'complete' && req.method === 'POST') return [200, await complete(e)]
+    if (action === 'sync' && req.method === 'POST') {
+      if (e.status !== 'active') throw new HttpError(409, `Enrollment is ${e.status}`, 'BadState')
+      try { await syncEnrollment(ctx, e) } catch (error) { if (error.code !== 'NotAllowedReader') throw new HttpError(502, error.message, 'SyncFailed') }
+      return [200, await statusOf(store.get(did))]
+    }
+    if (action === 'settings' && req.method === 'PUT') {
+      const ids = body.sharedAppIds
+      if (!Array.isArray(ids) || ids.length > 32 || ids.some(id => !appIdPattern.test(id))) throw new HttpError(400, 'Invalid sharedAppIds', 'BadRequest')
+      store.update(did, { shared_apps: JSON.stringify(ids) })
+      return [200, await statusOf(store.get(did))]
+    }
+    if (action === 'sealed' && name) {
+      if (e.status !== 'active') throw new HttpError(409, `Enrollment is ${e.status}`, 'BadState')
+      const file = path.join(store.dir(did), 'sealed', `${name}.json`)
+      if (req.method === 'PUT') {
+        if (body.sealed?.v !== 1 || JSON.stringify(body.sealed).length > SEALED_MAX) throw new HttpError(400, 'A sealed object under 256 KiB is required', 'BadRequest')
+        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+        fs.writeFileSync(file, JSON.stringify(body.sealed), { mode: 0o600 })
+        return [200, { name, stored: true }]
+      }
+      if (req.method === 'GET') {
+        if (!fs.existsSync(file)) throw new HttpError(404, 'No such sealed record', 'NotFound')
+        return [200, { name, sealed: JSON.parse(fs.readFileSync(file, 'utf8')) }]
+      }
+      if (req.method === 'DELETE') { fs.rmSync(file, { force: true }); return [200, { name, deleted: true }] }
+    }
+    if (action === 'remove' && req.method === 'POST') return [200, await remove(e)]
+    if (action === 'takeover' && req.method === 'GET') {
+      if (e.status !== 'taken-over') throw new HttpError(409, 'No completed takeover for this identity', 'NotTakenOver')
+      const result = JSON.parse(e.takeover_result)
+      const dir = store.dir(did)
+      const sealed = Object.fromEntries(sealedNames(dir).map(n => [n, JSON.parse(fs.readFileSync(path.join(dir, 'sealed', `${n}.json`), 'utf8'))]))
+      return [200, { ...result, sealed }]
+    }
+    if (action === 'takeover' && name === 'ack' && req.method === 'POST') {
+      if (e.status !== 'taken-over') throw new HttpError(409, 'No completed takeover for this identity', 'NotTakenOver')
+      const deleted = destroyCopy(store.dir(did))
+      store.remove(did)
+      store.recordRemoval(did)
+      return [200, { acknowledged: true, deleted }]
+    }
+    throw new HttpError(404, 'Not found', 'NotFound')
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const [status, payload] = await route(req, res)
+      const text = JSON.stringify(payload)
+      res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text), 'cache-control': 'no-store' })
+      res.end(text)
+    } catch (error) {
+      const status = error instanceof HttpError ? error.status : 500
+      if (status === 500) console.error('standby request failed', error)
+      const text = JSON.stringify({ error: error.code ?? 'Error', message: status === 500 ? 'Internal error' : error.message })
+      res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) })
+      res.end(text)
+    }
+  })
+  const expirePending = () => {
+    for (const e of store.all('pending')) if (Date.now() - e.created_at > PENDING_TTL_MS) store.remove(e.did)
+  }
+  return {
+    ctx, server,
+    listen: () => new Promise(resolve => server.listen(config.port, '127.0.0.1', () => {
+      startPolling(ctx)
+      setInterval(expirePending, 3600 * 1000).unref()
+      resolve()
+    })),
+  }
+}
+
+if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('standby-service/server.mjs')) {
+  const service = createService()
+  await service.listen()
+  console.log(`ODP standby service listening on loopback ${service.ctx.config.port}`)
+}

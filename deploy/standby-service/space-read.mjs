@@ -1,0 +1,84 @@
+import { createPrivateKey, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
+import { P256Keypair } from '@atproto/crypto'
+import { CLIENT_ATTESTATION_TYP, createSpaceSigHeaders, spaceHostAud } from '@atproto/space'
+import { HttpError, jfetch } from './common.mjs'
+
+export const DATING_SPACE = 'com.opendatingprotocol.datingSpace'
+export const ownerSpace = did => `at://${did}/space/${DATING_SPACE}/profile`
+export const clientMetadataUrl = origin => `${origin}/v1/standby/client-metadata.json`
+const xrpc = (base, method, query = {}) => `${base}/xrpc/${method}?${new URLSearchParams(query)}`
+
+export function newAttestationKey(kid) {
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  return { kid, publicJwk: { ...publicKey.export({ format: 'jwk' }), kid, use: 'sig', alg: 'ES256' }, privateJwk: privateKey.export({ format: 'jwk' }) }
+}
+
+export function clientMetadata(origin, name, publicJwk) {
+  return {
+    client_id: clientMetadataUrl(origin),
+    client_name: name,
+    client_uri: origin,
+    redirect_uris: [`${origin}/v1/standby/oauth/callback`],
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+    scope: 'atproto',
+    application_type: 'web',
+    token_endpoint_auth_method: 'private_key_jwt',
+    token_endpoint_auth_signing_alg: 'ES256',
+    dpop_bound_access_tokens: true,
+    jwks: { keys: [publicJwk] },
+  }
+}
+
+// A short-lived signed statement that this client, named by its client-metadata URL,
+// asks for the owner's Space. The owner's Space policy must list that URL.
+export function attestation(key, clientId, ownerDid) {
+  const now = Math.floor(Date.now() / 1000)
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
+  const input = `${encode({ typ: CLIENT_ATTESTATION_TYP, alg: 'ES256', kid: key.kid })}.${
+    encode({ iss: clientId, sub: clientId, aud: spaceHostAud(ownerDid), iat: now, exp: now + 60, jti: randomUUID() })}`
+  const signature = sign('sha256', Buffer.from(input), { key: createPrivateKey({ key: key.privateJwk, format: 'jwk' }), dsaEncoding: 'ieee-p1363' })
+  return `${input}.${signature.toString('base64url')}`
+}
+
+// Reader for one member's Space on the member's current home.
+export async function openReader({ pds, did, space, key, clientId }) {
+  const keypair = await P256Keypair.create()
+  let grant
+  try {
+    grant = await jfetch(xrpc(pds, 'com.atproto.space.authorizeSpaceSync'), {
+      body: { space, credentialKey: keypair.did(), clientAttestation: attestation(key, clientId, did) },
+    })
+  } catch (error) {
+    if ([400, 401, 403].includes(error.status)) throw new HttpError(403, `Not an allowed reader of ${space}`, 'NotAllowedReader')
+    throw error
+  }
+  const headers = async () => (await createSpaceSigHeaders({
+    authorization: `Atproto-Space-Credential ${grant.credential}`, audience: did, keypair,
+  })).headers
+  const get = async (method, query, raw) => jfetch(xrpc(pds, method, { space, repo: did, ...query }), { headers: await headers(), raw })
+  return {
+    commit: () => get('com.atproto.space.getLatestCommit', {}),
+    async records() {
+      const out = []
+      let cursor
+      do {
+        const page = await get('com.atproto.space.listRecords', { limit: '100', ...(cursor ? { cursor } : {}) })
+        out.push(...page.records)
+        cursor = page.cursor
+      } while (cursor)
+      return out
+    },
+    async blobCids() {
+      const out = []
+      let cursor
+      do {
+        const page = await get('com.atproto.space.listBlobs', { limit: '100', ...(cursor ? { cursor } : {}) })
+        out.push(...page.cids)
+        cursor = page.cursor
+      } while (cursor)
+      return out
+    },
+    blob: cid => get('com.atproto.space.getBlob', { cid }, true),
+  }
+}

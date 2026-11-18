@@ -1,0 +1,170 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { HttpError, assertPublicHttps, b64u, jfetch, unwrapSecret, wrapSecret } from './common.mjs'
+import { keypairFromHex, newRotationKey, pdsEndpoint, plcData, plcDocument, updatePlc } from './plc.mjs'
+import { seal } from './seal.mjs'
+import { DATING_SPACE, ownerSpace } from './space-read.mjs'
+import { readCopy } from './store.mjs'
+
+const xrpc = (base, method) => `${base}/xrpc/${method}`
+const basic = password => `Basic ${Buffer.from(`admin:${password}`).toString('base64')}`
+
+async function serviceJwt({ iss, aud, lxm, keypair }) {
+  const now = Math.floor(Date.now() / 1000)
+  const encode = value => b64u(JSON.stringify(value))
+  const input = `${encode({ typ: 'JWT', alg: 'ES256K' })}.${encode({ iss, aud, lxm, iat: now, exp: now + 300, jti: randomUUID() })}`
+  return `${input}.${b64u(await keypair.sign(Buffer.from(input)))}`
+}
+
+async function primaryReachable(ctx, e) {
+  try {
+    const doc = await plcDocument(ctx.config.plcUrl, e.did)
+    const origin = await assertPublicHttps(pdsEndpoint(doc), ctx.config.allowLocal)
+    await jfetch(`${origin}/xrpc/_health`, { timeout: 8000 })
+    return true
+  } catch { return false }
+}
+
+// What would a takeover do, and is it allowed right now? Changes nothing.
+export async function takeoverPlan(ctx, did, { force = false } = {}) {
+  const { config, store } = ctx
+  const e = store.get(did)
+  if (!e || !['active', 'takeover-running'].includes(e.status)) throw new HttpError(409, 'No active standby enrollment for this identity', 'NotEnrolled')
+  if (!e.last_synced_at) throw new HttpError(409, 'The copy has never been synced', 'NoCopy')
+  const doc = await plcDocument(config.plcUrl, did)
+  const data = await plcData(config.plcUrl, did)
+  if (new URL(pdsEndpoint(doc)).origin === new URL(config.publicPds).origin) throw new HttpError(409, 'The identity already lives on this home', 'AlreadyHere')
+  if (!data.rotationKeys.includes(e.rotation_did)) throw new HttpError(409, 'This standby no longer holds a rotation key for the identity', 'KeyMissing')
+  const reachable = await primaryReachable(ctx, e)
+  if (reachable && !force) throw new HttpError(409, 'The primary home answers its health check; refusing to take over (use force only if it is broken)', 'PrimaryAlive')
+  const registry = (await jfetch(`${config.accountsOrigin}/v1/apps`)).apps
+  const known = new Map(registry.map(app => [app.id, app.clientId]))
+  const shared = JSON.parse(e.shared_apps)
+  const allowedApps = shared.filter(id => known.has(id)).map(id => known.get(id))
+  const skippedApps = shared.filter(id => !known.has(id))
+  if (!known.has(e.app_id)) throw new HttpError(409, 'The enrolling app is not registered at this home', 'AppNotRegistered')
+  return { e, doc, data, reachable, allowedApps, skippedApps, handleLabel: (e.handle ?? 'member').split('.')[0] }
+}
+
+export async function takeover(ctx, did, { force = false, log = () => {} } = {}) {
+  const { config, store } = ctx
+  const plan = await takeoverPlan(ctx, did, { force })
+  const { e } = plan
+  const signer = await keypairFromHex(unwrapSecret(config.keySecret, e.rotation_key))
+  const state = e.takeover_state ? JSON.parse(e.takeover_state) : { step: 'start' }
+  const save = patch => { Object.assign(state, patch); store.update(did, { status: 'takeover-running', takeover_state: JSON.stringify(state) }) }
+  const order = ['start', 'temp-key', 'account', 'restored', 'identity', 'activated']
+  const done = step => order.indexOf(state.step) >= order.indexOf(step)
+  const dir = store.dir(did)
+  const { records, manifest } = readCopy(dir)
+
+  if (!done('temp-key')) {
+    // The old home cannot sign for the identity, so first point the identity's signing key
+    // at a throwaway key the standby holds. The rotation key authorises this change.
+    const temp = await newRotationKey()
+    log('PLC: moving the signing key to a temporary key')
+    await updatePlc(config.plcUrl, did, signer, data => ({ ...data, verificationMethods: { ...data.verificationMethods, atproto: temp.did } }))
+    save({ step: 'temp-key', tempKey: wrapSecret(config.keySecret, temp.hex), password: wrapSecret(config.keySecret, b64u(randomBytes(24))) })
+  }
+
+  const password = unwrapSecret(config.keySecret, state.password)
+  let session
+  if (!done('account')) {
+    const { code } = await jfetch(xrpc(config.pds, 'com.atproto.server.createInviteCode'), {
+      headers: { authorization: basic(config.adminPassword) }, body: { useCount: 1 },
+    }).then(r => ({ code: r.code }))
+    const temp = await keypairFromHex(unwrapSecret(config.keySecret, state.tempKey))
+    const jwt = await serviceJwt({ iss: did, aud: `did:web:${config.pdsHostname}`, lxm: 'com.atproto.server.createAccount', keypair: temp })
+    const label = plan.handleLabel.replace(/[^a-z0-9-]/g, '').slice(0, 30) || 'member'
+    const handle = state.handle ?? `${label}.${config.pdsHostname}`
+    log(`Home: creating the account for ${handle}`)
+    session = await jfetch(xrpc(config.pds, 'com.atproto.server.createAccount'), {
+      headers: { authorization: `Bearer ${jwt}` },
+      body: { did, handle, email: `member-${did.slice(-8)}@${config.memberEmailDomain}`, password, inviteCode: code },
+    })
+    save({ step: 'account', handle })
+  }
+  session ??= await jfetch(xrpc(config.pds, 'com.atproto.server.createSession'), { body: { identifier: did, password } })
+  const auth = { authorization: `Bearer ${session.accessJwt}` }
+
+  let restored = state.restored
+  if (!done('restored')) {
+    restored = await restore(ctx, { did, auth, dir, records, manifest, allowedApps: plan.allowedApps, log })
+    save({ step: 'restored', restored })
+  }
+
+  if (!done('identity')) {
+    const recommended = await jfetch(xrpc(config.pds, 'com.atproto.identity.getRecommendedDidCredentials'), { headers: auth })
+    log('PLC: pointing the identity at this home')
+    await updatePlc(config.plcUrl, did, signer, data => ({
+      ...data,
+      // Rotation keys stay as they are: the member's own key keeps first rank.
+      verificationMethods: recommended.verificationMethods,
+      alsoKnownAs: recommended.alsoKnownAs,
+      services: recommended.services,
+    }))
+    save({ step: 'identity' })
+  }
+  if (!done('activated')) {
+    await jfetch(xrpc(config.pds, 'com.atproto.server.activateAccount'), { headers: auth, body: {}, method: 'POST' }).catch(error => {
+      if (error.status !== 400) throw error
+    })
+    save({ step: 'activated' })
+  }
+
+  const doc = await plcDocument(config.plcUrl, did)
+  if (new URL(pdsEndpoint(doc)).origin !== new URL(config.publicPds).origin) throw new Error('The identity does not point at this home after the update')
+  const handle = state.handle
+  const sealedCredentials = seal(JSON.parse(e.delivery_jwk), Buffer.from(JSON.stringify({ did, handle, password, pds: config.publicPds })), did)
+  const sealed = fs.existsSync(path.join(dir, 'sealed')) ? fs.readdirSync(path.join(dir, 'sealed')).map(n => n.replace(/\.json$/, '')) : []
+  const result = {
+    did, handle, pds: config.publicPds, completedAt: Date.now(), sealedCredentials,
+    restored, skippedApps: plan.skippedApps, sealedRecords: sealed, copyRev: manifest.rev, copySyncedAt: manifest.syncedAt,
+  }
+  store.update(did, { status: 'taken-over', takeover_result: JSON.stringify(result), takeover_state: null })
+  log(`Takeover complete: ${did} now lives at ${config.publicPds} as ${handle}`)
+  return { ...result, sealedCredentials: undefined }
+}
+
+async function restore(ctx, { did, auth, dir, records, manifest, allowedApps, log }) {
+  const { config } = ctx
+  const out = { records: 0, blobs: 0, publicRepo: false }
+  const car = path.join(dir, 'repo.car')
+  if (fs.existsSync(car)) {
+    try {
+      await jfetch(xrpc(config.pds, 'com.atproto.repo.importRepo'), { headers: { ...auth, 'content-type': 'application/vnd.ipld.car' }, body: fs.readFileSync(car), timeout: 60000 })
+      out.publicRepo = true
+    } catch (error) { log(`Public repository not restored: ${error.message}`) }
+  }
+  const space = ownerSpace(did)
+  await jfetch(xrpc(config.pds, 'com.atproto.space.createSpace'), {
+    headers: auth, body: {
+      spaceType: DATING_SPACE, skey: 'profile',
+      policy: { $type: 'com.atproto.memberspace.policy', publicRead: true, publicWrite: false, allowedApps },
+    },
+  })
+  // Blobs go up right before the records that reference them: the alpha PDS collects a
+  // blob that no record references.
+  const uploaded = new Map()
+  for (const item of manifest.blobs) {
+    const response = await fetch(xrpc(config.pds, 'com.atproto.repo.uploadBlob'), {
+      method: 'POST', headers: { ...auth, 'content-type': item.mime }, body: fs.readFileSync(path.join(dir, 'blobs', item.cid)),
+      signal: AbortSignal.timeout(60000),
+    })
+    if (!response.ok) throw new Error(`Blob upload failed: HTTP ${response.status}`)
+    const { blob } = await response.json()
+    if (blob.ref.$link !== item.cid) throw new Error(`Blob ${item.cid} came back as ${blob.ref.$link}`)
+    uploaded.set(item.cid, blob)
+    out.blobs += 1
+  }
+  const first = ['com.opendatingprotocol.profile']
+  const sorted = [...records].sort((a, b) => Number(!first.includes(a.collection)) - Number(!first.includes(b.collection)))
+  for (const record of sorted) {
+    await jfetch(xrpc(config.pds, 'com.atproto.space.putRecord'), {
+      headers: auth, body: { space, repo: did, collection: record.collection, rkey: record.rkey, validate: false, record: record.value },
+    })
+    out.records += 1
+  }
+  return out
+}

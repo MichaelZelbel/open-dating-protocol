@@ -1,0 +1,93 @@
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+const slug = did => createHash('sha256').update(did).digest('hex').slice(0, 32)
+
+export function openStore(dataDir) {
+  fs.mkdirSync(path.join(dataDir, 'copies'), { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(path.join(dataDir, 'standby.sqlite'))
+  db.exec(`CREATE TABLE IF NOT EXISTS apps (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS enrollments (
+  did TEXT PRIMARY KEY, app_id TEXT NOT NULL, status TEXT NOT NULL,
+  rotation_key TEXT NOT NULL, rotation_did TEXT NOT NULL, recovery_key TEXT NOT NULL,
+  delivery_jwk TEXT NOT NULL, shared_apps TEXT NOT NULL DEFAULT '[]', handle TEXT, primary_pds TEXT,
+  created_at INTEGER NOT NULL, activated_at INTEGER,
+  last_rev TEXT, last_repo_rev TEXT, last_synced_at INTEGER, last_checked_at INTEGER,
+  record_count INTEGER NOT NULL DEFAULT 0, blob_count INTEGER NOT NULL DEFAULT 0, byte_count INTEGER NOT NULL DEFAULT 0,
+  digest TEXT, fail_count INTEGER NOT NULL DEFAULT 0, last_error TEXT, primary_down_since INTEGER,
+  takeover_state TEXT, takeover_result TEXT);
+CREATE TABLE IF NOT EXISTS removals (did_hash TEXT PRIMARY KEY, enrollment_removed_at INTEGER NOT NULL);`)
+  const byDid = db.prepare('SELECT * FROM enrollments WHERE did=?')
+  const columns = new Set(db.prepare('PRAGMA table_info(enrollments)').all().map(c => c.name))
+  return {
+    db,
+    app: token => db.prepare('SELECT id FROM apps WHERE token_hash=?').get(createHash('sha256').update(token).digest('hex'))?.id,
+    get: did => byDid.get(did),
+    all: status => db.prepare('SELECT * FROM enrollments WHERE status=?').all(status),
+    insert(row) {
+      const keys = Object.keys(row)
+      db.prepare(`INSERT INTO enrollments (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...keys.map(k => row[k]))
+    },
+    update(did, patch) {
+      const keys = Object.keys(patch)
+      for (const key of keys) if (!columns.has(key)) throw new Error(`Unknown column ${key}`)
+      db.prepare(`UPDATE enrollments SET ${keys.map(k => `${k}=?`).join(',')} WHERE did=?`).run(...keys.map(k => patch[k]), did)
+    },
+    remove: did => db.prepare('DELETE FROM enrollments WHERE did=?').run(did),
+    dir: did => path.join(dataDir, 'copies', slug(did)),
+    recordRemoval: did => db.prepare('INSERT OR REPLACE INTO removals (did_hash,enrollment_removed_at) VALUES (?,?)').run(slug(did), Date.now()),
+  }
+}
+
+export const stableFile = (dir, name) => path.join(dir, name)
+
+// Replace a member's copy atomically: write into a fresh directory, then swap.
+export function writeCopy(dir, { records, blobs, repoCar, manifest }) {
+  const staging = `${dir}.staging`
+  fs.rmSync(staging, { recursive: true, force: true })
+  fs.mkdirSync(path.join(staging, 'blobs'), { recursive: true, mode: 0o700 })
+  fs.mkdirSync(path.join(staging, 'sealed'), { recursive: true, mode: 0o700 })
+  fs.writeFileSync(path.join(staging, 'records.json'), JSON.stringify(records), { mode: 0o600 })
+  fs.writeFileSync(path.join(staging, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600 })
+  if (repoCar) fs.writeFileSync(path.join(staging, 'repo.car'), repoCar, { mode: 0o600 })
+  // Reuse blobs and sealed records already held; bytes never change for a given CID.
+  for (const [cid, bytes] of blobs) {
+    if (bytes) fs.writeFileSync(path.join(staging, 'blobs', cid), bytes, { mode: 0o600 })
+    else fs.copyFileSync(path.join(dir, 'blobs', cid), path.join(staging, 'blobs', cid))
+  }
+  if (fs.existsSync(path.join(dir, 'sealed'))) fs.cpSync(path.join(dir, 'sealed'), path.join(staging, 'sealed'), { recursive: true })
+  if (!repoCar && fs.existsSync(path.join(dir, 'repo.car'))) fs.copyFileSync(path.join(dir, 'repo.car'), path.join(staging, 'repo.car'))
+  const old = `${dir}.old`
+  fs.rmSync(old, { recursive: true, force: true })
+  if (fs.existsSync(dir)) fs.renameSync(dir, old)
+  fs.renameSync(staging, dir)
+  fs.rmSync(old, { recursive: true, force: true })
+}
+
+export function readCopy(dir) {
+  const read = name => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))
+  return { records: read('records.json'), manifest: read('manifest.json') }
+}
+
+export function sealedNames(dir) {
+  const target = path.join(dir, 'sealed')
+  return fs.existsSync(target) ? fs.readdirSync(target).map(name => name.replace(/\.json$/, '')) : []
+}
+
+// Remove the whole copy and report exactly what was deleted.
+export function destroyCopy(dir) {
+  const tally = { records: 0, blobs: 0, sealed: 0, bytes: 0 }
+  if (fs.existsSync(dir)) {
+    try { tally.records = JSON.parse(fs.readFileSync(path.join(dir, 'records.json'), 'utf8')).length } catch {}
+    const count = (sub, key) => {
+      const target = path.join(dir, sub)
+      if (!fs.existsSync(target)) return
+      for (const name of fs.readdirSync(target)) { tally[key] += 1; tally.bytes += fs.statSync(path.join(target, name)).size }
+    }
+    count('blobs', 'blobs'); count('sealed', 'sealed')
+  }
+  for (const target of [dir, `${dir}.staging`, `${dir}.old`]) fs.rmSync(target, { recursive: true, force: true })
+  return tally
+}
