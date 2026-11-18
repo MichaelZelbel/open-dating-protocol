@@ -38,9 +38,27 @@ for (const [address, prefix] of [
 ]) blocked.addSubnet(address, prefix, 'ipv4')
 for (const [address, prefix] of [
   ['2001:db8::', 32], ['2001::', 32], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['::1', 128], ['::', 128],
-  ['::ffff:0:0', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48],
+  // Not ::ffff:0:0/96: Node checks an IPv4 address against the IPv6 rules as a mapped address, so that
+  // entry would block every public IPv4 address. A mapped private address is still caught by the IPv4 rules.
+  ['64:ff9b::', 96], ['64:ff9b:1::', 48],
 ]) blocked.addSubnet(address, prefix, 'ipv6')
-const isBlocked = (address, family) => blocked.check(address, family === 6 ? 'ipv6' : 'ipv4')
+// An IPv4-mapped IPv6 address (::ffff:a.b.c.d, or ::ffff:abcd:ef01) is checked as the IPv4 address it carries,
+// so the guard does not depend on how Node compares the two families.
+function mappedIpv4(address) {
+  const m = /^::ffff:(?:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/i.exec(address)
+  if (!m) return null
+  if (m[1]) return m[1]
+  const hi = parseInt(m[2], 16), lo = parseInt(m[3], 16)
+  return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`
+}
+export const isBlocked = (address, family) => {
+  const v4 = family === 6 ? mappedIpv4(address) : null
+  if (v4) return blocked.check(v4, 'ipv4')
+  return blocked.check(address, family === 6 ? 'ipv6' : 'ipv4')
+}
+/** What a custom `lookup` must hand back: Node 20+ sets options.all and wants a list. */
+export const lookupAnswer = (options, address, family, callback) =>
+  options?.all ? callback(null, [{ address, family }]) : callback(null, address, family)
 
 // The primary PDS URL comes from a DID document that its owner controls. Without this
 // check a member could point the standby at an internal address. The lab sets
@@ -76,7 +94,7 @@ function guardedRequest(url, { method, headers, payload, timeout }) {
         method, headers: Object.fromEntries(headers), timeout,
         lookup: (hostname, options, callback) => dns.lookup(hostname, { ...options, all: false }).then(({ address, family }) => {
           if (isBlocked(address, family)) throw new HttpError(400, 'The primary home resolves to a non-public address')
-          return callback(null, address, family)
+          return lookupAnswer(options, address, family, callback)
         }).catch(callback),
       }, response => {
         try {
