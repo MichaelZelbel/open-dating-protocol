@@ -95,6 +95,8 @@ export function createService(config = loadConfig()) {
     const theirs = data.rotationKeys.indexOf(e.recovery_key)
     if (mine < 0) throw new HttpError(409, 'The standby rotation key is not on the PLC entry yet', 'KeyNotInPlc')
     if (theirs < 0 || theirs > mine) throw new HttpError(409, 'The standby key must rank below the member recovery key', 'WrongRank')
+    // PLC allows five rotation keys and a takeover adds this home's own key, so one must stay free.
+    if (data.rotationKeys.length > 4) throw new HttpError(409, 'The PLC entry has no room left for a takeover; remove an unused rotation key first', 'NoKeyHeadroom')
     try { await syncEnrollment(ctx, e, { force: true, allowPending: true, activate: true }) } catch (error) {
       if (error.code === 'NotAllowedReader') throw new HttpError(409, `Allow ${clientId} in the Space policy first`, 'NotAllowedReader')
       throw new HttpError(502, `First copy failed: ${error.message}`, 'FirstSyncFailed')

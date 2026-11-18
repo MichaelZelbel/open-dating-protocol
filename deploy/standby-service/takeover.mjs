@@ -185,7 +185,7 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
     restored: state.restored, skippedApps: plan.skippedApps, sealedRecords: sealed, copyRev: manifest.rev, copySyncedAt: manifest.syncedAt,
   }
   store.update(did, { status: 'taken-over', takeover_result: JSON.stringify(result), takeover_state: null })
-  fs.rmSync(dir, { recursive: true, force: true })
+  try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* the snapshot is removed again on acknowledgement */ }
   log(`Takeover complete: ${did} now lives at ${config.publicPds} as ${handle}`)
   return { ...result, sealedCredentials: undefined }
 }

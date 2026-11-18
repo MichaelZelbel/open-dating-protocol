@@ -89,7 +89,7 @@ All calls are JSON over HTTPS to `https://{standby accounts origin}/v1/standby`.
    ```
 
    A pending enrollment expires after 24 hours.
-3. **PLC, signed with the member's recovery key.** Submit a normal `plc_operation` update to the PLC directory whose `rotationKeys` is the current list with `rotationKey` **appended** (lowest rank), and everything else unchanged. Keep the recovery key first. A PLC entry holds at most five rotation keys, so a takeover is refused up front when five are already there (it adds the new home's own key); the app removes an unused key with the member key first. (`addStandbyKey` in `app-client.mjs`.)
+3. **PLC, signed with the member's recovery key.** Submit a normal `plc_operation` update to the PLC directory whose `rotationKeys` is the current list with `rotationKey` **appended** (lowest rank), and everything else unchanged. Keep the recovery key first. A PLC entry holds at most five rotation keys and a takeover adds the new home's own, so enrollment keeps one free: `complete` refuses with `409 NoKeyHeadroom` when the entry already has five, and a takeover is refused up front in the same case. The app removes an unused key with the member key first. (`addStandbyKey` in `app-client.mjs`.)
 4. **Space policy, signed by the member session.** `com.atproto.space.updateSpace` on the primary home with the member's Space policy plus `standbyClientId` in `allowedApps`.
 5. `POST /enrollments/{did}/complete` with `{}`. The standby checks the key is on the PLC entry and ranks below `recoveryKey`, obtains a Space credential from the primary (proving it is an allowed reader), makes the first copy, and answers with the status object. Failures: `409 KeyNotInPlc`, `409 WrongRank`, `409 NotAllowedReader`.
 
