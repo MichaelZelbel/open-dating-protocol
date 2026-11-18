@@ -54,7 +54,9 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
   const signer = await keypairFromHex(unwrapSecret(config.keySecret, e.rotation_key))
   const state = e.takeover_state ? JSON.parse(e.takeover_state) : { step: 'start' }
   const save = patch => { Object.assign(state, patch); store.update(did, { status: 'takeover-running', takeover_state: JSON.stringify(state) }) }
-  const order = ['start', 'temp-key', 'account', 'restored', 'identity', 'activated']
+  // The alpha PDS refuses createSpace and record writes on a deactivated account, so the
+  // private Space is restored after activation; the public repository goes in before.
+  const order = ['start', 'temp-key', 'account', 'public', 'identity', 'activated', 'restored']
   const done = step => order.indexOf(state.step) >= order.indexOf(step)
   const dir = store.dir(did)
   const { records, manifest } = readCopy(dir)
@@ -88,11 +90,7 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
   session ??= await jfetch(xrpc(config.pds, 'com.atproto.server.createSession'), { body: { identifier: did, password } })
   const auth = { authorization: `Bearer ${session.accessJwt}` }
 
-  let restored = state.restored
-  if (!done('restored')) {
-    restored = await restore(ctx, { did, auth, dir, records, manifest, allowedApps: plan.allowedApps, log })
-    save({ step: 'restored', restored })
-  }
+  if (!done('public')) save({ step: 'public', publicRepo: await restorePublicRepo(ctx, { auth, dir, log }) })
 
   if (!done('identity')) {
     const recommended = await jfetch(xrpc(config.pds, 'com.atproto.identity.getRecommendedDidCredentials'), { headers: auth })
@@ -112,6 +110,11 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
     })
     save({ step: 'activated' })
   }
+  if (!done('restored')) {
+    const active = await jfetch(xrpc(config.pds, 'com.atproto.server.createSession'), { body: { identifier: did, password } })
+    const restored = await restore(ctx, { did, auth: { authorization: `Bearer ${active.accessJwt}` }, dir, records, manifest, allowedApps: plan.allowedApps, log })
+    save({ step: 'restored', restored: { ...restored, publicRepo: state.publicRepo } })
+  }
 
   const doc = await plcDocument(config.plcUrl, did)
   if (new URL(pdsEndpoint(doc)).origin !== new URL(config.publicPds).origin) throw new Error('The identity does not point at this home after the update')
@@ -120,33 +123,43 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
   const sealed = fs.existsSync(path.join(dir, 'sealed')) ? fs.readdirSync(path.join(dir, 'sealed')).map(n => n.replace(/\.json$/, '')) : []
   const result = {
     did, handle, pds: config.publicPds, completedAt: Date.now(), sealedCredentials,
-    restored, skippedApps: plan.skippedApps, sealedRecords: sealed, copyRev: manifest.rev, copySyncedAt: manifest.syncedAt,
+    restored: state.restored, skippedApps: plan.skippedApps, sealedRecords: sealed, copyRev: manifest.rev, copySyncedAt: manifest.syncedAt,
   }
   store.update(did, { status: 'taken-over', takeover_result: JSON.stringify(result), takeover_state: null })
   log(`Takeover complete: ${did} now lives at ${config.publicPds} as ${handle}`)
   return { ...result, sealedCredentials: undefined }
 }
 
+async function restorePublicRepo(ctx, { auth, dir, log }) {
+  const car = path.join(dir, 'repo.car')
+  if (!fs.existsSync(car)) return false
+  try {
+    await jfetch(xrpc(ctx.config.pds, 'com.atproto.repo.importRepo'), { headers: { ...auth, 'content-type': 'application/vnd.ipld.car' }, body: fs.readFileSync(car), timeout: 60000 })
+    return true
+  } catch (error) {
+    log(`Public repository not restored: ${error.message}`)
+    return false
+  }
+}
+
 async function restore(ctx, { did, auth, dir, records, manifest, allowedApps, log }) {
   const { config } = ctx
-  const out = { records: 0, blobs: 0, publicRepo: false }
-  const car = path.join(dir, 'repo.car')
-  if (fs.existsSync(car)) {
-    try {
-      await jfetch(xrpc(config.pds, 'com.atproto.repo.importRepo'), { headers: { ...auth, 'content-type': 'application/vnd.ipld.car' }, body: fs.readFileSync(car), timeout: 60000 })
-      out.publicRepo = true
-    } catch (error) { log(`Public repository not restored: ${error.message}`) }
-  }
+  const out = { records: 0, blobs: 0 }
   const space = ownerSpace(did)
-  await jfetch(xrpc(config.pds, 'com.atproto.space.createSpace'), {
-    headers: auth, body: {
-      spaceType: DATING_SPACE, skey: 'profile',
-      policy: { $type: 'com.atproto.memberspace.policy', publicRead: true, publicWrite: false, allowedApps },
-    },
-  })
+  try {
+    await jfetch(xrpc(config.pds, 'com.atproto.space.createSpace'), {
+      headers: auth, body: {
+        spaceType: DATING_SPACE, skey: 'profile',
+        policy: { $type: 'com.atproto.memberspace.policy', publicRead: true, publicWrite: false, allowedApps },
+      },
+    })
+  } catch (error) {
+    // A resumed takeover finds the Space already created; the record writes prove it exists.
+    if (error.status !== 409 && error.status !== 400) throw error
+    log(`createSpace: ${error.message}`)
+  }
   // Blobs go up right before the records that reference them: the alpha PDS collects a
   // blob that no record references.
-  const uploaded = new Map()
   for (const item of manifest.blobs) {
     const response = await fetch(xrpc(config.pds, 'com.atproto.repo.uploadBlob'), {
       method: 'POST', headers: { ...auth, 'content-type': item.mime }, body: fs.readFileSync(path.join(dir, 'blobs', item.cid)),
@@ -155,7 +168,6 @@ async function restore(ctx, { did, auth, dir, records, manifest, allowedApps, lo
     if (!response.ok) throw new Error(`Blob upload failed: HTTP ${response.status}`)
     const { blob } = await response.json()
     if (blob.ref.$link !== item.cid) throw new Error(`Blob ${item.cid} came back as ${blob.ref.$link}`)
-    uploaded.set(item.cid, blob)
     out.blobs += 1
   }
   const first = ['com.opendatingprotocol.profile']

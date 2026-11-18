@@ -1,0 +1,27 @@
+[Unit]
+Description=Open Dating Protocol standby home service
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=odp-standby
+Group=odp-standby
+WorkingDirectory=/opt/open-dating-protocol-standby
+EnvironmentFile=/etc/open-dating-protocol/standby.env
+ExecStart=/usr/bin/env node /opt/open-dating-protocol-standby/server.mjs
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/open-dating-protocol/standby
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

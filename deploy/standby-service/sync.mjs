@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { assertPublicHttps, blobMatchesCid, contentDigest, jfetch } from './common.mjs'
-import { pdsEndpoint, plcDocument } from './plc.mjs'
+import { kemKey, pdsEndpoint, plcDocument } from './plc.mjs'
 import { clientMetadataUrl, openReader, ownerSpace } from './space-read.mjs'
 import { readCopy, writeCopy } from './store.mjs'
 
@@ -21,7 +21,7 @@ export async function syncEnrollment(ctx, e, { force = false } = {}) {
     if (new URL(endpoint).origin === new URL(config.publicPds).origin) return { skipped: 'identity already points at this home' }
     const pds = await assertPublicHttps(endpoint, config.allowLocal)
     const reader = await openReader({
-      pds, did: e.did, space: ownerSpace(e.did), key: config.attestationKey, clientId: clientMetadataUrl(config.accountsOrigin),
+      pds, did: e.did, space: ownerSpace(e.did), key: config.attestationKey, clientId: clientMetadataUrl(config.accountsOrigin), kem: kemKey(doc),
     })
     let rev = null
     try { rev = (await reader.commit()).commit?.rev ?? null } catch (error) { if (error.status === 403) throw error }

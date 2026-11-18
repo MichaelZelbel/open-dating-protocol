@@ -16,8 +16,9 @@ const pdsPackage = fs.realpathSync('/app/services/pds/node_modules/@atproto/pds'
 const requirePds = createRequire(path.join(pdsPackage, 'package.json'))
 const loadSdk = name => import(pathToFileURL(requirePds.resolve(name)).href)
 const { P256Keypair } = await loadSdk('@atproto/crypto')
+const { jsonToLex } = await loadSdk('@atproto/lex-json')
 const {
-  CLIENT_ATTESTATION_TYP, createSpaceSigHeaders, spaceHostAud,
+  CLIENT_ATTESTATION_TYP, createSpaceSigHeaders, encapsulate, formatMacRequest, RECORD_MAC_PROFILE, spaceHostAud, verifyRecord,
 } = await loadSdk('@atproto/space')
 const PROFILE = 'com.opendatingprotocol.profile'
 const LISTING = 'com.opendatingprotocol.listing'
@@ -121,8 +122,12 @@ async function listen(server, port, host) {
   listeners.push(server)
   await new Promise((resolve, reject) => server.once('error', reject).listen(port, host, resolve))
 }
+// After home A is destroyed its name answers at once, like a refused connection. Without
+// this the lab's four-thread DNS pool fills with lookups of the vanished container name.
+const deadHosts = new Set()
 async function forward(request, response, target, port) {
   try {
+    if (deadHosts.has(target)) throw new Error('connection refused (home destroyed)')
     const headers = new Headers(request.headers)
     for (const name of ['host', 'connection', 'transfer-encoding', 'content-length', 'accept-encoding'])
       headers.delete(name)
@@ -246,6 +251,7 @@ async function startAuthority(home) {
     },
   })
   children.push(authorityProcess)
+  home.authorityProcess = authorityProcess
   await waitFor(`${home.accounts}/health`)
   const { data: registry } = await json(`${home.accounts}/v1/apps`)
   assert.deepEqual(registry.apps.map(app => app.clientId), apps.map(app => byHomeApp(home, app)))
@@ -391,9 +397,17 @@ async function readFromCurrentHome(app, member) {
   const headers = async () => (await createSpaceSigHeaders({
     authorization: `Atproto-Space-Credential ${grant.credential}`, audience: member.did, keypair,
   })).headers
-  const get = async (method, query) => (await json(xrpc(home.pds, method, { space: member.space, repo: member.did, ...query }), { headers: await headers() })).data
-  const profile = (await get('com.atproto.space.getRecord', { collection: PROFILE, rkey: 'self' })).value
-  const listing = (await get('com.atproto.space.getRecord', { collection: LISTING, rkey: LISTING_KEY })).value
+  const kem = `did:key:${document.verificationMethod.find(item => item.id.endsWith('#atproto_kem')).publicKeyMultibase}`
+  const getRecord = async (collection, rkey) => {
+    const mac = await encapsulate(kem)
+    const { data, headers: returned } = await json(xrpc(home.pds, 'com.atproto.space.getRecord', {
+      space: member.space, repo: member.did, collection, rkey,
+    }), { headers: { ...(await headers()), 'accept-signature': formatMacRequest(RECORD_MAC_PROFILE, mac.keyShare) } })
+    await verifyRecord({ ...data, value: jsonToLex(data.value) }, { ...mac, headers: returned, uri: `${member.space}/${member.did}/${collection}/${rkey}` })
+    return data.value
+  }
+  const profile = await getRecord(PROFILE, 'self')
+  const listing = await getRecord(LISTING, LISTING_KEY)
   const blob = async cid => {
     const response = await fetch(xrpc(home.pds, 'com.atproto.space.getBlob', { space: member.space, repo: member.did, cid }),
       { headers: await headers(), signal: AbortSignal.timeout(20_000) })
@@ -531,6 +545,8 @@ try {
   step('7. Home A is destroyed for good')
   fs.writeFileSync('/ctl/destroy-pds-a', 'now')
   await until('the launcher to destroy home A', () => fs.existsSync('/ctl/pds-a-destroyed'), 60_000)
+  deadHosts.add('pds-a')
+  homeA.authorityProcess.kill()
   await assert.rejects(() => fetch(`${homeA.pds}/xrpc/_health`, { signal: AbortSignal.timeout(3000) }).then(async r => { if (!r.ok) throw new Error(`status ${r.status}`) }))
   pass('home A and its data are gone; its health check no longer answers')
 

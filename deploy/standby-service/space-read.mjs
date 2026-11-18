@@ -1,6 +1,6 @@
 import { createPrivateKey, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { P256Keypair } from '@atproto/crypto'
-import { CLIENT_ATTESTATION_TYP, createSpaceSigHeaders, spaceHostAud } from '@atproto/space'
+import { CLIENT_ATTESTATION_TYP, COMMIT_MAC_PROFILE, createSpaceSigHeaders, encapsulate, formatMacRequest, spaceHostAud } from '@atproto/space'
 import { HttpError, jfetch } from './common.mjs'
 
 export const DATING_SPACE = 'com.opendatingprotocol.datingSpace'
@@ -42,7 +42,7 @@ export function attestation(key, clientId, ownerDid) {
 }
 
 // Reader for one member's Space on the member's current home.
-export async function openReader({ pds, did, space, key, clientId }) {
+export async function openReader({ pds, did, space, key, clientId, kem }) {
   const keypair = await P256Keypair.create()
   let grant
   try {
@@ -58,7 +58,14 @@ export async function openReader({ pds, did, space, key, clientId }) {
   })).headers
   const get = async (method, query, raw) => jfetch(xrpc(pds, method, { space, repo: did, ...query }), { headers: await headers(), raw })
   return {
-    commit: () => get('com.atproto.space.getLatestCommit', {}),
+    // The host answers a commit request only with a MAC, so ask for one. The revision in
+    // the body is a hint that decides whether to fetch more; the records are fetched anyway.
+    async commit() {
+      const mac = await encapsulate(kem)
+      return jfetch(xrpc(pds, 'com.atproto.space.getLatestCommit', { space, repo: did }), {
+        headers: { ...(await headers()), 'accept-signature': formatMacRequest(COMMIT_MAC_PROFILE, mac.keyShare) },
+      })
+    },
     async records() {
       const out = []
       let cursor
