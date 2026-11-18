@@ -57,6 +57,8 @@ for command in age ssh ssh-keygen systemctl; do command -v "$command" >/dev/null
 [[ "$(wc -l <"$host_key_file")" -eq 1 ]] || { echo 'Use one verified SSH host key.' >&2; exit 2; }
 grep -Eq "^${host//./\.} ssh-ed25519 [A-Za-z0-9+/=]+$" "$host_key_file" || { echo 'Host key entry does not match target.' >&2; exit 2; }
 SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# Extra destinations live in a root-only directory: the sender sources these files as root.
+if [[ -n "$name" ]]; then install -d -m 0700 -o root -g root "$CONFIG/offsite-backup.d"; fi
 prepare_key
 install -m 0644 "$host_key_file" "$known_file"
 install -m 0755 "$SOURCE/offsite-send.sh" "$PDS/offsite-send.sh"
@@ -65,8 +67,8 @@ install -m 0755 "$SOURCE/health.sh" "$PDS/health.sh"
   printf 'ODP_OFFSITE_RECIPIENT=%q\n' "$recipient"
   printf 'ODP_OFFSITE_HOST=%q\n' "$host"
   printf 'ODP_OFFSITE_USER=odp-offsite\n'
-  printf 'ODP_OFFSITE_SSH_KEY=%q\n' "$CONFIG/offsite-ssh"
-  printf 'ODP_OFFSITE_KNOWN_HOSTS=%q\n' "$CONFIG/offsite-known-hosts"
+  printf 'ODP_OFFSITE_SSH_KEY=%q\n' "$key_file"
+  printf 'ODP_OFFSITE_KNOWN_HOSTS=%q\n' "$known_file"
 } | install -m 0600 /dev/stdin "$env_file"
 install -m 0644 "$SOURCE/systemd/odp-pds-offsite.service" /etc/systemd/system/
 install -m 0644 "$SOURCE/systemd/odp-pds-offsite.timer" /etc/systemd/system/

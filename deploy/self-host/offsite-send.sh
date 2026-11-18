@@ -12,13 +12,19 @@ STATE=/var/lib/open-dating-protocol
 for command in age ssh sha256sum flock sync; do command -v "$command" >/dev/null || exit 1; done
 
 destinations=()
+invalid=0
 if [[ -f "$CONFIG" ]]; then destinations+=("$CONFIG|"); fi
 if [[ -d "$EXTRA" && ! -L "$EXTRA" ]]; then
   for file in "$EXTRA"/*.env; do
     [[ -e "$file" ]] || continue
     name="$(basename "$file" .env)"
-    [[ "$name" =~ ^[a-z][a-z0-9-]{1,40}$ && -f "$file" && ! -L "$file" ]] || { echo "Invalid destination file: $file" >&2; exit 1; }
-    destinations+=("$file|.$name")
+    # A bad file must not stop the other destinations: it is reported as a failed destination below.
+    if [[ "$name" =~ ^[a-z][a-z0-9-]{1,40}$ && -f "$file" && ! -L "$file" ]]; then
+      destinations+=("$file|.$name")
+    else
+      echo "Invalid destination file: $file" >&2
+      invalid=1
+    fi
   done
 fi
 [[ ${#destinations[@]} -gt 0 ]] || { echo 'Missing mode-600 offsite backup configuration.' >&2; exit 1; }
@@ -29,7 +35,10 @@ umask 077
 
 send_one() {
 CONFIG="$1" suffix="$2"
-[[ -f "$CONFIG" && "$(stat -c %a "$CONFIG")" == 600 ]] || { echo "Missing mode-600 offsite backup configuration: $CONFIG" >&2; exit 1; }
+# The file is sourced, so only the user running the sender (root in production) may own it.
+[[ -f "$CONFIG" && "$(stat -c %a "$CONFIG")" == 600 && "$(stat -c %u "$CONFIG")" == "$(id -u)" ]] || {
+  echo "Missing mode-600 offsite backup configuration owned by the sender's user: $CONFIG" >&2; exit 1;
+}
 # Root-owned configuration contains only the public age recipient and SSH route.
 source "$CONFIG"
 : "${ODP_OFFSITE_RECIPIENT:?}" "${ODP_OFFSITE_HOST:?}" "${ODP_OFFSITE_USER:?}"
@@ -116,7 +125,7 @@ sync -f "$STATE"
 echo "Encrypted off-host backup accepted: $name (${ODP_OFFSITE_HOST})"
 }
 
-failed=0
+failed=$invalid
 for entry in "${destinations[@]}"; do
   # A subshell keeps each destination's variables, trap and exit status to itself. It must not
   # be the condition of an if or the left side of ||, because bash switches `set -e` off inside those.
