@@ -42,6 +42,10 @@ EXAMPLE_DOCS = '/var/lib/open-dating-protocol/examples/did'
     header Cache-Control no-store
     file_server
   }}
+  @odp_public_blob path /xrpc/com.atproto.sync.getBlob
+  handle @odp_public_blob {{
+    respond "Not found" 404
+  }}
   handle {{
     reverse_proxy 127.0.0.1:{port}
   }}

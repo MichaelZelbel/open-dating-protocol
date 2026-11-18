@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 
 BACKUPS = Path('/srv/odp-offsite-backups')
 NAME = re.compile(r'odp-pds-(\d{8}T\d{6}Z)\.tar\.gz\.age')
+PEER = re.compile(r'[a-z][a-z0-9-]{1,40}')
 SHA = re.compile(r'[0-9a-f]{64}')
 MAX_SIZE = 60 * 1024**3
 RESERVE = 10 * 1024**3
@@ -36,6 +37,25 @@ def prune(backups=BACKUPS):
     for path in backups.iterdir():
         if NAME.fullmatch(path.name) and path.is_file() and not path.is_symlink() and path.stat().st_mtime < cutoff:
             path.unlink()
+
+
+def peer_directory(peer, backups=BACKUPS):
+    if not PEER.fullmatch(peer):
+        fail('Invalid backup peer.')
+    peers = backups / 'peers'
+    destination = peers / peer
+    if any(path.is_symlink() or not path.is_dir() for path in (backups, peers, destination)):
+        fail('Backup peer directory is unavailable.')
+    return destination
+
+
+def prune_all(backups=BACKUPS):
+    prune(backups)
+    peers = backups / 'peers'
+    if peers.is_dir() and not peers.is_symlink():
+        for peer in peers.iterdir():
+            if PEER.fullmatch(peer.name) and peer.is_dir() and not peer.is_symlink():
+                prune(peer)
 
 
 def receive(command, stream, backups=BACKUPS):
@@ -81,7 +101,9 @@ def receive(command, stream, backups=BACKUPS):
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--prune']:
-        prune()
+        prune_all()
+    elif len(sys.argv) == 3 and sys.argv[1] == '--peer':
+        receive(os.environ.get('SSH_ORIGINAL_COMMAND', ''), sys.stdin.buffer, peer_directory(sys.argv[2]))
     elif len(sys.argv) == 1:
         receive(os.environ.get('SSH_ORIGINAL_COMMAND', ''), sys.stdin.buffer)
     else:

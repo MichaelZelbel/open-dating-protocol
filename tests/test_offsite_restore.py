@@ -1,9 +1,13 @@
+import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sqlite3
+import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SOURCE = Path(__file__).resolve().parents[1] / 'deploy' / 'self-host' / 'verify-offsite.py'
@@ -113,6 +117,40 @@ class OffsiteRestoreTests(unittest.TestCase):
         (self.restored / 'admission' / 'state.sqlite').unlink()
         with self.assertRaisesRegex(ValueError, 'PDS or admission SQLite state'):
             verifier.check_restore(self.restored)
+
+    def test_stage_refuses_existing_destination_and_live_tree(self):
+        with self.assertRaisesRegex(ValueError, 'must not exist'):
+            verifier.staging_destination(self.restored)
+        with patch.object(verifier, 'LIVE_PATHS', (self.restored.resolve(),)):
+            with self.assertRaisesRegex(ValueError, 'outside the live home'):
+                verifier.staging_destination(self.restored / 'new')
+
+    @unittest.skipIf(os.name == 'nt', 'The backup format requires a Linux filesystem')
+    def test_verified_restore_can_be_staged_without_changing_live_files(self):
+        root = self.restored.parent
+        archive = root / 'test.tar.gz'
+        with tarfile.open(archive, 'w:gz') as package:
+            for path in self.restored.iterdir():
+                package.add(path, arcname=path.name)
+
+        def decrypt(_arguments, *, stdin, stdout, **_kwargs):
+            # Replace the pathname after hashing. age must still read the open file.
+            archive.rename(root / 'verified-input.tar.gz')
+            archive.write_bytes(b'not the archive that was hashed')
+            stdout.write(stdin.read())
+
+        stage = root / 'staged'
+        expected = hashlib.sha256(archive.read_bytes()).hexdigest()
+        with patch.object(verifier.subprocess, 'run', side_effect=decrypt):
+            with self.assertRaisesRegex(ValueError, 'requires the trusted ciphertext checksum'):
+                verifier.verify(archive, root / 'test.key', stage)
+            with self.assertRaisesRegex(ValueError, 'trusted ciphertext checksum'):
+                verifier.verify(archive, root / 'test.key', stage, '0' * 64)
+            self.assertFalse(stage.exists())
+            self.assertEqual(verifier.verify(archive, root / 'test.key', stage, expected), (2, 0))
+        self.assertEqual(stage.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(verifier.check_restore(stage), (2, 0))
+        self.assertEqual(verifier.check_restore(self.restored), (2, 0))
 
 
 if __name__ == '__main__':

@@ -2,6 +2,7 @@
 """Decrypt an off-host copy in temporary local storage and verify a restore."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -14,6 +15,14 @@ import tempfile
 
 EXAMPLE_COUNT = 10
 EXAMPLE_HANDLE = re.compile(r'demo-(0[1-9]|10)\.[a-z0-9.-]+')
+LIVE_PATHS = tuple(map(Path, (
+    '/etc/open-dating-protocol',
+    '/opt/open-dating-protocol-pds',
+    '/opt/open-dating-protocol-admission',
+    '/var/lib/open-dating-protocol',
+    '/var/backups/open-dating-protocol',
+    '/srv/odp-offsite-backups',
+)))
 
 
 def check_examples(restored: Path) -> int:
@@ -65,17 +74,36 @@ def check_restore(restored: Path) -> tuple[int, int]:
     return len(databases), check_examples(restored)
 
 
-def verify(archive: Path, identity: Path) -> tuple[int, int]:
+def staging_destination(destination: Path) -> Path:
+    parent = destination.parent.resolve(strict=True)
+    stage = parent / destination.name
+    if any(stage == path or path in stage.parents for path in LIVE_PATHS):
+        raise ValueError('Choose a staging directory outside the live home and backup paths')
+    if stage.exists() or stage.is_symlink():
+        raise ValueError('The staging directory must not exist')
+    return stage
+
+
+def verify(archive: Path, identity: Path, stage_dir: Path | None = None, expected_sha256: str | None = None) -> tuple[int, int]:
     if os.name == 'nt':
         raise SystemExit('Run the restore check in Linux or WSL on drive C; AT DID paths contain colons that Windows cannot extract.')
-    with tempfile.TemporaryDirectory(prefix='odp-offsite-restore-') as work:
+    if stage_dir is not None and expected_sha256 is None:
+        raise ValueError('Staging a backup requires the trusted ciphertext checksum')
+    stage_dir = staging_destination(stage_dir) if stage_dir is not None else None
+    if expected_sha256 is not None and not re.fullmatch(r'[0-9a-fA-F]{64}', expected_sha256):
+        raise ValueError('Expected a SHA-256 digest of the encrypted archive')
+    with tempfile.TemporaryDirectory(dir=stage_dir.parent if stage_dir else None, prefix='odp-offsite-restore-') as work:
         work = Path(work)
         clear = work / 'backup.tar.gz'
-        with clear.open('wb') as output:
-            subprocess.run(['age', '--decrypt', '--identity', str(identity), str(archive)],
+        with archive.open('rb') as ciphertext, clear.open('wb') as output:
+            if expected_sha256 is not None:
+                if hashlib.file_digest(ciphertext, 'sha256').hexdigest() != expected_sha256.lower():
+                    raise ValueError('Archive does not match the trusted ciphertext checksum')
+                ciphertext.seek(0)
+            subprocess.run(['age', '--decrypt', '--identity', str(identity)], stdin=ciphertext,
                            stdout=output, check=True, stderr=subprocess.DEVNULL)
         restored = work / 'restored'
-        restored.mkdir()
+        restored.mkdir(mode=0o700)
         with tarfile.open(clear, 'r:gz') as package:
             members = package.getmembers()
             if not members or any(
@@ -89,17 +117,32 @@ def verify(archive: Path, identity: Path) -> tuple[int, int]:
             ):
                 raise ValueError('Backup contains unsafe or unsupported paths')
             package.extractall(restored, filter='data')
-        return check_restore(restored)
+        result = check_restore(restored)
+        if stage_dir is not None:
+            # Reserve the new path after verifying the archive. Never replace a preexisting target.
+            stage_dir.mkdir(mode=0o700)
+            try:
+                restored.replace(stage_dir)
+            except OSError:
+                stage_dir.rmdir()
+                raise
+        return result
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('ciphertext', type=Path)
     parser.add_argument('--identity', type=Path, required=True)
+    parser.add_argument('--stage-dir', type=Path, help='Keep verified plaintext in a new private staging directory')
+    parser.add_argument('--sha256', help='Expected ciphertext checksum from a trusted sender receipt')
     args = parser.parse_args()
-    count, examples = verify(args.ciphertext, args.identity)
+    if args.stage_dir and not args.sha256:
+        parser.error('--stage-dir requires --sha256 from a trusted sender receipt')
+    count, examples = verify(args.ciphertext, args.identity, args.stage_dir, args.sha256)
     message = (f'Encrypted off-host backup decrypted and restored in isolation; '
                f'{count} databases passed SQLite quick_check.')
     if examples:
         message += f' {examples} fictional example identities kept their credentials and did:web documents.'
     print(message)
+    if args.stage_dir:
+        print(f'Verified plaintext staged at {args.stage_dir}. No services or live files were changed.')

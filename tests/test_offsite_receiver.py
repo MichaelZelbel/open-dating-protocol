@@ -63,6 +63,31 @@ class OffsiteReceiverTests(unittest.TestCase):
         receiver.prune(self.backups)
         self.assertEqual(list(self.backups.iterdir()), [])
 
+    def test_named_peers_can_upload_same_filename_to_separate_storage(self):
+        for peer, payload in (('open-meet', b'first home'), ('open-dating', b'second home')):
+            location = self.backups / 'peers' / peer
+            location.mkdir(parents=True)
+            with patch.object(receiver, 'RESERVE', 0):
+                receiver.receive(f'receive {self.name} {hashlib.sha256(payload).hexdigest()}',
+                                 io.BytesIO(payload), receiver.peer_directory(peer, self.backups))
+            self.assertEqual((location / self.name).read_bytes(), payload)
+        with self.assertRaises(SystemExit):
+            receiver.peer_directory('../open-meet', self.backups)
+        with self.assertRaises(SystemExit):
+            receiver.peer_directory('missing-peer', self.backups)
+
+    def test_expiry_preserves_unrecognized_directories_and_prunes_named_peers(self):
+        valid = self.backups / 'peers' / 'open-meet' / self.name
+        unrecognized = self.backups / 'peers' / 'other.backups' / self.name
+        for path in (valid, unrecognized):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(self.data)
+            old = time.time() - 31 * 86400
+            os.utime(path, (old, old))
+        receiver.prune_all(self.backups)
+        self.assertFalse(valid.exists())
+        self.assertTrue(unrecognized.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

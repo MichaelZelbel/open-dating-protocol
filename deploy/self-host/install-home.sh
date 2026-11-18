@@ -13,6 +13,8 @@ source "$home_config"
 : "${ODP_SMTP_URL:?}" "${ODP_AUTHORITY_PASSWORD:?}" "${ODP_AUTHORITY_RECOVERY_DID:?}" "${ODP_PARTNERS_FILE:?}"
 ODP_PDS_PORT="${ODP_PDS_PORT:-31338}"
 ODP_AUTHORITY_EMAIL="${ODP_AUTHORITY_EMAIL:-$ODP_CONTACT_EMAIL}"
+ODP_HOME_APP_ID="${ODP_HOME_APP_ID:-}"
+ODP_HOME_NAME="${ODP_HOME_NAME:-Open Dating Protocol}"
 export ODP_LAB_PLC_NETWORK ODP_LAB_PLC_HOST_URL
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 domain='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
@@ -21,6 +23,9 @@ email='^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
 [[ "$ODP_CONTACT_EMAIL" =~ $email && "$ODP_AUTHORITY_EMAIL" =~ $email && "$ODP_EMAIL_FROM" =~ $email ]] || exit 2
 [[ "$ODP_SMTP_URL" =~ ^smtps?:// && ${#ODP_AUTHORITY_PASSWORD} -ge 32 && "$ODP_AUTHORITY_PASSWORD" != replace-with* ]] || exit 2
 [[ "$ODP_AUTHORITY_RECOVERY_DID" =~ ^did:key:z[A-Za-z0-9]{20,}$ ]] || { echo 'Use a real public did:key recovery DID.' >&2; exit 2; }
+[[ ${#ODP_HOME_NAME} -le 80 && "$ODP_HOME_NAME" != *[[:cntrl:]]* ]] || {
+  echo 'Use a short, single-line name for the home.' >&2; exit 2;
+}
 bash "$source_dir/deploy/self-host/check-home-port.sh" "$ODP_PDS_PORT"
 if [[ -n "${ODP_LAB_PLC_NETWORK:-}" || -n "${ODP_LAB_PLC_HOST_URL:-}" ]]; then
   [[ "${ODP_LAB_PLC_NETWORK:-}" == 'odp-spaces-alpha-safe-net' &&
@@ -30,10 +35,26 @@ if [[ -n "${ODP_LAB_PLC_NETWORK:-}" || -n "${ODP_LAB_PLC_HOST_URL:-}" ]]; then
   }
 fi
 [[ -f "$ODP_PARTNERS_FILE" && "$(stat -c %u:%a "$ODP_PARTNERS_FILE")" == 0:600 ]] || { echo 'Partners JSON must be root-owned, mode 600.' >&2; exit 1; }
-python3 - "$ODP_PARTNERS_FILE" <<'PY'
+config=/etc/open-dating-protocol
+pds=/opt/open-dating-protocol-pds
+app=/opt/open-dating-protocol-admission
+data=/var/lib/open-dating-protocol
+current_home_app=''
+if [[ -f "$config/admission.env" ]]; then
+  current_home_app="$(sed -n 's/^ODP_HOME_APP_ID=//p' "$config/admission.env")"
+fi
+ODP_HOME_APP_ID="$(python3 - "$ODP_PARTNERS_FILE" "${ODP_HOME_APP_ID:-$current_home_app}" <<'PY'
 import json,re,sys
 partners=json.load(open(sys.argv[1]))
 if not isinstance(partners,dict) or not partners: raise SystemExit('Configure at least one trusted adult partner')
+home_app = sys.argv[2]
+if not home_app:
+    if 'cherishly' in partners:
+        home_app = 'cherishly'
+    elif len(partners) == 1:
+        home_app = next(iter(partners))
+if home_app not in partners:
+    raise SystemExit('ODP_HOME_APP_ID must name a partner in the home configuration')
 for name,partner in partners.items():
     if not re.fullmatch(r'[a-z][a-z0-9-]{1,40}',name): raise SystemExit('Invalid partner id')
     if not isinstance(partner,dict) or not partner.get('origin','').startswith('https://'):
@@ -45,15 +66,16 @@ for name,partner in partners.items():
         if not partner.get('url','').startswith('https://') or not partner.get('publicKey') or not partner.get('serviceKey'):
             raise SystemExit('Incomplete Supabase adult adapter')
     else: raise SystemExit('Unsupported adult adapter')
+print(home_app)
 PY
+)"
 for command in docker npm node caddy python3 systemctl curl setfacl useradd; do
   command -v "$command" >/dev/null || { echo "Missing $command" >&2; exit 1; }
 done
 [[ "$(node -p 'process.versions.node.split(".")[0]')" -ge 24 ]] || { echo 'Node 24 or newer is required.' >&2; exit 1; }
-config=/etc/open-dating-protocol
-pds=/opt/open-dating-protocol-pds
-app=/opt/open-dating-protocol-admission
-data=/var/lib/open-dating-protocol
+if [[ -n "$current_home_app" && "$current_home_app" != "$ODP_HOME_APP_ID" ]]; then
+  echo 'Existing home app differs; changing it requires reconciling profile sharing policies.' >&2; exit 1
+fi
 if [[ -f "$config/authority.env" ]]; then
   [[ "$(sed -n 's/^ODP_SPACE_AUTHORITY_PASSWORD=//p' "$config/authority.env")" == "$ODP_AUTHORITY_PASSWORD" &&
      "$(sed -n 's/^ODP_SPACE_AUTHORITY_RECOVERY_DID=//p' "$config/authority.env")" == "$ODP_AUTHORITY_RECOVERY_DID" ]] || {
@@ -86,6 +108,7 @@ else
 fi
 export ODP_PDS_HOST ODP_ACCOUNTS_HOST ODP_CONTACT_EMAIL ODP_EMAIL_FROM ODP_SMTP_URL
 export ODP_AUTHORITY_PASSWORD ODP_AUTHORITY_RECOVERY_DID ODP_AUTHORITY_EMAIL
+export ODP_HOME_APP_ID ODP_HOME_NAME
 python3 - "$config" <<'PY'
 import os,sys
 from pathlib import Path
@@ -103,7 +126,7 @@ update(root/'pds.env',{
     'PDS_EMAIL_SMTP_URL':os.environ['ODP_SMTP_URL'],
     'PDS_EMAIL_FROM_ADDRESS':os.environ['ODP_EMAIL_FROM'],
     'PDS_CONTACT_EMAIL_ADDRESS':os.environ['ODP_CONTACT_EMAIL'],
-    'PDS_SERVICE_NAME':'Open Dating Protocol',
+    'PDS_SERVICE_NAME':os.environ['ODP_HOME_NAME'],
     'PDS_HOME_URL':'https://'+os.environ['ODP_ACCOUNTS_HOST'],
     'PDS_LOGO_URL':'https://'+os.environ['ODP_ACCOUNTS_HOST']+'/logo.svg',
     'PDS_SUPPORT_URL':'mailto:'+os.environ['ODP_CONTACT_EMAIL'],
@@ -161,6 +184,7 @@ values={
   'ODP_PDS_URL':'http://127.0.0.1:'+os.environ['ODP_LOCAL_PORT'],
   'ODP_PUBLIC_PDS_URL':'https://'+os.environ['ODP_PDS_HOST'],
   'ODP_ACCOUNTS_ORIGIN':'https://'+os.environ['ODP_ACCOUNTS_HOST'],
+  'ODP_HOME_APP_ID':os.environ['ODP_HOME_APP_ID'],
   'ODP_SPACE_URI':space['spaceUri'],
   'ODP_SPACE_AUTHORITY_DID':space['authorityDid'],
   'ODP_SPACE_AUTHORITY_HANDLE':space['authorityHandle'],
@@ -196,7 +220,12 @@ import json,sys
 for name in json.load(open(sys.argv[1])): print(name)
 PY
   token_file="$config/partner-${partner}-feed-token"
-  if [[ ! -f "$token_file" ]]; then
+  if [[ -f "$token_file" ]]; then
+    node "$app/register-existing-client.mjs" "$partner" "$data/admission/admission.sqlite" "$token_file" >/dev/null
+  elif [[ -f "$data/admission/${partner}-feed-token" ]]; then
+    node "$app/register-existing-client.mjs" "$partner" "$data/admission/admission.sqlite" "$data/admission/${partner}-feed-token" >/dev/null
+    install -m 0600 -o root -g root "$data/admission/${partner}-feed-token" "$token_file"
+  else
     node "$app/register-client.mjs" "$partner" "$data/admission/admission.sqlite" "$token_file" >/dev/null
     chmod 0600 "$token_file"
   fi
