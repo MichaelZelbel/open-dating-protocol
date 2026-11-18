@@ -5,34 +5,49 @@ The account holder must keep an independent PLC recovery private key. The PDS
 receives only its public `did:key` during signup. A host-held key alone does not
 prove user control.
 
-The following sequence was exercised on 16 November 2026 with two PDSs and a
-third authority inside an isolated Docker network with a private PLC. It kept
-the same account DID, profile, image and MP4, changed the DID document to the
-new PDS and its signing/KEM keys, activated the destination, deactivated the
-source, and read all three from another member's Space credential through the
-new DID endpoint. No synthetic public PLC identifiers were created.
+The same sequence is automated, with checks and a resumable progress record, by
+[`tools/account-migration`](../tools/account-migration/README.md). The sequence was exercised
+on 16 November 2026 with two PDSs and a third authority inside an isolated Docker network
+with a private PLC, and on 18 November 2026 it moved the first real account (the operator's
+own) from the public home to the Cherishly home, using the ad-hoc scripts that the tool
+replaces. The tool itself has so far been proven in a repeatable lab
+(`bash demo/migration-run.sh`: fictional accounts, a private PLC, never the public one). In
+each run the account kept its DID, profile, image and MP4, the DID document changed to the
+new PDS and its signing/KEM keys, the destination was activated and the source deactivated.
+No synthetic public PLC identifiers were created.
+
+**The order matters on the alpha server.** A deactivated account cannot create a Space
+(`AccountDeactivated`), and a Space must exist before its private data can be imported. So the
+private import comes after the identity switch and the activation, not before. An earlier
+version of this page put it before; on the real server that fails.
 
 1. On the source PDS, export the public repo CAR with
    `com.atproto.sync.getRepo`. For each joined Space, export its private STAR
-   with `com.atproto.space.getRepo` while signed in as the owner. Use
+   with `com.atproto.space.getRepo` while signed in as the owner, its policy with
+   `com.atproto.space.getSpace`, and its records with `listRecords`. Use
    `com.atproto.space.listBlobs` and `getBlob` to save every referenced blob
    byte for byte, with its CID and MIME type.
 2. Ask the source PDS for a service-auth token scoped to
    `com.atproto.server.createAccount` for the destination PDS. Create the
    same-DID account on the destination with that token and a one-use invite.
-   It starts deactivated.
-3. Import the public CAR with `com.atproto.repo.importRepo`. Import each
-   private STAR with `com.atproto.space.importRepo`. **Upload the saved blobs
-   after the STAR import**, using `com.atproto.repo.uploadBlob`, and verify
-   each returned CID equals the manifest. In the alpha lab, uploading them
-   before the STAR import allowed garbage collection to remove them.
-4. Ask the destination for `com.atproto.identity.getRecommendedDidCredentials`.
+   It starts deactivated. Import the public CAR with `com.atproto.repo.importRepo`
+   (this works while deactivated).
+3. Ask the destination for `com.atproto.identity.getRecommendedDidCredentials`.
    With the user's independent recovery private key, sign a PLC operation that
-   changes the PDS service endpoint and signing/KEM verification methods to
-   the destination values. Keep the user's recovery public key in the new
-   rotation-key list. Read back the PLC document and verify all three changes.
-5. Activate the destination with `com.atproto.server.activateAccount`.
-   Verify the profile, listing and each image/video from the destination as
+   changes the PDS service endpoint, the handle and the signing/KEM verification
+   methods to the destination values. Keep the user's recovery public key first in
+   the new rotation-key list. Read back the PLC document and verify the changes.
+4. Activate the destination with `com.atproto.server.activateAccount`. From here
+   the account is live on the new home but its private Space is still empty, so keep
+   steps 4 and 5 close together.
+5. For each Space: create it on the destination with its policy
+   (`com.atproto.space.createSpace`), import its private STAR with
+   `com.atproto.space.importRepo`, **then upload the saved blobs**, using
+   `com.atproto.repo.uploadBlob`, and verify each returned CID equals the manifest.
+   Uploading blobs before the STAR import allowed garbage collection to remove them.
+   A policy that names apps names them by their address at the old home; give the
+   new home's addresses instead of copying it.
+6. Verify the profile, listing and each image/video from the destination as
    owner and as another admitted Space member. Only then deactivate the
    source with `com.atproto.server.deactivateAccount`.
 
