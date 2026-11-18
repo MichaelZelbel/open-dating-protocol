@@ -57,6 +57,13 @@ export function destinationPolicy(sourcePolicy, allowedApps) {
   return policy
 }
 
+/** The new rotation list: the person's key first, the new home's keys, then any key the operator chose to keep. PLC allows five. */
+export function rotationKeyList(recoveryDid, recommended, kept = []) {
+  const list = [...new Set([recoveryDid, ...recommended, ...kept])]
+  if (list.length > 5) throw new Error('An identity can have at most 5 rotation keys; keep fewer with --keep-rotation-key')
+  return list
+}
+
 export function hostDid(origin) {
   return `did:web:${new URL(origin).host.replace(':', '%3A')}`
 }
@@ -143,6 +150,7 @@ export function buildConfig(options, env = process.env) {
     collections: options.collection?.length ? options.collection : DEFAULT_COLLECTIONS,
     allowedApps,
     acceptStateLoss: Boolean(options.acceptStateLoss),
+    keepRotationKeys: options.keepRotationKey ?? [],
     recoveryKeyType: options.recoveryKeyType ?? 'k256',
     sourceIdentifier: env.ODP_MIGRATE_SOURCE_IDENTIFIER || did,
     sourcePassword: env.ODP_MIGRATE_SOURCE_PASSWORD,
@@ -211,6 +219,8 @@ export async function exportAccount(config) {
     const blobs = []
     for await (const page of pages(config.source, 'com.atproto.space.listBlobs', { space: space.uri, repo: config.did }, token)) {
       for (const cid of page.cids) {
+        // The source is another party's server: a blob name is used as a file name, so it must be a plain CID.
+        if (typeof cid !== 'string' || !/^b[a-z2-7]{20,120}$/.test(cid)) throw new Error('The source listed a blob with an invalid identifier; refusing to continue')
         const blob = await xrpcGet(config.source, 'com.atproto.space.getBlob', { space: space.uri, repo: config.did, cid }, { token, raw: true, timeout: 120000 })
         write(path.join(dir, 'blobs', cid), blob.bytes)
         blobs.push({ cid, mime: blob.headers.get('content-type') ?? 'application/octet-stream', size: blob.bytes.length })
@@ -290,12 +300,15 @@ export async function switchIdentity(config) {
       if (!names.length || names.some(name => !/^at:\/\/[a-z0-9.-]+$/i.test(name) || /\.invalid$/i.test(name))) {
         throw new Error(`The destination recommends no usable handle (${JSON.stringify(names)}); fix the handle on the destination first`)
       }
+      const keptKeys = config.keepRotationKeys ?? []
+      const droppedKeys = data.rotationKeys.filter(key => key !== recoveryDid && !recommended.rotationKeys.includes(key) && !keptKeys.includes(key))
+      if (droppedKeys.length) log(`replacing: rotation key(s) ${droppedKeys.join(', ')} are not carried over (the old home's key must go; keep another party's key such as a standby home's with --keep-rotation-key)`)
       const droppedNames = (data.alsoKnownAs ?? []).filter(name => !names.includes(name))
       const droppedServices = Object.keys(data.services ?? {}).filter(id => !(id in recommended.services))
       if (droppedNames.length || droppedServices.length) log(`replacing: handle(s) ${droppedNames.join(', ') || 'none'}, service(s) ${droppedServices.join(', ') || 'none'} are not carried over`)
       return {
         ...data,
-        rotationKeys: [recoveryDid, ...recommended.rotationKeys.filter(key => key !== recoveryDid)],
+        rotationKeys: rotationKeyList(recoveryDid, recommended.rotationKeys, keptKeys),
         verificationMethods: recommended.verificationMethods,
         alsoKnownAs: recommended.alsoKnownAs,
         services: recommended.services,
@@ -367,6 +380,8 @@ export async function verify(config) {
   check(repo.ok, 'the public repository answers on the destination (it holds no private records, so this only proves it is live)')
   const manifest = readJson(path.join(config.exportDir, 'manifest.json'))
   check(manifest.did === config.did, 'the export belongs to this account')
+  const missing = manifest.spaces.filter(item => !config.spaces.some(space => space.uri === item.uri))
+  check(missing.length === 0, `every exported Space is being verified${missing.length ? ` (not named on this run: ${missing.map(item => item.uri).join(', ')}; repeat --space)` : ''}`)
   for (const space of config.spaces) {
     const dir = exportedSpaceDir(config, space)
     for (const [collection, list] of Object.entries(readJson(path.join(dir, 'records.json')))) {

@@ -28,6 +28,7 @@ Options
   --recovery-key-type k256|p256   curve of the recovery key (default k256)
   --state-file FILE          progress record (default <export-dir>/migration-state.json)
   --accept-state-loss        continue although the Space has a member list or other writers that cannot be moved
+  --keep-rotation-key DIDKEY keep this rotation key in the identity (repeat), e.g. a standby home's key. The old home's key must not be kept
   --allow-insecure           accept http:// addresses (private test networks only)
 
 Secrets are read from the environment, never from options:
@@ -45,7 +46,7 @@ const { values, positionals } = parseArgs({
     handle: { type: 'string' }, email: { type: 'string' }, 'plc-url': { type: 'string' },
     space: { type: 'string', multiple: true }, collection: { type: 'string', multiple: true },
     'allowed-app': { type: 'string', multiple: true }, 'recovery-key-type': { type: 'string' },
-    'state-file': { type: 'string' }, 'allow-insecure': { type: 'boolean' }, 'accept-state-loss': { type: 'boolean' }, help: { type: 'boolean' },
+    'state-file': { type: 'string' }, 'allow-insecure': { type: 'boolean' }, 'accept-state-loss': { type: 'boolean' }, 'keep-rotation-key': { type: 'string', multiple: true }, help: { type: 'boolean' },
   },
 })
 const command = positionals[0]
@@ -56,7 +57,7 @@ try {
     did: values.did, source: values.source, dest: values.dest, exportDir: values['export-dir'], handle: values.handle,
     email: values.email, plcUrl: values['plc-url'], space: values.space, collection: values.collection,
     allowedApp: values['allowed-app'], recoveryKeyType: values['recovery-key-type'], stateFile: values['state-file'],
-    allowInsecure: values['allow-insecure'], acceptStateLoss: values['accept-state-loss'],
+    allowInsecure: values['allow-insecure'], acceptStateLoss: values['accept-state-loss'], keepRotationKey: values['keep-rotation-key'],
   })
   if (command === 'plan') console.log(plan(config))
   else if (command === 'run') await runAll(config)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildConfig, destinationPolicy, hostDid, parseSpaceUri, plan, sameRecords, spaceKey, spaceUri } from './lib.mjs'
+import { buildConfig, destinationPolicy, hostDid, parseSpaceUri, plan, rotationKeyList, sameRecords, spaceKey, spaceUri } from './lib.mjs'
 
 const did = 'did:plc:abcdefghijklmnopqrstuvwx'
 const base = { did, source: 'https://pds.old.test', dest: 'https://pds.new.test', exportDir: '/tmp/odp-export-test' }
@@ -51,4 +51,10 @@ test('the configuration refuses insecure addresses and reads secrets only from t
 test('--allowed-app none means a policy with no apps', () => {
   assert.deepEqual(buildConfig({ ...base, allowedApp: ['none'] }, {}).allowedApps, [])
   assert.equal(buildConfig(base, {}).allowedApps, undefined)
+})
+
+test('the rotation list keeps the person own key first and refuses more than five keys', () => {
+  assert.deepEqual(rotationKeyList('did:key:me', ['did:key:new'], ['did:key:standby']), ['did:key:me', 'did:key:new', 'did:key:standby'])
+  assert.deepEqual(rotationKeyList('did:key:me', ['did:key:me', 'did:key:new']), ['did:key:me', 'did:key:new'])
+  assert.throws(() => rotationKeyList('did:key:me', ['a', 'b', 'c'], ['d', 'e']), /at most 5/)
 })

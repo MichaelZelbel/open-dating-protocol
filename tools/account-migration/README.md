@@ -10,7 +10,7 @@ You need, before you start:
 - **the person's own recovery key**, a rotation key of the identity that is not held by either home
   (64 hex characters, and its curve: `k256` or `p256`). Without it the identity cannot be moved;
 - a one-use invite code on the destination home;
-- Node.js 22 or newer and `npm install` in this folder (two identity libraries).
+- Node.js 22 or newer and `npm install` in this folder (the identity and Space libraries).
 
 ```sh
 cd tools/account-migration && npm install
