@@ -41,7 +41,8 @@ Unattended runs pass the same answers as flags or ODP_* environment variables:
 
 An existing settings file in the old format still works:
   sudo bash deploy/self-host/install-home.sh /root/odp-home.env
-Answers are saved to /root/odp-home.env (mode 600), so rerunning the command reuses them.
+Answers are saved to /root/odp-home.env (mode 600), or back into the settings file you gave,
+so rerunning the command reuses them (name the same file again in that case).
 EOF
 }
 
@@ -148,7 +149,7 @@ ask ODP_PDS_HOST 'Name of the account server (DNS name you control, e.g. pds.exa
   'Use a full lower-case domain name.' --pds-host
 pds_default=''
 if [[ -n "${ODP_PDS_HOST:-}" && "$ODP_PDS_HOST" =~ $domain ]]; then
-  if [[ "$ODP_PDS_HOST" == *.*.* ]]; then pds_default="accounts.${ODP_PDS_HOST#*.}"; else pds_default="accounts.${ODP_PDS_HOST}"; fi
+  if [[ "$ODP_PDS_HOST" == pds.*.* ]]; then pds_default="accounts.${ODP_PDS_HOST#pds.}"; else pds_default=""; fi
 fi
 ask ODP_ACCOUNTS_HOST 'Name of the invite and admission service' "$pds_default" "$domain" \
   'Use a full lower-case domain name, different from the account server.' --accounts-host
@@ -287,7 +288,7 @@ if [[ -f "$config/authority.env" ]]; then
 fi
 
 save_target="${settings_file:-$default_settings}"
-if [[ -n "$settings_file" && ! -e "$settings_file.before-installer" ]]; then
+if [[ -n "$settings_file" && "$settings_file" != "$default_settings" && ! -e "$settings_file.before-installer" ]]; then
   cp -p "$settings_file" "$settings_file.before-installer"  # the operator's own file, kept as written
 fi
 save_settings() {

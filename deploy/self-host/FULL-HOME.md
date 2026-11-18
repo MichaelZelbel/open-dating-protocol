@@ -23,7 +23,7 @@ Before installing the home it checks everything that lives outside the server, a
 - **Mail**: it connects to the SMTP server and signs in (it sends nothing). It also warns when the sender domain has no SPF record. It cannot prove delivery to a real inbox: send one real password reset before announcing the home.
 - **Dating app**: its address must resolve, and its HTTPS age-check endpoint must answer, and must reject a made-up login token (HTTP 401 or 403). It cannot prove the endpoint accepts a real user or that the app already has the shared key; that is the app's own setup.
 
-When something is missing it prints `MISSING` lines naming the record, mail setting or address to fix, then waits; press Enter to check again. Your answers are saved to `/root/odp-home.env` (mode 600), so rerunning the same command continues where it stopped and is safe at any time: installed tools, secrets and the running home are reused, never replaced.
+When something is missing it prints `MISSING` lines naming the record, mail setting or address to fix, then waits; press Enter to check again. Your answers are saved to `/root/odp-home.env` (mode 600; or back into the settings file you named), so rerunning the same command continues where it stopped and is safe at any time: installed tools, secrets and the running home are reused, never replaced.
 
 ### The recovery key
 

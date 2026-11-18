@@ -6,6 +6,8 @@ Reports every missing item at once, in words an operator can act on:
   * the SMTP sender (connects and signs in; never sends a message)
   * each trusted partner's HTTPS origin and adult-verification endpoint
 
+The SMTP address is read from the ODP_SMTP_URL environment variable, never from the command line.
+
 Exit 0 when nothing blocks the install, 1 when something does. Warnings never
 block. Nothing is installed or changed on this machine.
 """

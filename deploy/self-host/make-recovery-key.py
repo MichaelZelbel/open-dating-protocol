@@ -7,7 +7,8 @@ not exist yet. The private key goes nowhere else. The installer puts this file
 on memory-backed storage, shows it once, and removes it.
 
   make-recovery-key.py /dev/shm/odp-recovery.json
-  make-recovery-key.py --did-from-private-hex <64 hex>   (prints the did:key; for tests)
+  make-recovery-key.py --did-from-private-hex <64 hex>   (prints the did:key; tests only: never call
+                                                          it from the installer, argv is world-readable)
 """
 
 import base64
