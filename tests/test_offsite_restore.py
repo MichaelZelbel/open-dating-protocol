@@ -133,12 +133,17 @@ class OffsiteRestoreTests(unittest.TestCase):
             for path in self.restored.iterdir():
                 package.add(path, arcname=path.name)
 
-        def decrypt(_arguments, *, stdout, **_kwargs):
-            stdout.write(archive.read_bytes())
+        def decrypt(_arguments, *, stdin, stdout, **_kwargs):
+            # Replace the pathname after hashing. age must still read the open file.
+            archive.rename(root / 'verified-input.tar.gz')
+            archive.write_bytes(b'not the archive that was hashed')
+            stdout.write(stdin.read())
 
         stage = root / 'staged'
         expected = hashlib.sha256(archive.read_bytes()).hexdigest()
         with patch.object(verifier.subprocess, 'run', side_effect=decrypt):
+            with self.assertRaisesRegex(ValueError, 'requires the trusted ciphertext checksum'):
+                verifier.verify(archive, root / 'test.key', stage)
             with self.assertRaisesRegex(ValueError, 'trusted ciphertext checksum'):
                 verifier.verify(archive, root / 'test.key', stage, '0' * 64)
             self.assertFalse(stage.exists())

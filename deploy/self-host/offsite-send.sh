@@ -3,6 +3,7 @@ set -Eeuo pipefail
 
 CONFIG=/etc/open-dating-protocol/offsite-backup.env
 BACKUPS=/var/backups/open-dating-protocol
+STATE=/var/lib/open-dating-protocol
 [[ -f "$CONFIG" && "$(stat -c %a "$CONFIG")" == 600 ]] || { echo 'Missing mode-600 offsite backup configuration.' >&2; exit 1; }
 # Root-owned configuration contains only the public age recipient and SSH route.
 source "$CONFIG"
@@ -11,30 +12,84 @@ source "$CONFIG"
 [[ "$ODP_OFFSITE_RECIPIENT" == age1* ]] || { echo 'Invalid age recipient.' >&2; exit 1; }
 [[ "$ODP_OFFSITE_HOST" =~ ^[a-zA-Z0-9.-]+$ && "$ODP_OFFSITE_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || exit 1
 [[ -f "$ODP_OFFSITE_SSH_KEY" && -f "$ODP_OFFSITE_KNOWN_HOSTS" ]] || exit 1
-for command in age ssh sha256sum flock; do command -v "$command" >/dev/null || exit 1; done
+for command in age ssh sha256sum flock sync; do command -v "$command" >/dev/null || exit 1; done
 
 exec 9>/run/odp-offsite-backup.lock
 flock -n 9 || exit 0
-archive="$(find "$BACKUPS" -maxdepth 1 -type f -name 'odp-pds-*.tar.gz' -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)"
-[[ -n "$archive" && -f "$archive.sha256" ]] || { echo 'No complete local backup.' >&2; exit 1; }
-[[ $(( $(date +%s) - $(stat -c %Y "$archive") )) -le 7200 ]] || { echo 'Latest local backup is stale.' >&2; exit 1; }
-(cd "$BACKUPS" && sha256sum --check --status "$(basename "$archive").sha256") || { echo 'Local backup checksum failed.' >&2; exit 1; }
-
-encrypted="$(mktemp "$BACKUPS/.odp-offsite.XXXXXX")"
+umask 077
+pending="$STATE/offsite-pending"
+completed="$STATE/offsite-last-delivery"
+checksum() { sha256sum -- "$1" | cut -d' ' -f1; }
+route="$(printf '%s\n' "$ODP_OFFSITE_RECIPIENT" "$ODP_OFFSITE_USER" "$ODP_OFFSITE_HOST" "$(checksum "$ODP_OFFSITE_KNOWN_HOSTS")" | sha256sum | cut -d' ' -f1)"
+staging=''
+retired=''
 receipt=''
-trap 'rm -f -- "$encrypted"; if [[ -n "$receipt" ]]; then rm -f -- "$receipt"; fi' EXIT
-age --recipient "$ODP_OFFSITE_RECIPIENT" --output "$encrypted" "$archive"
-chmod 0600 "$encrypted"
-name="$(basename "$archive").age"
-digest="$(sha256sum "$encrypted" | cut -d' ' -f1)"
+delivery=''
+cleanup_spool() {
+  if [[ -n "$1" ]]; then
+    rm -f -- "$1/archive.age" "$1/delivery"
+    rmdir -- "$1"
+  fi
+}
+cleanup() {
+  cleanup_spool "$staging"
+  cleanup_spool "$retired"
+  if [[ -n "$receipt" ]]; then rm -f -- "$receipt"; fi
+  if [[ -n "$delivery" ]]; then rm -f -- "$delivery"; fi
+}
+trap cleanup EXIT
+
+if [[ ! -e "$pending" && ! -L "$pending" ]]; then
+  archive="$(find "$BACKUPS" -maxdepth 1 -type f -name 'odp-pds-*.tar.gz' -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)"
+  [[ -n "$archive" && -f "$archive.sha256" ]] || { echo 'No complete local backup.' >&2; exit 1; }
+  name="$(basename "$archive").age"
+  [[ "$name" =~ ^odp-pds-[0-9]{8}T[0-9]{6}Z\.tar\.gz\.age$ ]] || { echo 'Invalid local backup name.' >&2; exit 1; }
+  read -r source_digest _ <"$archive.sha256"
+  [[ "$source_digest" =~ ^[0-9a-f]{64}$ && "$(checksum "$archive")" == "$source_digest" ]] || {
+    echo 'Local backup checksum failed.' >&2; exit 1;
+  }
+  if [[ -f "$completed" ]]; then
+    read -r last_route last_name last_source _ <"$completed"
+    if [[ "$last_route" == "$route" && "$last_name" == "$name" ]]; then
+      [[ "$last_source" == "$source_digest" ]] || { echo 'Backup name already sent with different content.' >&2; exit 1; }
+      echo "Encrypted off-host backup already accepted: $name"
+      exit 0
+    fi
+  fi
+  [[ $(( $(date +%s) - $(stat -c %Y "$archive") )) -le 7200 ]] || { echo 'Latest local backup is stale.' >&2; exit 1; }
+
+  staging="$(mktemp -d "$STATE/.offsite-encrypt.XXXXXX")"
+  age --recipient "$ODP_OFFSITE_RECIPIENT" --output "$staging/archive.age" "$archive"
+  digest="$(checksum "$staging/archive.age")"
+  printf '%s %s %s %s\n' "$route" "$name" "$source_digest" "$digest" >"$staging/delivery"
+  sync -f "$staging"
+  mv -T -- "$staging" "$pending"
+  staging=''
+  sync -f "$STATE"
+fi
+
+[[ -d "$pending" && ! -L "$pending" ]] || { echo 'Invalid pending backup directory.' >&2; exit 1; }
+read -r pending_route name source_digest digest extra <"$pending/delivery"
+[[ "$pending_route" == "$route" ]] || { echo 'Pending backup belongs to a different peer or recipient.' >&2; exit 1; }
+[[ -z "$extra" && "$name" =~ ^odp-pds-[0-9]{8}T[0-9]{6}Z\.tar\.gz\.age$ &&
+   "$source_digest" =~ ^[0-9a-f]{64}$ && "$digest" =~ ^[0-9a-f]{64}$ && "$(checksum "$pending/archive.age")" == "$digest" ]] || {
+  echo 'Pending encrypted backup checksum or delivery record failed.' >&2; exit 1;
+}
 ssh -i "$ODP_OFFSITE_SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes \
   -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ODP_OFFSITE_KNOWN_HOSTS" \
-  "${ODP_OFFSITE_USER}@${ODP_OFFSITE_HOST}" "receive $name $digest" <"$encrypted"
-receipt="$(mktemp /var/lib/open-dating-protocol/.offsite-last-receipt.XXXXXX)"
+  "${ODP_OFFSITE_USER}@${ODP_OFFSITE_HOST}" "receive $name $digest" <"$pending/archive.age"
+receipt="$(mktemp "$STATE/.offsite-last-receipt.XXXXXX")"
 printf '%s  %s\n' "$digest" "$name" >"$receipt"
-chmod 0600 "$receipt"
-mv -- "$receipt" /var/lib/open-dating-protocol/offsite-last-receipt
+mv -T -- "$receipt" "$STATE/offsite-last-receipt"
 receipt=''
-date -u +%s > /var/lib/open-dating-protocol/offsite-last-success
-chmod 0600 /var/lib/open-dating-protocol/offsite-last-success
+delivery="$(mktemp "$STATE/.offsite-last-delivery.XXXXXX")"
+cat "$pending/delivery" >"$delivery"
+mv -T -- "$delivery" "$completed"
+delivery=''
+date -u +%s >"$STATE/offsite-last-success"
+chmod 0600 "$STATE/offsite-last-success"
+sync -f "$STATE"
+retired="$(mktemp -d "$STATE/.offsite-complete.XXXXXX")"
+mv -T -- "$pending" "$retired"
+sync -f "$STATE"
 echo "Encrypted off-host backup accepted: $name"
