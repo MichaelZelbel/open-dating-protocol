@@ -42,12 +42,12 @@ export function attestation(key, clientId, ownerDid) {
 }
 
 // Reader for one member's Space on the member's current home.
-export async function openReader({ pds, did, space, key, clientId, kem }) {
+export async function openReader({ pds, did, space, key, clientId, kem, guard = false }) {
   const keypair = await P256Keypair.create()
   let grant
   try {
     grant = await jfetch(xrpc(pds, 'com.atproto.space.authorizeSpaceSync'), {
-      body: { space, credentialKey: keypair.did(), clientAttestation: attestation(key, clientId, did) },
+      guard, body: { space, credentialKey: keypair.did(), clientAttestation: attestation(key, clientId, did) },
     })
   } catch (error) {
     if ([400, 401, 403].includes(error.status)) throw new HttpError(403, `Not an allowed reader of ${space}`, 'NotAllowedReader')
@@ -56,14 +56,14 @@ export async function openReader({ pds, did, space, key, clientId, kem }) {
   const headers = async () => (await createSpaceSigHeaders({
     authorization: `Atproto-Space-Credential ${grant.credential}`, audience: did, keypair,
   })).headers
-  const get = async (method, query, raw, maxBytes) => jfetch(xrpc(pds, method, { space, repo: did, ...query }), { headers: await headers(), raw, maxBytes })
+  const get = async (method, query, raw, maxBytes) => jfetch(xrpc(pds, method, { space, repo: did, ...query }), { headers: await headers(), raw, maxBytes, guard })
   return {
     // The host answers a commit request only with a MAC, so ask for one. The revision in
     // the body is a hint that decides whether to fetch more; the records are fetched anyway.
     async commit() {
       const mac = await encapsulate(kem)
       return jfetch(xrpc(pds, 'com.atproto.space.getLatestCommit', { space, repo: did }), {
-        headers: { ...(await headers()), 'accept-signature': formatMacRequest(COMMIT_MAC_PROFILE, mac.keyShare) },
+        headers: { ...(await headers()), 'accept-signature': formatMacRequest(COMMIT_MAC_PROFILE, mac.keyShare) }, guard,
       })
     },
     async records() {

@@ -34,7 +34,7 @@ Every managed member has a **primary home** (for Cherishly, a Cherishly-run home
 `deploy/standby-service/` (Node 24, no runtime dependency beyond `@atproto/crypto`, `@atproto/space` and `@did-plc/lib`):
 
 * `server.mjs`: the HTTP API below, plus a polling loop that keeps copies current (`ODP_STANDBY_POLL_SECONDS`, default 60). Binds to loopback; the web server sends `/v1/standby/*` to it.
-* `takeover-cli.mjs`: the operator command (`list`, `plan <did>`, `run <did> [--force]`, `sync <did>`).
+* `takeover-cli.mjs`: the operator command (`list`, `plan <did>`, `run <did> [--force]`, `abort <did>`, `sync <did>`). Only this command needs the PDS admin password (`PDS_ADMIN_PASSWORD`); the long-running service never has it.
 * `register-app.mjs`: registers an app and writes its bearer token to a mode-600 file.
 * `app-client.mjs`: reference client for the enrolling app (PLC signing, enrollment, opt-out, switching, sealed records, takeover, receipt check, PLC log audit, 72-hour override). An app in another language follows the HTTP contract below.
 * `odp-standby-service.service`, `standby.example.env`: systemd unit and settings.
@@ -63,7 +63,7 @@ The home must publish `https://{accounts}/v1/standby/client-metadata.json`; this
 
 ## App contract
 
-All calls are JSON over HTTPS to `https://{standby accounts origin}/v1/standby`. App calls carry `Authorization: Bearer <app token from register-app.mjs>`. An enrollment belongs to the app that began it; any other app gets `404 NotEnrolled`. Errors are `{error, message}`. Throughout, "member session" means a PDS session the app opens with the member's password on the member's primary home.
+All calls are JSON over HTTPS to `https://{standby accounts origin}/v1/standby`. App calls carry `Authorization: Bearer <app token from register-app.mjs>`. An enrollment belongs to the app that began it; any other app gets `404 NotEnrolled` on every call except `begin`, which answers `409 AlreadyEnrolled` (a registered app is a vetted partner, and could therefore learn that an identity is enrolled or block a pending enrollment for up to 24 hours). Errors are `{error, message}`. Throughout, "member session" means a PDS session the app opens with the member's password on the member's primary home.
 
 ### Public
 
@@ -126,7 +126,7 @@ The standby polls each active enrollment (default every 60 s): a Space credentia
     "signature":"base64url ES256 (IEEE P1363) over the canonical JSON of receipt","kid":"...","verifyWith":"https://.../client-metadata.json"}
    ```
 
-   Verify with the key in `verifyWith`'s `jwks` (`verifyDeletionReceipt`). Afterwards `GET /enrollments/{did}` returns `404`. The standby keeps only a one-way hash of the DID to say it once held an enrollment.
+   Verify with the key (matching `kid`) in the `jwks` of the standby's client metadata, using the client ID the app already trusts for this standby (`standbyClientId` from `begin`), not the `verifyWith` value in the receipt (`verifyDeletionReceipt(proof, standbyClientId)`). Afterwards `GET /enrollments/{did}` returns `404`. The standby keeps only a one-way hash of the DID to say it once held an enrollment.
 
 A deletion receipt proves the standby deleted its files. It cannot prove it kept no other copy (see [Limits](#limits)).
 
@@ -148,9 +148,12 @@ node takeover-cli.mjs list
 node takeover-cli.mjs plan <did>        # shows what would happen; changes nothing
 node takeover-cli.mjs run  <did>        # refuses while the primary answers its health check
 node takeover-cli.mjs run  <did> --force
+node takeover-cli.mjs abort <did>       # only if a run stopped before step 4
 ```
 
-What `run` does (each step is saved and a failed run resumes where it stopped):
+`--force` is only for a primary that is broken, not dead: step 1 below changes the identity's signing key, which stops the old home's repository verifying against its DID document until `abort` (or the member's key) puts it back. `run` first marks the enrollment as taking over, so the poller stops touching its copy, and works from a private snapshot of the copy.
+
+What `run` does (each step is saved and a failed run resumes where it stopped with `run` again):
 
 1. **Temporary signing key.** The dead home can no longer sign for the identity, so the standby signs a PLC operation with its rotation key that sets the identity's `atproto` signing key to a throwaway key it generates.
 2. **Account.** It signs a service-auth JWT (`createAccount`, audience its own PDS) with the throwaway key, mints one invite with the PDS admin password and creates the account under the **same DID** with a random password. The account starts deactivated. The handle is the old first label under the standby's domain.
@@ -160,9 +163,11 @@ What `run` does (each step is saved and a failed run resumes where it stopped):
 6. **Space.** Creates the member's `profile` Space with the old app list mapped to this home's app IDs (an app not registered here is reported in `skippedApps`), uploads each blob (CID checked) right before the records, writes the records.
 7. **Credentials for the app.** Seals `{did, handle, password, pds}` to the delivery key given at enrollment.
 
+`abort` works only before step 4: it signs a PLC operation that restores the identity's original signing key (saved in step 1), deletes the half-made account and returns the enrollment to `active`. After step 4 the identity points at the standby and the only way is forward (`run` again). The member's recovery key can also undo any of these operations for 72 hours. `abort` is not exercised in the lab.
+
 The app then:
 
-* `GET /enrollments/{did}/takeover` returns `{did, handle, pds, completedAt, sealedCredentials, restored:{records,blobs,publicRepo}, skippedApps, sealedRecords, sealed:{name: sealedObject}}`. Open `sealedCredentials` with the delivery private key (`fetchTakeover`). Open the sealed records with the app's own key. Until the app calls this, status is `taken-over`.
+* `GET /enrollments/{did}/takeover` returns `{did, handle, pds, completedAt, sealedCredentials, restored:{records,blobs,publicRepo}, skippedApps, sealedRecords, sealed:{name: sealedObject}}`. Open `sealedCredentials` with the delivery private key (`fetchTakeover`). Open the sealed records with the app's own key. The status stays `taken-over` until the app acknowledges.
 * Signs in at the standby with the new password: full write access again, as the enrolling app.
 * **Republishes the member in the new home's directory** (`/v1/invites`, `/v1/admit`, `/v1/profile-directory` against the standby's accounts service, with the app's own eligibility adapter), and re-applies its own Space policy choices. The service restores the policy from `sharedAppIds` but does not know the member's directory choices.
 * Re-creates the intimate Space from the opened sealed record, if the app uses one.
@@ -175,8 +180,8 @@ Every other app finds the profile by resolving the DID: the PLC entry now names 
 
 * The standby cannot silently take an identity: its key ranks below the member's key, so the app can override any standby operation for 72 hours (proved in the lab), and the app should read the PLC log regularly (`standbyOperations`).
 * A member, or an app acting for one, can enrol a DID it does not control only as a pending record: `complete` succeeds only when the standby's key is on the PLC entry, which needs a rotation key.
-* The standby fetches the primary PDS address from the DID document. It accepts HTTPS to public addresses only (resolved), so a member cannot aim it at an internal address.
-* Rotation keys and takeover secrets are written to the standby's database wrapped with `ODP_STANDBY_KEY_SECRET` (AES-256-GCM, scrypt). The service still must be treated as holding keys that can rewrite its enrolled members' PLC entries; give it its own host user, disk encryption and no shell access for apps.
+* The standby fetches the primary PDS address from the DID document. It accepts HTTPS to public addresses only, and checks the address at connection time rather than only before it, so neither an internal address nor a name that changes its answer reaches an internal service. Every response from a primary is read with a size cap (16 MiB for JSON, 64 MiB per blob and for the public repository; at most 2000 records, 100 blobs and 256 MiB of media per member).
+* Rotation keys and takeover secrets are written to the standby's database wrapped with `ODP_STANDBY_KEY_SECRET` (AES-256-GCM, scrypt). The service refuses to start without it. The service still must be treated as holding keys that can rewrite its enrolled members' PLC entries; give it its own host user, disk encryption and no shell access for apps.
 * The app's bearer token is server-side only, like the partner feed token.
 * Media bytes are written only after their SHA-256 matches their CID.
 
@@ -194,7 +199,7 @@ Every other app finds the profile by resolving the DID: the PLC entry now names 
 8. **Takeover.** The standby reports `primary.unreachableSince`. The operator runs `plan`, then `run` on B for River, and on C for Ash.
 9. **Afterwards.** River's PLC entry names home B and the new handle; her key still ranks first and the only key added is the new home's own. All three test apps read her profile, listing, photo and video from home B, including the latest edit. The enrolling app receives its credentials sealed to its key, opens its sealed intimate record, signs in at home B, edits the profile, and all apps read the edit. The app republishes her in home B's directory and the other apps find her there, removes the dead home's key with the recovery key, and acknowledges, after which the standby deletes its working copy. Ash, who had switched to C, is served by home C.
 
-26 checks, in one run, about four minutes. Unit tests for the sealing, digest, key wrapping, CID check, address check and the copy store run with `node --test deploy/standby-service/*.test.mjs`.
+26 checks, in one run, about four minutes. Unit tests for the sealing, digest, key wrapping, CID check, address and size guards and the copy store run with `node --test deploy/standby-service/*.test.mjs`.
 
 ## What is not proven
 

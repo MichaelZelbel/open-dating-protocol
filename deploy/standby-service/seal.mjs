@@ -33,8 +33,11 @@ export function seal(publicJwk, plaintext, aad = '') {
     ct: ct.toString('base64url'), tag: cipher.getAuthTag().toString('base64url'),
   }
 }
-export function open(privateJwk, sealed) {
+// `expectedAad` is the context the caller expects (for example the DID and the record name);
+// a sealed object made for another context is refused even though its tag is valid.
+export function open(privateJwk, sealed, expectedAad) {
   if (sealed?.v !== 1) throw new Error('Unknown sealed format')
+  if (expectedAad !== undefined && sealed.aad !== expectedAad) throw new Error('The sealed object was made for a different context')
   const secret = diffieHellman({
     privateKey: createPrivateKey({ key: privateJwk, format: 'jwk' }),
     publicKey: createPublicKey({ key: sealed.epk, format: 'jwk' }),

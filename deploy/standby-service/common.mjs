@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto'
 import dns from 'node:dns/promises'
+import https from 'node:https'
 import net from 'node:net'
 
 export class HttpError extends Error {
@@ -32,30 +33,70 @@ export function contentDigest(records) {
 const blocked = new net.BlockList()
 for (const [address, prefix] of [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
-  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
   ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
 ]) blocked.addSubnet(address, prefix, 'ipv4')
-for (const [address, prefix] of [['2001:db8::', 32], ['2001::', 32], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['::1', 128]]) {
-  blocked.addSubnet(address, prefix, 'ipv6')
-}
+for (const [address, prefix] of [
+  ['2001:db8::', 32], ['2001::', 32], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['::1', 128], ['::', 128],
+  ['::ffff:0:0', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48],
+]) blocked.addSubnet(address, prefix, 'ipv6')
+const isBlocked = (address, family) => blocked.check(address, family === 6 ? 'ipv6' : 'ipv4')
 
 // The primary PDS URL comes from a DID document that its owner controls. Without this
 // check a member could point the standby at an internal address. The lab sets
 // ODP_ALLOW_LOCAL_PLC=true because every name there is a private test name.
+// This early check gives a clean error; the connection itself is checked again (below).
 export async function assertPublicHttps(urlText, allowLocal = false) {
   const url = new URL(urlText)
   if (url.protocol !== 'https:' || url.username || url.password) throw new HttpError(400, 'The primary home must be an HTTPS address')
   if (allowLocal) return url.origin
   const addresses = net.isIP(url.hostname)
-    ? [{ address: url.hostname, family: net.isIP(url.hostname) }]
+    ? [{ address: url.hostname.replace(/^\[|\]$/g, ''), family: net.isIP(url.hostname.replace(/^\[|\]$/g, '')) }]
     : await dns.lookup(url.hostname, { all: true })
-  if (!addresses.length || addresses.some(a => blocked.check(a.address, a.family === 6 ? 'ipv6' : 'ipv4'))) {
+  if (!addresses.length || addresses.some(a => isBlocked(a.address, a.family))) {
     throw new HttpError(400, 'The primary home resolves to a non-public address')
   }
   return url.origin
 }
 
-export async function jfetch(url, { method, body, headers, token, raw, timeout = 15000, maxBytes = 64 * 1024 * 1024 } = {}) {
+// A DNS name can change its answer between the check above and the connection. This
+// transport resolves inside the connection, so the address that was checked is the
+// address that is used.
+function guardedRequest(url, { method, headers, payload, timeout }) {
+  return new Promise((resolve, reject) => {
+    // An IP address in the URL skips name resolution, so it has to be checked here.
+    const host = new URL(url).hostname.replace(/^\[|\]$/g, '')
+    if (net.isIP(host) && isBlocked(host, net.isIP(host))) return reject(new HttpError(400, 'The primary home resolves to a non-public address'))
+    const request = https.request(url, {
+      method, headers: Object.fromEntries(headers), timeout,
+      lookup: (hostname, options, callback) => dns.lookup(hostname, { ...options, all: false }).then(({ address, family }) => {
+        if (isBlocked(address, family)) throw new HttpError(400, 'The primary home resolves to a non-public address')
+        return callback(null, address, family)
+      }).catch(callback),
+    }, response => resolve({
+      ok: response.statusCode >= 200 && response.statusCode < 300, status: response.statusCode,
+      headers: new Headers(Object.entries(response.headers).filter(([, v]) => typeof v === 'string')), body: response,
+    }))
+    request.on('timeout', () => request.destroy(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })))
+    request.on('error', reject)
+    request.end(payload)
+  })
+}
+
+async function readCapped(body, maxBytes) {
+  const parts = []
+  let size = 0
+  for await (const part of body) {
+    size += part.length
+    if (size > maxBytes) throw new HttpError(413, 'Response too large')
+    parts.push(part)
+  }
+  return Buffer.concat(parts)
+}
+
+// JSON by default; `raw` returns bytes. Every body is read with a size cap because the
+// answering server may be hostile. `guard` pins the connection to public addresses.
+export async function jfetch(url, { method, body, headers, token, raw, timeout = 15000, maxBytes, guard = false } = {}) {
   const h = new Headers(headers)
   if (token) h.set('authorization', `Bearer ${token}`)
   let payload
@@ -63,24 +104,18 @@ export async function jfetch(url, { method, body, headers, token, raw, timeout =
     if (Buffer.isBuffer(body) || body instanceof Uint8Array) payload = body
     else { payload = JSON.stringify(body); if (!h.has('content-type')) h.set('content-type', 'application/json') }
   }
-  const response = await fetch(url, {
-    method: method ?? (body === undefined ? 'GET' : 'POST'), headers: h, body: payload,
-    redirect: 'error', signal: AbortSignal.timeout(timeout),
-  })
+  const verb = method ?? (body === undefined ? 'GET' : 'POST')
+  const response = guard
+    ? await guardedRequest(url, { method: verb, headers: h, payload, timeout })
+    : await fetch(url, { method: verb, headers: h, body: payload, redirect: 'error', signal: AbortSignal.timeout(timeout) })
+  const limit = maxBytes ?? (raw ? 64 * 1024 * 1024 : 16 * 1024 * 1024)
+  if (Number(response.headers.get('content-length')) > limit) throw new HttpError(413, 'Response too large')
+  const bytes = await readCapped(response.body ?? [], limit)
   if (raw) {
     if (!response.ok) throw new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status}`)
-    // The sender may be hostile: refuse a declared size over the cap and stop reading at the cap.
-    if (Number(response.headers.get('content-length')) > maxBytes) throw new HttpError(413, 'Response too large')
-    const parts = []
-    let size = 0
-    for await (const part of response.body) {
-      size += part.length
-      if (size > maxBytes) throw new HttpError(413, 'Response too large')
-      parts.push(part)
-    }
-    return { bytes: Buffer.concat(parts), headers: response.headers }
+    return { bytes, headers: response.headers }
   }
-  const text = await response.text()
+  const text = bytes.toString('utf8')
   let data
   try { data = text ? JSON.parse(text) : undefined } catch { data = { message: text.slice(0, 200) } }
   if (!response.ok) {
@@ -89,8 +124,9 @@ export async function jfetch(url, { method, body, headers, token, raw, timeout =
   return data
 }
 
-// At-rest wrapping for the private keys the standby holds. Optional but recommended: set
-// ODP_STANDBY_KEY_SECRET to a long random value kept outside the data directory.
+// At-rest wrapping for the private keys the standby holds. The service refuses to start
+// without ODP_STANDBY_KEY_SECRET (a long random value kept outside the data directory).
+// An empty secret is accepted here only so tests can run without one.
 export function wrapSecret(secret, plaintext) {
   if (!secret) return `plain:${plaintext}`
   const salt = randomBytes(16)

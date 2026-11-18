@@ -265,7 +265,7 @@ async function startAuthority(home) {
 }
 
 // The standby service of a home. Production runs the same program under systemd.
-function standbyEnv(home) {
+function standbyEnv(home, { admin = false } = {}) {
   return {
     ...process.env,
     ODP_STANDBY_PORT: String(home.standbyPort),
@@ -274,7 +274,8 @@ function standbyEnv(home) {
     ODP_STANDBY_PUBLIC_PDS_URL: home.pds,
     ODP_STANDBY_ACCOUNTS_ORIGIN: home.accounts,
     ODP_STANDBY_PLC_URL: PLC_LOCAL,
-    PDS_ADMIN_PASSWORD: home.admin,
+    // Only the operator command gets the PDS admin password; the running service never has it.
+    ...(admin ? { PDS_ADMIN_PASSWORD: home.admin } : {}),
     ODP_HOME_NAME: home.name,
     ODP_STANDBY_KEY_SECRET: home.keySecret,
     ODP_STANDBY_POLL_SECONDS: '2',
@@ -297,7 +298,7 @@ async function startStandby(home) {
 }
 // Async on purpose: the lab's own proxy runs in this process and the command needs it.
 const operator = (home, ...args) => new Promise(resolve => {
-  const child = spawn('node', [path.join(standbySource, 'takeover-cli.mjs'), ...args], { env: standbyEnv(home) })
+  const child = spawn('node', [path.join(standbySource, 'takeover-cli.mjs'), ...args], { env: standbyEnv(home, { admin: true }) })
   let stdout = '', stderr = ''
   child.stdout.on('data', chunk => { stdout += chunk })
   child.stderr.on('data', chunk => { stderr += chunk })
@@ -517,7 +518,7 @@ try {
   const rowanDir = copyDir(homeB, rowan.did)
   assert(fs.existsSync(rowanDir))
   const proof = await removeEnrollment(homeB.svc, rowan.did)
-  await verifyDeletionReceipt(proof)
+  await verifyDeletionReceipt(proof, rowanEnrolled.begun.standbyClientId)
   assert.equal(proof.receipt.deleted.records, 2)
   assert.equal(proof.receipt.deleted.blobs, 2)
   assert(!fs.existsSync(rowanDir), 'the copy directory is gone')
@@ -554,7 +555,7 @@ try {
   const ashKeys = await rotationKeys(ash.did)
   assert(ashKeys.includes(ashC.begun.rotationKey) && !ashKeys.includes(ashB.begun.rotationKey))
   const ashReceipt = await removeEnrollment(homeB.svc, ash.did)
-  await verifyDeletionReceipt(ashReceipt)
+  await verifyDeletionReceipt(ashReceipt, ashB.begun.standbyClientId)
   assert(!fs.existsSync(copyDir(homeB, ash.did)))
   assert.equal((await enrollmentStatus(homeC.svc, ash.did)).copy.records, 2)
   await putSealed(homeC.svc, ash.did, 'intimate', intimateKey.publicJwk, intimate)

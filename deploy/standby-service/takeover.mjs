@@ -21,7 +21,7 @@ async function primaryReachable(ctx, e) {
   try {
     const doc = await plcDocument(ctx.config.plcUrl, e.did)
     const origin = await assertPublicHttps(pdsEndpoint(doc), ctx.config.allowLocal)
-    await jfetch(`${origin}/xrpc/_health`, { timeout: 8000 })
+    await jfetch(`${origin}/xrpc/_health`, { timeout: 8000, guard: !ctx.config.allowLocal })
     return true
   } catch { return false }
 }
@@ -34,9 +34,12 @@ export async function takeoverPlan(ctx, did, { force = false } = {}) {
   if (!e.last_synced_at) throw new HttpError(409, 'The copy has never been synced', 'NoCopy')
   const doc = await plcDocument(config.plcUrl, did)
   const data = await plcData(config.plcUrl, did)
-  if (new URL(pdsEndpoint(doc)).origin === new URL(config.publicPds).origin) throw new HttpError(409, 'The identity already lives on this home', 'AlreadyHere')
+  // A takeover that stopped part-way resumes: the identity may already point here and the
+  // primary no longer matters.
+  const resuming = e.status === 'takeover-running'
+  if (!resuming && new URL(pdsEndpoint(doc)).origin === new URL(config.publicPds).origin) throw new HttpError(409, 'The identity already lives on this home', 'AlreadyHere')
   if (!data.rotationKeys.includes(e.rotation_did)) throw new HttpError(409, 'This standby no longer holds a rotation key for the identity', 'KeyMissing')
-  const reachable = await primaryReachable(ctx, e)
+  const reachable = resuming ? false : await primaryReachable(ctx, e)
   if (reachable && !force) throw new HttpError(409, 'The primary home answers its health check; refusing to take over (use force only if it is broken)', 'PrimaryAlive')
   const registry = (await jfetch(`${config.accountsOrigin}/v1/apps`)).apps
   const known = new Map(registry.map(app => [app.id, app.clientId]))
@@ -54,11 +57,16 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
   const signer = await keypairFromHex(unwrapSecret(config.keySecret, e.rotation_key))
   const state = e.takeover_state ? JSON.parse(e.takeover_state) : { step: 'start' }
   const save = patch => { Object.assign(state, patch); store.update(did, { status: 'takeover-running', takeover_state: JSON.stringify(state) }) }
+  // Stop the poller from touching this member's copy, then work from a private snapshot so
+  // a sync that was already running cannot swap files under the restore.
+  save({})
   // The alpha PDS refuses createSpace and record writes on a deactivated account, so the
   // private Space is restored after activation; the public repository goes in before.
   const order = ['start', 'temp-key', 'account', 'public', 'identity', 'activated', 'restored']
   const done = step => order.indexOf(state.step) >= order.indexOf(step)
-  const dir = store.dir(did)
+  const live = store.dir(did)
+  const dir = `${live}.takeover`
+  if (!fs.existsSync(dir)) fs.cpSync(live, dir, { recursive: true })
   const { records, manifest } = readCopy(dir)
 
   if (!done('temp-key')) {
@@ -66,37 +74,49 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
     // at a throwaway key the standby holds. The rotation key authorises this change.
     const temp = await newRotationKey()
     log('PLC: moving the signing key to a temporary key')
-    await updatePlc(config.plcUrl, did, signer, data => ({ ...data, verificationMethods: { ...data.verificationMethods, atproto: temp.did } }))
-    save({ step: 'temp-key', tempKey: wrapSecret(config.keySecret, temp.hex), password: wrapSecret(config.keySecret, b64u(randomBytes(24))) })
+    let original
+    await updatePlc(config.plcUrl, did, signer, data => {
+      original = data.verificationMethods.atproto
+      return { ...data, verificationMethods: { ...data.verificationMethods, atproto: temp.did } }
+    })
+    save({ step: 'temp-key', originalSigningKey: original, tempKey: wrapSecret(config.keySecret, temp.hex), password: wrapSecret(config.keySecret, b64u(randomBytes(24))) })
   }
 
   const password = unwrapSecret(config.keySecret, state.password)
+  const signIn = () => jfetch(xrpc(config.pds, 'com.atproto.server.createSession'), { body: { identifier: did, password } })
   let session
   if (!done('account')) {
-    const { code } = await jfetch(xrpc(config.pds, 'com.atproto.server.createInviteCode'), {
-      headers: { authorization: basic(config.adminPassword) }, body: { useCount: 1 },
-    }).then(r => ({ code: r.code }))
-    const temp = await keypairFromHex(unwrapSecret(config.keySecret, state.tempKey))
-    const jwt = await serviceJwt({ iss: did, aud: `did:web:${config.pdsHostname}`, lxm: 'com.atproto.server.createAccount', keypair: temp })
-    const label = plan.handleLabel.replace(/[^a-z0-9-]/g, '').slice(0, 30) || 'member'
-    const handle = state.handle ?? `${label}.${config.pdsHostname}`
-    const retry = Boolean(state.attempted)
-    if (!retry) save({ attempted: true, step: state.step })
-    log(`Home: creating the account for ${handle}`)
-    try {
-      session = await jfetch(xrpc(config.pds, 'com.atproto.server.createAccount'), {
-        headers: { authorization: `Bearer ${jwt}` },
-        body: { did, handle, email: `member-${did.slice(-8)}@${config.memberEmailDomain}`, password, inviteCode: code },
-      })
-    } catch (error) {
-      // A run that stopped after the account was created but before it was saved: the
-      // account exists with this password, so sign in and carry on.
-      if (retry) session = await jfetch(xrpc(config.pds, 'com.atproto.server.createSession'), { body: { identifier: did, password } })
-      else throw error
-    }
-    save({ step: 'account', handle })
+    // A run that stopped after the account was created but before the step was saved finds
+    // the account already there: try signing in first, and only then create it.
+    session = state.attempted ? await signIn().catch(() => null) : null
+    if (!session) {
+      const temp = await keypairFromHex(unwrapSecret(config.keySecret, state.tempKey))
+      const label = plan.handleLabel.replace(/[^a-z0-9-]/g, '').slice(0, 30) || 'member'
+      const candidates = state.handle ? [state.handle] : [`${label}.${config.pdsHostname}`, `${label}-${did.slice(-4)}.${config.pdsHostname}`]
+      save({ attempted: true })
+      let failure
+      for (const handle of candidates) {
+        const { code } = await jfetch(xrpc(config.pds, 'com.atproto.server.createInviteCode'), {
+          headers: { authorization: basic(config.adminPassword) }, body: { useCount: 1 },
+        })
+        const jwt = await serviceJwt({ iss: did, aud: `did:web:${config.pdsHostname}`, lxm: 'com.atproto.server.createAccount', keypair: temp })
+        log(`Home: creating the account for ${handle}`)
+        try {
+          session = await jfetch(xrpc(config.pds, 'com.atproto.server.createAccount'), {
+            headers: { authorization: `Bearer ${jwt}` },
+            body: { did, handle, email: `member-${did.slice(-8)}@${config.memberEmailDomain}`, password, inviteCode: code },
+          })
+          save({ step: 'account', handle })
+          break
+        } catch (error) {
+          failure = error
+          if (!/handle/i.test(error.message)) break
+        }
+      }
+      if (!session) throw failure
+    } else save({ step: 'account', handle: state.handle ?? session.handle })
   }
-  session ??= await jfetch(xrpc(config.pds, 'com.atproto.server.createSession'), { body: { identifier: did, password } })
+  session ??= await signIn()
   const auth = { authorization: `Bearer ${session.accessJwt}` }
 
   if (!done('public')) save({ step: 'public', publicRepo: await restorePublicRepo(ctx, { auth, dir, log }) })
@@ -120,7 +140,7 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
     save({ step: 'activated' })
   }
   if (!done('restored')) {
-    const active = await jfetch(xrpc(config.pds, 'com.atproto.server.createSession'), { body: { identifier: did, password } })
+    const active = await signIn()
     const restored = await restore(ctx, { did, auth: { authorization: `Bearer ${active.accessJwt}` }, dir, records, manifest, allowedApps: plan.allowedApps, log })
     save({ step: 'restored', restored: { ...restored, publicRepo: state.publicRepo } })
   }
@@ -137,6 +157,27 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
   store.update(did, { status: 'taken-over', takeover_result: JSON.stringify(result), takeover_state: null })
   log(`Takeover complete: ${did} now lives at ${config.publicPds} as ${handle}`)
   return { ...result, sealedCredentials: undefined }
+}
+
+// Undo a takeover that stopped before the identity moved: give the identity back its
+// original signing key, remove the half-made account, and make the enrollment active again.
+// Once the identity points here (step `identity` or later) the only way is forward.
+export async function abortTakeover(ctx, did) {
+  const { config, store } = ctx
+  const e = store.get(did)
+  if (!e || e.status !== 'takeover-running') throw new HttpError(409, 'No unfinished takeover for this identity', 'NotRunning')
+  const state = e.takeover_state ? JSON.parse(e.takeover_state) : { step: 'start' }
+  if (['identity', 'activated', 'restored'].includes(state.step)) throw new HttpError(409, 'The identity already moved here; resume with run instead', 'TooLate')
+  if (state.originalSigningKey) {
+    const signer = await keypairFromHex(unwrapSecret(config.keySecret, e.rotation_key))
+    await updatePlc(config.plcUrl, did, signer, data => ({ ...data, verificationMethods: { ...data.verificationMethods, atproto: state.originalSigningKey } }))
+  }
+  if (['account', 'public'].includes(state.step)) {
+    await jfetch(xrpc(config.pds, 'com.atproto.admin.deleteAccount'), { headers: { authorization: basic(config.adminPassword) }, body: { did } }).catch(() => {})
+  }
+  fs.rmSync(`${store.dir(did)}.takeover`, { recursive: true, force: true })
+  store.update(did, { status: 'active', takeover_state: null })
+  return { aborted: true, signingKeyRestored: Boolean(state.originalSigningKey) }
 }
 
 async function restorePublicRepo(ctx, { auth, dir, log }) {

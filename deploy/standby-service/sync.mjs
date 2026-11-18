@@ -9,30 +9,48 @@ const MAX_BLOB_BYTES = 64 * 1024 * 1024
 const MAX_REPO_BYTES = 64 * 1024 * 1024
 const MAX_RECORDS = 2000
 const MAX_BLOBS = 100
-const MAX_TOTAL_BYTES = 512 * 1024 * 1024
+const MAX_TOTAL_BYTES = 256 * 1024 * 1024
 
 const networkError = error => error.name === 'TimeoutError' || error.name === 'TypeError' || error.status >= 500
 
+// One task at a time per member inside this process, so a poll can never write a copy
+// back after a removal or acknowledgement deleted it.
+const queues = new Map()
+export function withLock(did, task) {
+  const run = (queues.get(did) ?? Promise.resolve()).catch(() => {}).then(task)
+  queues.set(did, run)
+  run.finally(() => { if (queues.get(did) === run) queues.delete(did) }).catch(() => {})
+  return run
+}
+
 // Bring one member's copy up to date. A cheap check of the Space's commit revision comes
-// first; records and blobs are fetched only when it moved (or when forced).
-export async function syncEnrollment(ctx, e, { force = false } = {}) {
+// first; records and blobs are fetched only when it moved (or when forced). `allowPending`
+// is for the first copy during enrollment; every other caller needs an active enrollment.
+export function syncEnrollment(ctx, enrollment, { force = false, allowPending = false } = {}) {
+  return withLock(enrollment.did, () => syncLocked(ctx, enrollment.did, { force, allowPending }))
+}
+
+async function syncLocked(ctx, did, { force, allowPending }) {
   const { config, store } = ctx
+  const e = store.get(did)
+  if (!e || !(e.status === 'active' || (allowPending && e.status === 'pending'))) return { skipped: 'not syncing this enrollment' }
   const now = Date.now()
+  const guard = !config.allowLocal
   try {
-    const doc = await plcDocument(config.plcUrl, e.did)
+    const doc = await plcDocument(config.plcUrl, did)
     const endpoint = pdsEndpoint(doc)
     if (new URL(endpoint).origin === new URL(config.publicPds).origin) return { skipped: 'identity already points at this home' }
     const pds = await assertPublicHttps(endpoint, config.allowLocal)
     const reader = await openReader({
-      pds, did: e.did, space: ownerSpace(e.did), key: config.attestationKey, clientId: clientMetadataUrl(config.accountsOrigin), kem: kemKey(doc),
+      pds, did, space: ownerSpace(did), key: config.attestationKey, clientId: clientMetadataUrl(config.accountsOrigin), kem: kemKey(doc), guard,
     })
     let rev = null
     try { rev = (await reader.commit()).commit?.rev ?? null } catch (error) { if (error.status === 403) throw error }
     if (!force && rev && rev === e.last_rev) {
-      store.update(e.did, { last_checked_at: now, fail_count: 0, last_error: null, primary_down_since: null })
+      store.update(did, { last_checked_at: now, fail_count: 0, last_error: null, primary_down_since: null })
       return { changed: false, rev }
     }
-    const dir = store.dir(e.did)
+    const dir = store.dir(did)
     const records = (await reader.records()).map(({ collection, rkey, value }) => ({ collection, rkey, value }))
     if (records.length > MAX_RECORDS) throw new Error(`The Space holds more than ${MAX_RECORDS} records`)
     const wanted = await reader.blobCids()
@@ -41,14 +59,18 @@ export async function syncEnrollment(ctx, e, { force = false } = {}) {
     try { for (const item of readCopy(dir).manifest.blobs) held.set(item.cid, item) } catch {}
     const blobs = new Map()
     const manifestBlobs = []
+    let total = 0
     for (const cid of wanted) {
       if (held.has(cid) && fs.existsSync(path.join(dir, 'blobs', cid))) {
+        total += held.get(cid).size
+        if (total > MAX_TOTAL_BYTES) throw new Error('The media in the Space exceed the standby size limit')
         blobs.set(cid, null)
         manifestBlobs.push(held.get(cid))
         continue
       }
-      const { bytes, headers } = await reader.blob(cid, MAX_BLOB_BYTES)
+      const { bytes, headers } = await reader.blob(cid, Math.min(MAX_BLOB_BYTES, MAX_TOTAL_BYTES - total))
       if (!blobMatchesCid(cid, bytes)) throw new Error(`Blob ${cid} failed verification`)
+      total += bytes.length
       blobs.set(cid, bytes)
       manifestBlobs.push({ cid, mime: headers.get('content-type') ?? 'application/octet-stream', size: bytes.length })
     }
@@ -56,47 +78,51 @@ export async function syncEnrollment(ctx, e, { force = false } = {}) {
     let repoCar = null
     let repoRev = e.last_repo_rev
     try {
-      const latest = await jfetch(`${pds}/xrpc/com.atproto.sync.getLatestCommit?${new URLSearchParams({ did: e.did })}`)
+      const latest = await jfetch(`${pds}/xrpc/com.atproto.sync.getLatestCommit?${new URLSearchParams({ did })}`, { guard })
       if (latest.rev !== e.last_repo_rev) {
-        const { bytes } = await jfetch(`${pds}/xrpc/com.atproto.sync.getRepo?${new URLSearchParams({ did: e.did })}`, { raw: true, timeout: 60000, maxBytes: MAX_REPO_BYTES })
+        const { bytes } = await jfetch(`${pds}/xrpc/com.atproto.sync.getRepo?${new URLSearchParams({ did })}`, { raw: true, timeout: 60000, maxBytes: MAX_REPO_BYTES, guard })
         repoCar = bytes
         repoRev = latest.rev
       }
     } catch { /* the public repository is optional */ }
     const digest = contentDigest(records)
-    const bytes = manifestBlobs.reduce((sum, b) => sum + b.size, 0)
-    if (bytes > MAX_TOTAL_BYTES) throw new Error('The media in the Space exceed the standby size limit')
     const manifest = {
-      did: e.did, space: ownerSpace(e.did), rev, repoRev, syncedAt: now, digest,
+      did, space: ownerSpace(did), rev, repoRev, syncedAt: now, digest,
       records: records.map(r => ({ collection: r.collection, rkey: r.rkey })), blobs: manifestBlobs,
     }
+    // The row may have changed while the network calls ran (a takeover started in another
+    // process). Check again immediately before replacing the copy.
+    const current = store.get(did)
+    if (!current || !(current.status === 'active' || (allowPending && current.status === 'pending'))) return { skipped: 'enrollment changed during the sync' }
     writeCopy(dir, { records, blobs, repoCar, manifest })
-    store.update(e.did, {
+    store.update(did, {
       last_rev: rev, last_repo_rev: repoRev, last_synced_at: now, last_checked_at: now, record_count: records.length,
-      blob_count: manifestBlobs.length, byte_count: bytes, digest, fail_count: 0, last_error: null, primary_down_since: null,
+      blob_count: manifestBlobs.length, byte_count: total, digest, fail_count: 0, last_error: null, primary_down_since: null,
       handle: (doc.alsoKnownAs?.find(a => a.startsWith('at://')) ?? '').slice(5) || e.handle, primary_pds: pds,
     })
     return { changed: true, rev, records: records.length, blobs: manifestBlobs.length, digest }
   } catch (error) {
-    store.update(e.did, {
-      last_checked_at: now, fail_count: e.fail_count + 1, last_error: String(error.message).slice(0, 300),
-      primary_down_since: networkError(error) ? (e.primary_down_since ?? now) : e.primary_down_since,
-    })
+    if (store.get(did)) {
+      store.update(did, {
+        last_checked_at: now, fail_count: e.fail_count + 1, last_error: String(error.message).slice(0, 300),
+        primary_down_since: networkError(error) ? (e.primary_down_since ?? now) : e.primary_down_since,
+      })
+    }
     throw error
   }
 }
 
 export function startPolling(ctx, log = console) {
   let running = false
+  const pass = async () => {
+    for (const e of ctx.store.all('active')) {
+      try { await syncEnrollment(ctx, e) } catch (error) { log.error(`sync ${e.did.slice(-6)}: ${error.message}`) }
+    }
+  }
   const run = async () => {
     if (running) return
     running = true
     try { await pass() } finally { running = false }
-  }
-  const pass = async () => {
-    for (const e of ctx.store.all('active')) {
-      try { await syncEnrollment(ctx, ctx.store.get(e.did)) } catch (error) { log.error(`sync ${e.did.slice(-6)}: ${error.message}`) }
-    }
   }
   return setInterval(run, ctx.config.pollSeconds * 1000).unref()
 }

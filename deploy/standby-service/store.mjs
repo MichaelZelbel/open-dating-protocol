@@ -8,6 +8,8 @@ const slug = did => createHash('sha256').update(did).digest('hex').slice(0, 32)
 export function openStore(dataDir) {
   fs.mkdirSync(path.join(dataDir, 'copies'), { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(path.join(dataDir, 'standby.sqlite'))
+  // The server and the operator command open this file at the same time.
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;')
   db.exec(`CREATE TABLE IF NOT EXISTS apps (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS enrollments (
   did TEXT PRIMARY KEY, app_id TEXT NOT NULL, status TEXT NOT NULL,
@@ -87,6 +89,6 @@ export function destroyCopy(dir) {
     }
     count('blobs', 'blobs'); count('sealed', 'sealed')
   }
-  for (const target of [dir, `${dir}.staging`, `${dir}.old`]) fs.rmSync(target, { recursive: true, force: true })
+  for (const target of [dir, `${dir}.staging`, `${dir}.old`, `${dir}.takeover`]) fs.rmSync(target, { recursive: true, force: true })
   return tally
 }

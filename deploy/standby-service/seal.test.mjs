@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
-import { assertPublicHttps, blobMatchesCid, cidDigestHex, contentDigest, unwrapSecret, wrapSecret } from './common.mjs'
+import http from 'node:http'
+import { assertPublicHttps, blobMatchesCid, cidDigestHex, contentDigest, jfetch, unwrapSecret, wrapSecret } from './common.mjs'
 import { newDeliveryKey, open, seal } from './seal.mjs'
 
 test('only the holder of the delivery key can open a sealed value, and the context is bound', () => {
@@ -10,6 +11,8 @@ test('only the holder of the delivery key can open a sealed value, and the conte
   assert.equal(open(key.privateJwk, sealed).toString(), 'new password')
   assert.throws(() => open(newDeliveryKey().privateJwk, sealed))
   assert.throws(() => open(key.privateJwk, { ...sealed, aad: 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb' }))
+  assert.throws(() => open(key.privateJwk, sealed, 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb'), /different context/)
+  assert.equal(open(key.privateJwk, sealed, 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa').toString(), 'new password')
   assert.throws(() => seal({ ...key.publicJwk, d: 'x' }, Buffer.from('x')))
 })
 
@@ -50,4 +53,16 @@ test('the primary home address must be public HTTPS', async () => {
   await assert.rejects(() => assertPublicHttps('https://10.0.0.5:2583'))
   await assert.rejects(() => assertPublicHttps('https://[::1]/'))
   assert.equal(await assertPublicHttps('https://pds-a.odp.test', true), 'https://pds-a.odp.test')
+})
+
+test('guarded requests refuse a loopback address, and every response body is size-capped', async () => {
+  await assert.rejects(() => jfetch('https://127.0.0.1:9/xrpc/_health', { guard: true }), /non-public/)
+  await assert.rejects(() => jfetch('https://[::1]:9/xrpc/_health', { guard: true }), /non-public/)
+  const server = http.createServer((req, res) => { res.setHeader('content-type', 'application/json'); res.end(`{"pad":"${'x'.repeat(5000)}"}`) })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/`
+    assert.equal((await jfetch(url)).pad.length, 5000)
+    await assert.rejects(() => jfetch(url, { maxBytes: 1000 }), /too large/)
+  } finally { server.close() }
 })

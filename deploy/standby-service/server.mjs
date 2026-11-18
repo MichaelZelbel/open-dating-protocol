@@ -8,10 +8,11 @@ import { handleOf, newRotationKey, pdsEndpoint, plcData, plcDocument } from './p
 import { checkDeliveryKey } from './seal.mjs'
 import { clientMetadata, clientMetadataUrl, openReader, ownerSpace } from './space-read.mjs'
 import { destroyCopy, openStore, readCopy, sealedNames } from './store.mjs'
-import { startPolling, syncEnrollment } from './sync.mjs'
+import { startPolling, syncEnrollment, withLock } from './sync.mjs'
 
 const PENDING_TTL_MS = 24 * 3600 * 1000
 const SEALED_MAX = 256 * 1024
+const SEALED_LIMIT = 8
 const keyPattern = /^did:key:z[1-9A-HJ-NP-Za-km-z]{20,120}$/
 
 export function createService(config = loadConfig()) {
@@ -63,16 +64,16 @@ export function createService(config = loadConfig()) {
     if (existing && !(existing.status === 'pending' && existing.app_id === appId)) throw new HttpError(409, 'This identity already has a standby enrollment here', 'AlreadyEnrolled')
     const doc = await plcDocument(config.plcUrl, did)
     const data = await plcData(config.plcUrl, did)
-    pdsEndpoint(doc)
+    const primaryPds = pdsEndpoint(doc)
     if (!data.rotationKeys.includes(recoveryKey)) throw new HttpError(400, 'recoveryKey is not a rotation key of this identity', 'BadRecoveryKey')
     const registry = (await jfetch(`${config.accountsOrigin}/v1/apps`)).apps
     if (!registry.some(app => app.id === appId)) throw new HttpError(409, 'This app is not registered at this home', 'AppNotRegistered')
-    if (existing) store.remove(did)
+    if (existing) { destroyCopy(store.dir(did)); store.remove(did) }
     const rotation = await newRotationKey()
     store.insert({
       did, app_id: appId, status: 'pending', rotation_key: wrapSecret(config.keySecret, rotation.hex), rotation_did: rotation.did,
       recovery_key: recoveryKey, delivery_jwk: JSON.stringify(delivery), shared_apps: JSON.stringify(sharedAppIds),
-      handle: handleOf(doc), primary_pds: pdsEndpoint(doc), created_at: Date.now(),
+      handle: handleOf(doc), primary_pds: primaryPds, created_at: Date.now(),
     })
     return {
       did, rotationKey: rotation.did, standbyClientId: clientId, standbyPds: config.publicPds,
@@ -89,7 +90,7 @@ export function createService(config = loadConfig()) {
     const theirs = data.rotationKeys.indexOf(e.recovery_key)
     if (mine < 0) throw new HttpError(409, 'The standby rotation key is not on the PLC entry yet', 'KeyNotInPlc')
     if (theirs < 0 || theirs > mine) throw new HttpError(409, 'The standby key must rank below the member recovery key', 'WrongRank')
-    try { await syncEnrollment(ctx, e, { force: true }) } catch (error) {
+    try { await syncEnrollment(ctx, e, { force: true, allowPending: true }) } catch (error) {
       if (error.code === 'NotAllowedReader') throw new HttpError(409, `Allow ${clientId} in the Space policy first`, 'NotAllowedReader')
       throw new HttpError(502, `First copy failed: ${error.message}`, 'FirstSyncFailed')
     }
@@ -100,11 +101,12 @@ export function createService(config = loadConfig()) {
   async function remove(e) {
     if (e.status === 'taken-over' || e.status === 'takeover-running') throw new HttpError(409, 'A takeover is in progress or complete', 'BadState')
     const inPlc = await keyInPlc(e)
-    if (inPlc !== false) throw new HttpError(409, 'Remove the standby rotation key from the PLC entry first', 'KeyStillInPlc')
+    if (inPlc === null) throw new HttpError(502, 'The PLC directory did not answer; try again', 'PlcUnavailable')
+    if (inPlc) throw new HttpError(409, 'Remove the standby rotation key from the PLC entry first', 'KeyStillInPlc')
     let readerAccess = 'removed'
     try {
       const doc = await plcDocument(config.plcUrl, e.did)
-      await openReader({ pds: await assertPublicHttps(pdsEndpoint(doc), config.allowLocal), did: e.did, space: ownerSpace(e.did), key: config.attestationKey, clientId })
+      await openReader({ pds: await assertPublicHttps(pdsEndpoint(doc), config.allowLocal), did: e.did, space: ownerSpace(e.did), key: config.attestationKey, clientId, guard: !config.allowLocal })
       throw new HttpError(409, `Remove ${clientId} from the Space policy first`, 'StillAllowedReader')
     } catch (error) {
       if (error instanceof HttpError && error.code === 'StillAllowedReader') throw error
@@ -126,8 +128,10 @@ export function createService(config = loadConfig()) {
     }
     let body = {}
     if (req.method === 'POST' || req.method === 'PUT') {
-      let text = ''
-      for await (const chunk of req) { text += chunk; if (text.length > SEALED_MAX + 4096) throw new HttpError(413, 'Request too large', 'TooLarge') }
+      const chunks = []
+      let size = 0
+      for await (const chunk of req) { size += chunk.length; if (size > SEALED_MAX + 4096) throw new HttpError(413, 'Request too large', 'TooLarge'); chunks.push(chunk) }
+      const text = Buffer.concat(chunks).toString('utf8')
       try { body = text ? JSON.parse(text) : {} } catch { throw new HttpError(400, 'Invalid JSON', 'BadRequest') }
     }
     if (req.method === 'POST' && p === '/v1/standby/enrollments/begin') return [200, await begin(requireApp(req), body)]
@@ -154,6 +158,7 @@ export function createService(config = loadConfig()) {
       if (req.method === 'PUT') {
         if (body.sealed?.v !== 1 || JSON.stringify(body.sealed).length > SEALED_MAX) throw new HttpError(400, 'A sealed object under 256 KiB is required', 'BadRequest')
         fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+        if (!fs.existsSync(file) && sealedNames(store.dir(did)).length >= SEALED_LIMIT) throw new HttpError(409, `At most ${SEALED_LIMIT} sealed records per member`, 'TooMany')
         fs.writeFileSync(file, JSON.stringify(body.sealed), { mode: 0o600 })
         return [200, { name, stored: true }]
       }
@@ -163,8 +168,8 @@ export function createService(config = loadConfig()) {
       }
       if (req.method === 'DELETE') { fs.rmSync(file, { force: true }); return [200, { name, deleted: true }] }
     }
-    if (action === 'remove' && req.method === 'POST') return [200, await remove(e)]
-    if (action === 'takeover' && req.method === 'GET') {
+    if (action === 'remove' && req.method === 'POST') return [200, await withLock(did, () => remove(store.get(did) ?? e))]
+    if (action === 'takeover' && !name && req.method === 'GET') {
       if (e.status !== 'taken-over') throw new HttpError(409, 'No completed takeover for this identity', 'NotTakenOver')
       const result = JSON.parse(e.takeover_result)
       const dir = store.dir(did)
@@ -173,10 +178,12 @@ export function createService(config = loadConfig()) {
     }
     if (action === 'takeover' && name === 'ack' && req.method === 'POST') {
       if (e.status !== 'taken-over') throw new HttpError(409, 'No completed takeover for this identity', 'NotTakenOver')
-      const deleted = destroyCopy(store.dir(did))
-      store.remove(did)
-      store.recordRemoval(did)
-      return [200, { acknowledged: true, deleted }]
+      return [200, await withLock(did, async () => {
+        const deleted = destroyCopy(store.dir(did))
+        store.remove(did)
+        store.recordRemoval(did)
+        return { acknowledged: true, deleted }
+      })]
     }
     throw new HttpError(404, 'Not found', 'NotFound')
   }
@@ -196,7 +203,9 @@ export function createService(config = loadConfig()) {
     }
   })
   const expirePending = () => {
-    for (const e of store.all('pending')) if (Date.now() - e.created_at > PENDING_TTL_MS) store.remove(e.did)
+    for (const e of store.all('pending')) {
+      if (Date.now() - e.created_at > PENDING_TTL_MS) withLock(e.did, async () => { destroyCopy(store.dir(e.did)); store.remove(e.did) }).catch(() => {})
+    }
   }
   return {
     ctx, server,

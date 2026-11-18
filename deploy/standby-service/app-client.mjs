@@ -46,19 +46,21 @@ export const putSealed = (svc, did, name, ownKeyPublicJwk, bytes) =>
 // private key that opens it.
 export async function fetchTakeover(svc, did, deliveryPrivateJwk, sealedOpenKeys = {}) {
   const result = await standbyCall(svc, 'GET', `/enrollments/${did}/takeover`)
-  const credentials = JSON.parse(open(deliveryPrivateJwk, result.sealedCredentials).toString())
+  const credentials = JSON.parse(open(deliveryPrivateJwk, result.sealedCredentials, did).toString())
   const sealed = {}
   for (const [name, value] of Object.entries(result.sealed ?? {})) {
-    if (sealedOpenKeys[name]) sealed[name] = open(sealedOpenKeys[name], value)
+    if (sealedOpenKeys[name]) sealed[name] = open(sealedOpenKeys[name], value, `${did}/${name}`)
   }
   return { ...result, sealedCredentials: undefined, credentials, sealed }
 }
 export const acknowledgeTakeover = (svc, did) => standbyCall(svc, 'POST', `/enrollments/${did}/takeover/ack`, {})
 
-// Check the deletion receipt the standby signed with the key published at its client metadata.
-export async function verifyDeletionReceipt({ receipt, signature, verifyWith }) {
-  const metadata = await jfetch(verifyWith)
-  const jwk = metadata.jwks.keys[0]
+// Check the deletion receipt. `standbyClientId` is the client ID the app already trusts for
+// this standby (from `begin` or `/config`), never a value taken from the receipt itself.
+export async function verifyDeletionReceipt({ receipt, signature, kid }, standbyClientId) {
+  const metadata = await jfetch(standbyClientId)
+  const jwk = metadata.jwks.keys.find(key => key.kid === kid)
+  if (!jwk) throw new HttpError(400, 'The receipt was not signed with a key the standby publishes')
   const ok = verify('sha256', Buffer.from(stable(receipt)), { key: createPublicKey({ key: jwk, format: 'jwk' }), dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url'))
   if (!ok) throw new HttpError(400, 'The deletion receipt signature is invalid')
   return receipt

@@ -68,7 +68,7 @@ jobs:
         run: |
           for file in deploy/standby-service/*.mjs demo/standby-home.mjs; do node --check "$file"; done
           bash -n demo/standby-run.sh
-          node --test deploy/standby-service/seal.test.mjs
+          node --test deploy/standby-service/seal.test.mjs deploy/standby-service/store.test.mjs
       - name: Verify the optional fictional example loader
         run: |
           (cd deploy/authority-service && npm ci --omit=dev --ignore-scripts)

@@ -1,5 +1,5 @@
 import { loadConfig } from './config.mjs'
-import { takeover, takeoverPlan } from './takeover.mjs'
+import { abortTakeover, takeover, takeoverPlan } from './takeover.mjs'
 import { openStore } from './store.mjs'
 import { syncEnrollment } from './sync.mjs'
 
@@ -7,9 +7,10 @@ import { syncEnrollment } from './sync.mjs'
 //   node takeover-cli.mjs list
 //   node takeover-cli.mjs plan <did>            what would happen, changes nothing
 //   node takeover-cli.mjs run <did> [--force]   take the account over
+//   node takeover-cli.mjs abort <did>           undo a takeover that stopped before the identity moved
 // run refuses while the primary home answers its health check unless --force is given.
 const [command, did, ...flags] = process.argv.slice(2)
-const config = loadConfig()
+const config = loadConfig(process.env, { admin: true })
 const store = openStore(config.dataDir)
 const ctx = { config, store }
 const log = line => console.log(line)
@@ -24,10 +25,12 @@ try {
   } else if (command === 'run' && did) {
     const result = await takeover(ctx, did, { force: flags.includes('--force'), log })
     console.log(JSON.stringify(result, null, 2))
+  } else if (command === 'abort' && did) {
+    console.log(JSON.stringify(await abortTakeover(ctx, did)))
   } else if (command === 'sync' && did) {
     console.log(JSON.stringify(await syncEnrollment(ctx, store.get(did), { force: true })))
   } else {
-    console.error('Usage: takeover-cli.mjs list | plan <did> | run <did> [--force] | sync <did>')
+    console.error('Usage: takeover-cli.mjs list | plan <did> | run <did> [--force] | abort <did> | sync <did>')
     process.exitCode = 2
   }
 } catch (error) {
