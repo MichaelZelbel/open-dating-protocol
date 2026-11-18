@@ -1,0 +1,179 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto'
+import dns from 'node:dns/promises'
+import https from 'node:https'
+import net from 'node:net'
+
+export class HttpError extends Error {
+  constructor(status, message, code) {
+    super(message)
+    this.status = status
+    this.code = code
+  }
+}
+
+export const didPattern = /^did:plc:[a-z2-7]{24}$/
+export const appIdPattern = /^[a-z][a-z0-9-]{1,40}$/
+export const sha256Hex = bytes => createHash('sha256').update(bytes).digest('hex')
+export const b64u = bytes => Buffer.from(bytes).toString('base64url')
+
+// Canonical JSON so the app and the standby compute the same digest of a profile.
+export function stable(value) {
+  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stable(value[key])}`).join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+// records: [{collection, rkey, value}]. Blob references are inside the values.
+export function contentDigest(records) {
+  const lines = records.map(r => `${r.collection}/${r.rkey} ${sha256Hex(stable(r.value))}`).sort()
+  return sha256Hex(lines.join('\n'))
+}
+
+const blocked = new net.BlockList()
+for (const [address, prefix] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
+  ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
+]) blocked.addSubnet(address, prefix, 'ipv4')
+for (const [address, prefix] of [
+  ['2001:db8::', 32], ['2001::', 32], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['::1', 128], ['::', 128],
+  ['::ffff:0:0', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48],
+]) blocked.addSubnet(address, prefix, 'ipv6')
+const isBlocked = (address, family) => blocked.check(address, family === 6 ? 'ipv6' : 'ipv4')
+
+// The primary PDS URL comes from a DID document that its owner controls. Without this
+// check a member could point the standby at an internal address. The lab sets
+// ODP_ALLOW_LOCAL_PLC=true because every name there is a private test name.
+// This early check gives a clean error; the connection itself is checked again (below).
+export async function assertPublicHttps(urlText, allowLocal = false) {
+  const url = new URL(urlText)
+  if (url.protocol !== 'https:' || url.username || url.password) throw new HttpError(400, 'The primary home must be an HTTPS address')
+  if (allowLocal) return url.origin
+  const addresses = net.isIP(url.hostname)
+    ? [{ address: url.hostname.replace(/^\[|\]$/g, ''), family: net.isIP(url.hostname.replace(/^\[|\]$/g, '')) }]
+    : await dns.lookup(url.hostname, { all: true })
+  if (!addresses.length || addresses.some(a => isBlocked(a.address, a.family))) {
+    throw new HttpError(400, 'The primary home resolves to a non-public address')
+  }
+  return url.origin
+}
+
+// A DNS name can change its answer between the check above and the connection. This
+// transport resolves inside the connection, so the address that was checked is the
+// address that is used.
+function guardedRequest(url, { method, headers, payload, timeout }) {
+  return new Promise((resolve, reject) => {
+    // An IP address in the URL skips name resolution, so it has to be checked here.
+    const host = new URL(url).hostname.replace(/^\[|\]$/g, '')
+    if (net.isIP(host) && isBlocked(host, net.isIP(host))) return reject(new HttpError(400, 'The primary home resolves to a non-public address'))
+    const timeoutError = () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+    let request
+    // `timeout` below is an idle timeout; this is the total deadline for the whole exchange.
+    const deadline = setTimeout(() => request?.destroy(timeoutError()), timeout)
+    try {
+      request = https.request(url, {
+        method, headers: Object.fromEntries(headers), timeout,
+        lookup: (hostname, options, callback) => dns.lookup(hostname, { ...options, all: false }).then(({ address, family }) => {
+          if (isBlocked(address, family)) throw new HttpError(400, 'The primary home resolves to a non-public address')
+          return callback(null, address, family)
+        }).catch(callback),
+      }, response => {
+        try {
+          resolve({
+            ok: response.statusCode >= 200 && response.statusCode < 300, status: response.statusCode,
+            headers: new Headers(Object.entries(response.headers).filter(([, v]) => typeof v === 'string')), body: response,
+          })
+        } catch (error) { response.destroy(); reject(error) }
+      })
+    } catch (error) {
+      // https.request rejects some header values synchronously.
+      clearTimeout(deadline)
+      return reject(error)
+    }
+    request.on('timeout', () => request.destroy(timeoutError()))
+    request.on('error', error => { clearTimeout(deadline); reject(error) })
+    request.on('close', () => clearTimeout(deadline))
+    request.end(payload)
+  })
+}
+
+async function readCapped(body, maxBytes) {
+  const parts = []
+  let size = 0
+  for await (const part of body) {
+    size += part.length
+    if (size > maxBytes) throw new HttpError(413, 'Response too large')
+    parts.push(part)
+  }
+  return Buffer.concat(parts)
+}
+
+// JSON by default; `raw` returns bytes. Every body is read with a size cap because the
+// answering server may be hostile. `guard` pins the connection to public addresses.
+export async function jfetch(url, { method, body, headers, token, raw, timeout = 15000, maxBytes, guard = false } = {}) {
+  const h = new Headers(headers)
+  if (token) h.set('authorization', `Bearer ${token}`)
+  let payload
+  if (body !== undefined) {
+    if (Buffer.isBuffer(body) || body instanceof Uint8Array) payload = body
+    else { payload = JSON.stringify(body); if (!h.has('content-type')) h.set('content-type', 'application/json') }
+  }
+  const verb = method ?? (body === undefined ? 'GET' : 'POST')
+  const response = guard
+    ? await guardedRequest(url, { method: verb, headers: h, payload, timeout })
+    : await fetch(url, { method: verb, headers: h, body: payload, redirect: 'error', signal: AbortSignal.timeout(timeout) })
+  const limit = maxBytes ?? (raw ? 64 * 1024 * 1024 : 16 * 1024 * 1024)
+  if (Number(response.headers.get('content-length')) > limit) throw new HttpError(413, 'Response too large')
+  const bytes = await readCapped(response.body ?? [], limit)
+  if (raw) {
+    if (!response.ok) throw new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status}`)
+    return { bytes, headers: response.headers }
+  }
+  const text = bytes.toString('utf8')
+  let data
+  try { data = text ? JSON.parse(text) : undefined } catch { data = { message: text.slice(0, 200) } }
+  if (!response.ok) {
+    throw new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status} ${data?.error ?? ''} ${data?.message ?? ''}`.trim(), data?.error)
+  }
+  return data
+}
+
+// At-rest wrapping for the private keys the standby holds. The service refuses to start
+// without ODP_STANDBY_KEY_SECRET (a long random value kept outside the data directory).
+// An empty secret is accepted here only so tests can run without one.
+export function wrapSecret(secret, plaintext) {
+  if (!secret) return `plain:${plaintext}`
+  const salt = randomBytes(16)
+  const iv = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', scryptSync(secret, salt, 32), iv)
+  const ct = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()])
+  return `v1:${b64u(salt)}:${b64u(iv)}:${b64u(ct)}:${b64u(cipher.getAuthTag())}`
+}
+export function unwrapSecret(secret, stored) {
+  if (stored.startsWith('plain:')) return stored.slice(6)
+  if (!secret) throw new Error('ODP_STANDBY_KEY_SECRET is required to open the stored keys')
+  const [, salt, iv, ct, tag] = stored.split(':')
+  const decipher = createDecipheriv('aes-256-gcm', scryptSync(secret, Buffer.from(salt, 'base64url'), 32), Buffer.from(iv, 'base64url'))
+  decipher.setAuthTag(Buffer.from(tag, 'base64url'))
+  return Buffer.concat([decipher.update(Buffer.from(ct, 'base64url')), decipher.final()]).toString('utf8')
+}
+
+// Verify downloaded blob bytes against a CIDv1 raw/sha-256 identifier.
+const b32 = 'abcdefghijklmnopqrstuvwxyz234567'
+export function cidDigestHex(cid) {
+  if (typeof cid !== 'string' || cid[0] !== 'b') return null
+  let bits = 0, value = 0
+  const out = []
+  for (const ch of cid.slice(1)) {
+    const index = b32.indexOf(ch)
+    if (index < 0) return null
+    value = (value << 5) | index
+    bits += 5
+    if (bits >= 8) { out.push((value >> (bits - 8)) & 255); bits -= 8 }
+  }
+  const bytes = Buffer.from(out)
+  if (bytes.length !== 36 || bytes[0] !== 1 || bytes[1] !== 0x55 || bytes[2] !== 0x12 || bytes[3] !== 0x20) return null
+  return bytes.subarray(4).toString('hex')
+}
+export const blobMatchesCid = (cid, bytes) => cidDigestHex(cid) === sha256Hex(bytes)

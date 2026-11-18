@@ -1,0 +1,13 @@
+{
+  "name": "open-dating-protocol-standby-service",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "engines": { "node": ">=24" },
+  "dependencies": {
+    "@atproto/crypto": "0.0.0-spaces-alpha-20261113224550",
+    "@atproto/space": "0.0.0-spaces-alpha-20261113224550",
+    "@did-plc/lib": "0.0.4"
+  },
+  "scripts": { "start": "node server.mjs", "test": "node --test" }
+}

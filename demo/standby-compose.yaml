@@ -1,0 +1,113 @@
+x-pds: &pds
+  image: ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741
+  environment: &pds-environment
+    PDS_PORT: "3000"
+    PDS_DEV_MODE: "true"
+    PDS_DISABLE_SSRF_PROTECTION: "true"
+    PDS_DID_PLC_URL: http://plc:3000
+    PDS_INVITE_REQUIRED: "true"
+    PDS_CRAWLERS: ""
+    PDS_DATA_DIRECTORY: /app/data
+    PDS_BLOBSTORE_DISK_LOCATION: /app/data/blocks
+    NODE_EXTRA_CA_CERTS: /demo-tls/cert.pem
+
+x-cert: &cert
+  type: bind
+  source: ${ODP_DEMO_TLS_DIR:?Run demo/standby-run.sh}/cert.pem
+  target: /demo-tls/cert.pem
+  read_only: true
+
+services:
+  pg:
+    image: postgres@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
+    environment:
+      POSTGRES_USER: plc
+      POSTGRES_PASSWORD: ${ODP_DEMO_PG_PASSWORD:?Run demo/standby-run.sh}
+      POSTGRES_DB: plc
+    volumes:
+      - plc-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, plc, -d, plc]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
+  plc:
+    image: odp-plc-lab:29f1a70
+    depends_on:
+      pg:
+        condition: service_healthy
+    environment:
+      DB_CREDS_JSON: '{"username":"plc","password":"${ODP_DEMO_PG_PASSWORD}","host":"pg","port":"5432","database":"plc"}'
+      DB_MIGRATE_CREDS_JSON: '{"username":"plc","password":"${ODP_DEMO_PG_PASSWORD}","host":"pg","port":"5432","database":"plc"}'
+      ENABLE_MIGRATIONS: "true"
+      OTEL_SDK_DISABLED: "true"
+      PORT: "3000"
+
+  pds-a:
+    <<: *pds
+    environment:
+      <<: *pds-environment
+      PDS_HOSTNAME: pds-a.odp.test
+      PDS_JWT_SECRET: ${ODP_DEMO_JWT_A:?Run demo/standby-run.sh}
+      PDS_ADMIN_PASSWORD: ${ODP_DEMO_ADMIN_A:?Run demo/standby-run.sh}
+      PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: ${ODP_DEMO_PLC_A:?Run demo/standby-run.sh}
+    volumes:
+      - pds-a-data:/app/data
+      - *cert
+
+  pds-b:
+    <<: *pds
+    environment:
+      <<: *pds-environment
+      PDS_HOSTNAME: pds-b.odp.test
+      PDS_JWT_SECRET: ${ODP_DEMO_JWT_B:?Run demo/standby-run.sh}
+      PDS_ADMIN_PASSWORD: ${ODP_DEMO_ADMIN_B:?Run demo/standby-run.sh}
+      PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: ${ODP_DEMO_PLC_B:?Run demo/standby-run.sh}
+    volumes:
+      - pds-b-data:/app/data
+      - *cert
+
+  pds-c:
+    <<: *pds
+    environment:
+      <<: *pds-environment
+      PDS_HOSTNAME: pds-c.odp.test
+      PDS_JWT_SECRET: ${ODP_DEMO_JWT_C:?Run demo/standby-run.sh}
+      PDS_ADMIN_PASSWORD: ${ODP_DEMO_ADMIN_C:?Run demo/standby-run.sh}
+      PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: ${ODP_DEMO_PLC_C:?Run demo/standby-run.sh}
+    volumes:
+      - pds-c-data:/app/data
+      - *cert
+
+  scenario:
+    image: ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741
+    entrypoint: [node, /code/demo/standby-home.mjs]
+    environment:
+      NODE_EXTRA_CA_CERTS: /demo-tls/cert.pem
+      ODP_DEMO_ADMIN_A: ${ODP_DEMO_ADMIN_A:?Run demo/standby-run.sh}
+      ODP_DEMO_ADMIN_B: ${ODP_DEMO_ADMIN_B:?Run demo/standby-run.sh}
+      ODP_DEMO_ADMIN_C: ${ODP_DEMO_ADMIN_C:?Run demo/standby-run.sh}
+    networks:
+      default:
+        aliases: [accounts-a.odp.test, accounts-b.odp.test, accounts-c.odp.test, pds-a.odp.test, pds-b.odp.test, pds-c.odp.test]
+    volumes:
+      - ..:/code:ro
+      - type: bind
+        source: ${ODP_DEMO_CTL_DIR:?Run demo/standby-run.sh}
+        target: /ctl
+      - *cert
+      - type: bind
+        source: ${ODP_DEMO_TLS_DIR:?Run demo/standby-run.sh}/key.pem
+        target: /demo-tls/key.pem
+        read_only: true
+
+networks:
+  default:
+    internal: true
+
+volumes:
+  plc-data:
+  pds-a-data:
+  pds-b-data:
+  pds-c-data:
