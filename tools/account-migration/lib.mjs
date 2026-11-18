@@ -1,0 +1,399 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { pdsEndpoint, plcDocument, signerFromHex, updatePlc } from './plc.mjs'
+
+export const DATING_SPACE_TYPE = 'com.opendatingprotocol.datingSpace'
+export const DEFAULT_COLLECTIONS = ['com.opendatingprotocol.profile', 'com.opendatingprotocol.listing']
+export const STEPS = ['export', 'create-account', 'switch-identity', 'activate', 'import-spaces', 'verify']
+const STAR = 'application/vnd.dasl.star'
+const CAR = 'application/vnd.ipld.car'
+
+export class HttpError extends Error {
+  constructor(status, message, body) {
+    super(message)
+    this.status = status
+    this.body = body
+  }
+}
+
+// ---- small pure helpers (covered by migrate.test.mjs) --------------------------------
+
+export const didPattern = /^did:plc:[a-z2-7]{24}$/
+
+/** Canonical JSON, so two copies of a record compare equal whatever their key order. */
+export function stable(value) {
+  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stable(value[key])}`).join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
+export const spaceUri = (did, skey, type = DATING_SPACE_TYPE) => `at://${did}/space/${type}/${skey}`
+
+export function parseSpaceUri(uri, did) {
+  const match = /^at:\/\/(did:plc:[a-z2-7]{24})\/space\/([A-Za-z0-9.-]+)\/([A-Za-z0-9._:~-]+)$/.exec(uri)
+  if (!match || match[1] !== did) throw new Error(`Not a Space of ${did}: ${uri}`)
+  return { uri, type: match[2], skey: match[3] }
+}
+
+/**
+ * The Space policy on the destination. A policy names apps by their client-metadata address, and that
+ * address is different on the new home. The operator must say what replaces it; a policy that names
+ * apps is never copied unchanged by accident.
+ */
+export function destinationPolicy(sourcePolicy, allowedApps) {
+  const policy = { ...sourcePolicy }
+  const had = Array.isArray(sourcePolicy?.allowedApps) && sourcePolicy.allowedApps.length > 0
+  if (allowedApps === undefined) {
+    if (had) throw new Error('The Space policy names allowed apps. Say which apps the new home admits with --allowed-app (repeat it), or --allowed-app none.')
+    return policy
+  }
+  policy.allowedApps = allowedApps
+  return policy
+}
+
+export function hostDid(origin) {
+  return `did:web:${new URL(origin).host.replace(':', '%3A')}`
+}
+
+export function sameRecords(a, b) {
+  return stable(a) === stable(b)
+}
+
+// ---- HTTP --------------------------------------------------------------------------
+
+async function request(url, { method, body, headers, token, raw, timeout = 30000 } = {}) {
+  const h = new Headers(headers)
+  if (token) h.set('authorization', `Bearer ${token}`)
+  let payload
+  if (body !== undefined) {
+    if (Buffer.isBuffer(body) || body instanceof Uint8Array) payload = body
+    else { payload = JSON.stringify(body); if (!h.has('content-type')) h.set('content-type', 'application/json') }
+  }
+  const response = await fetch(url, {
+    method: method ?? (body === undefined ? 'GET' : 'POST'), headers: h, body: payload,
+    redirect: 'error', signal: AbortSignal.timeout(timeout),
+  })
+  const bytes = Buffer.from(await response.arrayBuffer())
+  if (!response.ok) {
+    const text = bytes.toString('utf8')
+    let parsed
+    try { parsed = JSON.parse(text) } catch { parsed = { message: text.slice(0, 300) } }
+    throw new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status} ${parsed.error ?? ''} ${parsed.message ?? ''}`.trim(), parsed)
+  }
+  if (raw) return { bytes, headers: response.headers }
+  const text = bytes.toString('utf8')
+  return text ? JSON.parse(text) : undefined
+}
+
+const xrpc = (home, nsid, params) => `${home}/xrpc/${nsid}${params ? `?${new URLSearchParams(params)}` : ''}`
+export const xrpcGet = (home, nsid, params, options) => request(xrpc(home, nsid, params), options)
+export const xrpcPost = (home, nsid, body, options) => request(xrpc(home, nsid), { body: body ?? {}, ...options })
+
+async function session(home, identifier, password) {
+  const created = await xrpcPost(home, 'com.atproto.server.createSession', { identifier, password })
+  return created.accessJwt
+}
+
+/** Pages through a list endpoint that answers with a cursor. */
+async function* pages(home, nsid, params, token) {
+  let cursor
+  do {
+    const page = await xrpcGet(home, nsid, { ...params, limit: '100', ...(cursor ? { cursor } : {}) }, { token })
+    yield page
+    cursor = page.cursor
+  } while (cursor)
+}
+
+// ---- configuration ------------------------------------------------------------------
+
+/**
+ * `options` come from flags, `env` from the environment. Passwords, the invite code and the recovery
+ * key are read from the environment only, so they never appear in a process list or a shell history.
+ */
+export function buildConfig(options, env = process.env) {
+  const need = (value, name) => { if (!value) throw new Error(`Missing ${name}`); return value }
+  const did = need(options.did, '--did')
+  if (!didPattern.test(did)) throw new Error('--did must be a did:plc identifier')
+  const origin = (value, name) => {
+    const url = new URL(need(value, name))
+    if (url.protocol !== 'https:' && !options.allowInsecure) throw new Error(`${name} must be an https address`)
+    return url.origin
+  }
+  const exportDir = path.resolve(need(options.exportDir, '--export-dir'))
+  const spaces = (options.space?.length ? options.space : [spaceUri(did, 'profile')]).map(uri => parseSpaceUri(uri, did))
+  let allowedApps
+  if (options.allowedApp?.length) allowedApps = options.allowedApp.length === 1 && options.allowedApp[0] === 'none' ? [] : options.allowedApp
+  return {
+    did,
+    source: origin(options.source, '--source'),
+    dest: origin(options.dest, '--dest'),
+    plcUrl: need(options.plcUrl ?? 'https://plc.directory', '--plc-url').replace(/\/$/, ''),
+    handle: options.handle,
+    email: options.email,
+    exportDir,
+    statePath: path.resolve(options.stateFile ?? path.join(exportDir, 'migration-state.json')),
+    spaces,
+    collections: options.collection?.length ? options.collection : DEFAULT_COLLECTIONS,
+    allowedApps,
+    recoveryKeyType: options.recoveryKeyType ?? 'k256',
+    sourceIdentifier: env.ODP_MIGRATE_SOURCE_IDENTIFIER || did,
+    sourcePassword: env.ODP_MIGRATE_SOURCE_PASSWORD,
+    destPassword: env.ODP_MIGRATE_DEST_PASSWORD,
+    inviteCode: env.ODP_MIGRATE_INVITE_CODE,
+    recoveryKeyHex: env.ODP_MIGRATE_RECOVERY_KEY,
+    log: options.log ?? (message => console.log(message)),
+  }
+}
+
+function loadState(config) {
+  try { return JSON.parse(fs.readFileSync(config.statePath, 'utf8')) } catch { return {} }
+}
+function markDone(config, step, detail) {
+  const state = loadState(config)
+  state[step] = { at: new Date().toISOString(), ...detail }
+  fs.mkdirSync(path.dirname(config.statePath), { recursive: true, mode: 0o700 })
+  fs.writeFileSync(config.statePath, JSON.stringify(state, null, 2), { mode: 0o600 })
+}
+
+const spaceDir = (config, index) => path.join(config.exportDir, 'spaces', String(index))
+const write = (file, data) => { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); fs.writeFileSync(file, data, { mode: 0o600 }) }
+const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'))
+const rkeyOf = record => record.rkey ?? record.uri.split('/').pop()
+
+// ---- the steps ---------------------------------------------------------------------
+
+/** 1. Read everything from the source home while the account is still active there. */
+export async function exportAccount(config) {
+  const { log } = config
+  const token = await session(config.source, config.sourceIdentifier, need(config.sourcePassword, 'ODP_MIGRATE_SOURCE_PASSWORD'))
+  fs.mkdirSync(config.exportDir, { recursive: true, mode: 0o700 })
+  const car = await xrpcGet(config.source, 'com.atproto.sync.getRepo', { did: config.did }, { token, raw: true, timeout: 120000 })
+  write(path.join(config.exportDir, 'repo.car'), car.bytes)
+  log(`exported the public repository (${car.bytes.length} bytes)`)
+  const manifest = { did: config.did, source: config.source, spaces: [] }
+  for (const [index, space] of config.spaces.entries()) {
+    const dir = spaceDir(config, index)
+    const star = await xrpcGet(config.source, 'com.atproto.space.getRepo', { space: space.uri, repo: config.did }, { token, raw: true, timeout: 120000 })
+    write(path.join(dir, 'space.star'), star.bytes)
+    const meta = await xrpcGet(config.source, 'com.atproto.space.exportSpaceMeta', { space: space.uri }, { token, raw: true })
+    write(path.join(dir, 'meta.star'), meta.bytes)
+    const info = await xrpcGet(config.source, 'com.atproto.space.getSpace', { space: space.uri }, { token })
+    write(path.join(dir, 'policy.json'), JSON.stringify(info))
+    const blobs = []
+    for await (const page of pages(config.source, 'com.atproto.space.listBlobs', { space: space.uri, repo: config.did }, token)) {
+      for (const cid of page.cids) {
+        const blob = await xrpcGet(config.source, 'com.atproto.space.getBlob', { space: space.uri, repo: config.did, cid }, { token, raw: true, timeout: 120000 })
+        write(path.join(dir, 'blobs', cid), blob.bytes)
+        blobs.push({ cid, mime: blob.headers.get('content-type') ?? 'application/octet-stream', size: blob.bytes.length })
+      }
+    }
+    write(path.join(dir, 'blobs.json'), JSON.stringify(blobs, null, 1))
+    const records = {}
+    for (const collection of config.collections) {
+      records[collection] = []
+      for await (const page of pages(config.source, 'com.atproto.space.listRecords', { space: space.uri, repo: config.did, collection }, token)) {
+        records[collection].push(...page.records)
+      }
+    }
+    write(path.join(dir, 'records.json'), JSON.stringify(records, null, 1))
+    const counts = Object.entries(records).map(([name, list]) => `${list.length} ${name.split('.').pop()}`).join(', ')
+    log(`exported ${space.uri}: ${counts}, ${blobs.length} blob(s)`)
+    manifest.spaces.push({ ...space, index, blobs: blobs.length })
+  }
+  write(path.join(config.exportDir, 'manifest.json'), JSON.stringify(manifest, null, 1))
+  markDone(config, 'export', { spaces: manifest.spaces.length })
+}
+
+/** 2. Create the same-DID account on the destination (it starts deactivated) and load the public repo. */
+export async function createAccount(config) {
+  const { log } = config
+  const token = await session(config.source, config.sourceIdentifier, need(config.sourcePassword, 'ODP_MIGRATE_SOURCE_PASSWORD'))
+  const state = loadState(config)
+  let destToken
+  if (!state['create-account']) {
+    const auth = await xrpcGet(config.source, 'com.atproto.server.getServiceAuth', { aud: hostDid(config.dest), lxm: 'com.atproto.server.createAccount' }, { token })
+    const created = await xrpcPost(config.dest, 'com.atproto.server.createAccount', {
+      did: config.did, handle: need(config.handle, '--handle'), email: need(config.email, '--email'),
+      password: need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'), inviteCode: need(config.inviteCode, 'ODP_MIGRATE_INVITE_CODE'),
+    }, { token: auth.token })
+    destToken = created.accessJwt
+    markDone(config, 'create-account', { handle: created.handle })
+    log(`created the account on ${config.dest} as ${created.handle} (deactivated)`)
+  } else {
+    destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
+  }
+  if (!loadState(config)['import-repo']) {
+    await request(xrpc(config.dest, 'com.atproto.repo.importRepo'), {
+      method: 'POST', token: destToken, headers: { 'content-type': CAR },
+      body: fs.readFileSync(path.join(config.exportDir, 'repo.car')), timeout: 120000,
+    })
+    markDone(config, 'import-repo', {})
+    log('imported the public repository')
+  }
+}
+
+/**
+ * 3. Point the identity at the destination, signed with the person's own recovery key. The destination's
+ * recommended signing and key-agreement keys replace the source's, and the recovery key stays first in the
+ * rotation list. Nothing is sent when the identity already points at the destination.
+ */
+export async function switchIdentity(config) {
+  const { log } = config
+  const signer = await signerFromHex(need(config.recoveryKeyHex, 'ODP_MIGRATE_RECOVERY_KEY'), config.recoveryKeyType)
+  const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
+  const recommended = await xrpcGet(config.dest, 'com.atproto.identity.getRecommendedDidCredentials', undefined, { token: destToken })
+  const current = await plcDocument(config.plcUrl, config.did)
+  if (new URL(pdsEndpoint(current)).origin === config.dest) {
+    log('the identity already points at the destination')
+  } else {
+    const recoveryDid = signer.did()
+    await updatePlc(config.plcUrl, config.did, signer, data => {
+      if (!data.rotationKeys.includes(recoveryDid)) throw new Error('The recovery key is not a rotation key of this identity')
+      return {
+        ...data,
+        rotationKeys: [recoveryDid, ...recommended.rotationKeys.filter(key => key !== recoveryDid)],
+        verificationMethods: recommended.verificationMethods,
+        alsoKnownAs: recommended.alsoKnownAs,
+        services: recommended.services,
+      }
+    })
+    log('signed and sent the identity update')
+  }
+  const after = await plcDocument(config.plcUrl, config.did)
+  if (new URL(pdsEndpoint(after)).origin !== config.dest) throw new Error('The identity does not point at the destination after the update')
+  for (const method of ['atproto', 'atproto_kem']) {
+    const want = recommended.verificationMethods[method]
+    if (want && after.verificationMethod?.find(item => item.id.endsWith(`#${method}`))?.publicKeyMultibase !== want.replace(/^did:key:/, '')) {
+      throw new Error(`The identity's ${method} key is not the destination's`)
+    }
+  }
+  log(`identity now served by ${config.dest}, ${(after.alsoKnownAs ?? []).join(' ')}`)
+  markDone(config, 'switch-identity', {})
+}
+
+/** 4. Activate. The destination refuses to create a Space on a deactivated account, so this comes before the Spaces. */
+export async function activate(config) {
+  const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
+  await request(xrpc(config.dest, 'com.atproto.server.activateAccount'), { method: 'POST', token: destToken })
+  config.log('activated the account on the destination')
+  markDone(config, 'activate', {})
+}
+
+/** 5. Create each Space with its policy, import its private data, then upload the blobs (after the import, or garbage collection can remove them). */
+export async function importSpaces(config) {
+  const { log } = config
+  const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
+  for (const [index, space] of config.spaces.entries()) {
+    const dir = spaceDir(config, index)
+    const exported = readJson(path.join(dir, 'policy.json'))
+    const policy = destinationPolicy(exported.policy, config.allowedApps)
+    try {
+      await xrpcPost(config.dest, 'com.atproto.space.createSpace', { spaceType: space.type, skey: space.skey, policy }, { token: destToken })
+      log(`created ${space.uri}`)
+    } catch (error) {
+      if (!(error instanceof HttpError) || !/exist|already/i.test(error.message)) throw error
+      log(`${space.uri} already exists on the destination`)
+    }
+    await request(xrpc(config.dest, 'com.atproto.space.importRepo'), {
+      method: 'POST', token: destToken, headers: { 'content-type': STAR },
+      body: fs.readFileSync(path.join(dir, 'space.star')), timeout: 120000,
+    })
+    log('imported the private records')
+    for (const blob of readJson(path.join(dir, 'blobs.json'))) {
+      const uploaded = await request(xrpc(config.dest, 'com.atproto.repo.uploadBlob'), {
+        method: 'POST', token: destToken, headers: { 'content-type': blob.mime },
+        body: fs.readFileSync(path.join(dir, 'blobs', blob.cid)), timeout: 120000,
+      })
+      if (uploaded.blob?.ref?.$link !== blob.cid) throw new Error(`Blob ${blob.cid} came back with a different identifier`)
+    }
+    log(`uploaded ${readJson(path.join(dir, 'blobs.json')).length} blob(s), every identifier matches`)
+  }
+  markDone(config, 'import-spaces', {})
+}
+
+/** 6. Read everything back from the destination and compare it with the export. Returns the list of problems. */
+export async function verify(config) {
+  const { log } = config
+  const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
+  const problems = []
+  const check = (ok, message) => { log(`${ok ? 'ok  ' : 'FAIL'} ${message}`); if (!ok) problems.push(message) }
+  const document = await plcDocument(config.plcUrl, config.did)
+  check(new URL(pdsEndpoint(document)).origin === config.dest, 'the identity points at the destination')
+  const repo = await fetch(xrpc(config.dest, 'com.atproto.repo.describeRepo', { repo: config.did }))
+  check(repo.ok, 'the public repository answers on the destination')
+  for (const [index, space] of config.spaces.entries()) {
+    const dir = spaceDir(config, index)
+    for (const [collection, list] of Object.entries(readJson(path.join(dir, 'records.json')))) {
+      for (const record of list) {
+        const got = await xrpcGet(config.dest, 'com.atproto.space.getRecord', { space: space.uri, repo: config.did, collection, rkey: rkeyOf(record) }, { token: destToken }).catch(() => null)
+        check(got !== null && sameRecords(got.value, record.value), `${collection}/${rkeyOf(record)} is identical to the source`)
+      }
+    }
+    const blobs = readJson(path.join(dir, 'blobs.json'))
+    for (const blob of blobs) {
+      const got = await xrpcGet(config.dest, 'com.atproto.space.getBlob', { space: space.uri, repo: config.did, cid: blob.cid }, { token: destToken, raw: true }).catch(() => null)
+      check(got !== null && got.bytes.equals(fs.readFileSync(path.join(dir, 'blobs', blob.cid))), `blob ${blob.cid} is byte for byte identical`)
+    }
+    if (blobs.length) {
+      const anonymous = await fetch(xrpc(config.dest, 'com.atproto.sync.getBlob', { did: config.did, cid: blobs[0].cid }))
+      check(!anonymous.ok, `an anonymous read of a private blob is refused (HTTP ${anonymous.status})`)
+    }
+    const exported = readJson(path.join(dir, 'policy.json')).policy
+    const now = (await xrpcGet(config.dest, 'com.atproto.space.getSpace', { space: space.uri }, { token: destToken })).policy
+    const expected = destinationPolicy(exported, config.allowedApps)
+    check(sameRecords(now, expected), `${space.uri} has the expected policy`)
+  }
+  markDone(config, 'verify', { problems: problems.length })
+  return problems
+}
+
+/** Last, and only on request: switch the old account off once the destination is verified. */
+export async function deactivateSource(config) {
+  const state = loadState(config)
+  if (!state.verify || state.verify.problems !== 0) throw new Error('Run verify first; the source is deactivated only after a clean verification')
+  const token = await session(config.source, config.sourceIdentifier, need(config.sourcePassword, 'ODP_MIGRATE_SOURCE_PASSWORD'))
+  await xrpcPost(config.source, 'com.atproto.server.deactivateAccount', {}, { token })
+  markDone(config, 'deactivate-source', {})
+  config.log('deactivated the account on the source')
+}
+
+export const STEP_FUNCTIONS = {
+  export: exportAccount,
+  'create-account': createAccount,
+  'switch-identity': switchIdentity,
+  activate,
+  'import-spaces': importSpaces,
+}
+
+/** Runs every step in order and stops at the first problem. It never deactivates the source. */
+export async function runAll(config) {
+  for (const name of STEPS.slice(0, -1)) {
+    config.log(`== ${name}`)
+    await STEP_FUNCTIONS[name](config)
+  }
+  config.log('== verify')
+  const problems = await verify(config)
+  if (problems.length) throw new Error(`${problems.length} check(s) failed; the source account was not touched`)
+}
+
+function need(value, name) {
+  if (!value) throw new Error(`Missing ${name}`)
+  return value
+}
+
+export function plan(config) {
+  return [
+    `Account ${config.did}`,
+    `  from ${config.source} to ${config.dest} (identity directory ${config.plcUrl})`,
+    `  spaces: ${config.spaces.map(space => space.uri).join(', ')}`,
+    '1. export        read the public repository, each Space, its blobs and records from the source',
+    '2. create-account  make the same-DID account on the destination (deactivated) and import the public repository',
+    '3. switch-identity sign one identity update with your recovery key so the DID points at the destination',
+    '4. activate      activate the destination account (a Space cannot be created before this)',
+    '5. import-spaces create each Space with its policy, import its private records, upload its blobs',
+    '6. verify        compare everything on the destination with the export',
+    'Then, only when you ask: deactivate-source.',
+  ].join('\n')
+}

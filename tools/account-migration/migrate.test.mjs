@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { buildConfig, destinationPolicy, hostDid, parseSpaceUri, plan, sameRecords, spaceUri } from './lib.mjs'
+
+const did = 'did:plc:abcdefghijklmnopqrstuvwx'
+const base = { did, source: 'https://pds.old.test', dest: 'https://pds.new.test', exportDir: '/tmp/odp-export-test' }
+
+test('a record compares equal whatever its key order', () => {
+  assert.ok(sameRecords({ a: 1, b: { c: [1, 2], d: 'x' } }, { b: { d: 'x', c: [1, 2] }, a: 1 }))
+  assert.ok(!sameRecords({ a: 1 }, { a: 2 }))
+})
+
+test('the policy of a Space that names apps is never copied by accident', () => {
+  const source = { visibility: 'private', allowedApps: ['https://accounts.old.test/v1/apps/x/client-metadata.json'] }
+  assert.throws(() => destinationPolicy(source, undefined), /--allowed-app/)
+  assert.deepEqual(destinationPolicy(source, ['https://accounts.new.test/v1/apps/x/client-metadata.json']).allowedApps,
+    ['https://accounts.new.test/v1/apps/x/client-metadata.json'])
+  assert.deepEqual(destinationPolicy(source, []).allowedApps, [])
+  assert.deepEqual(destinationPolicy({ visibility: 'private' }, undefined), { visibility: 'private' })
+})
+
+test('Space addresses must belong to the account', () => {
+  assert.equal(parseSpaceUri(spaceUri(did, 'profile'), did).skey, 'profile')
+  assert.throws(() => parseSpaceUri(spaceUri('did:plc:zzzzzzzzzzzzzzzzzzzzzzzz', 'profile'), did), /Not a Space/)
+  assert.throws(() => parseSpaceUri('at://nope', did), /Not a Space/)
+})
+
+test('the destination home is named by did:web', () => {
+  assert.equal(hostDid('https://pds.cherishly.date'), 'did:web:pds.cherishly.date')
+  assert.equal(hostDid('http://pds-b.odp.test:3000'), 'did:web:pds-b.odp.test%3A3000')
+})
+
+test('the configuration refuses insecure addresses and reads secrets only from the environment', () => {
+  assert.throws(() => buildConfig({ ...base, source: 'http://pds.old.test' }, {}), /https/)
+  assert.equal(buildConfig({ ...base, source: 'http://pds.old.test', allowInsecure: true }, {}).source, 'http://pds.old.test')
+  assert.throws(() => buildConfig({ ...base, did: 'did:web:x' }, {}), /did:plc/)
+  const config = buildConfig(base, { ODP_MIGRATE_SOURCE_PASSWORD: 'secret-value' })
+  assert.equal(config.sourcePassword, 'secret-value')
+  assert.equal(config.plcUrl, 'https://plc.directory')
+  assert.equal(config.spaces[0].uri, `at://${did}/space/com.opendatingprotocol.datingSpace/profile`)
+  assert.ok(!plan(config).includes('secret-value'))
+})
+
+test('--allowed-app none means a policy with no apps', () => {
+  assert.deepEqual(buildConfig({ ...base, allowedApp: ['none'] }, {}).allowedApps, [])
+  assert.equal(buildConfig(base, {}).allowedApps, undefined)
+})
