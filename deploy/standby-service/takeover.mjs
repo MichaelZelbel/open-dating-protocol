@@ -97,7 +97,9 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
     log('PLC: pointing the identity at this home')
     await updatePlc(config.plcUrl, did, signer, data => ({
       ...data,
-      // Rotation keys stay as they are: the member's own key keeps first rank.
+      // Existing rotation keys keep their rank, so the member's own key stays first. The new
+      // PDS refuses to activate unless its own rotation key is on the entry; it goes last.
+      rotationKeys: [...data.rotationKeys, ...recommended.rotationKeys.filter(key => !data.rotationKeys.includes(key))],
       verificationMethods: recommended.verificationMethods,
       alsoKnownAs: recommended.alsoKnownAs,
       services: recommended.services,

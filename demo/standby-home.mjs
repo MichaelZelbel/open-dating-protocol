@@ -585,11 +585,12 @@ try {
 
   step('9. After the takeover')
   const afterKeys = await rotationKeys(river.did)
-  assert.deepEqual(afterKeys, keys, 'rotation keys are unchanged')
+  assert.deepEqual(afterKeys.slice(0, keys.length), keys, 'the existing rotation keys keep their order')
+  assert.equal(afterKeys.length, keys.length + 1, 'only the new home's own key was added, last')
   const { data: doc } = await json(`http://plc:3000/${river.did}`)
   assert.equal(doc.service.find(s => s.id.endsWith('#atproto_pds')).serviceEndpoint, homeB.pds)
   assert(doc.alsoKnownAs[0].endsWith(homeB.hostname))
-  pass(`the PLC entry now names home B (${doc.alsoKnownAs[0]}) and the member key still ranks first`)
+  pass(`the PLC entry now names home B (${doc.alsoKnownAs[0]}), the member key still ranks first and only the new home's own key was added`)
   for (const app of apps) {
     const seen = await readFromCurrentHome(app, river)
     assert.equal(seen.home, homeB)
