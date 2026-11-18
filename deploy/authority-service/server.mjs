@@ -126,7 +126,8 @@ async function safePdsJson(base,path,headers){
   return new Promise((resolve,reject)=>{
     const request=https.request(new URL(path,url),{
       method:'GET',headers,timeout:12000,
-      lookup:(_host,_options,callback)=>callback(null,chosen.address,chosen.family),
+      // Node 20+ asks for every address (options.all) when it tries IPv4 and IPv6; answer in the shape asked for.
+      lookup:(_host,options,callback)=>options?.all?callback(null,[{address:chosen.address,family:chosen.family}]):callback(null,chosen.address,chosen.family),
     },response=>{
       let body=''
       response.on('data',chunk=>{

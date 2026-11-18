@@ -76,7 +76,8 @@ function guardedRequest(url, { method, headers, payload, timeout }) {
         method, headers: Object.fromEntries(headers), timeout,
         lookup: (hostname, options, callback) => dns.lookup(hostname, { ...options, all: false }).then(({ address, family }) => {
           if (isBlocked(address, family)) throw new HttpError(400, 'The primary home resolves to a non-public address')
-          return callback(null, address, family)
+          // Node 20+ asks for every address (options.all) when it tries IPv4 and IPv6; answer in the shape asked for.
+          return options?.all ? callback(null, [{ address, family }]) : callback(null, address, family)
         }).catch(callback),
       }, response => {
         try {
