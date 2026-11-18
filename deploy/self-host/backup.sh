@@ -15,11 +15,15 @@ archive="$BACKUPS/odp-pds-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
 temporary="$(mktemp "$BACKUPS/.odp-pds-backup.XXXXXX")"
 was_running='false'
 admission_running='false'
+standby_running='false'
 if docker inspect odp-pds >/dev/null 2>&1; then
   was_running="$(docker inspect --format '{{.State.Running}}' odp-pds)"
 fi
 if systemctl is-active --quiet odp-authority-service.service; then
   admission_running='true'
+fi
+if systemctl is-active --quiet odp-standby-service.service; then
+  standby_running='true'
 fi
 
 finish() {
@@ -30,16 +34,25 @@ finish() {
   if [[ "$admission_running" == 'true' ]]; then
     systemctl start odp-authority-service.service || result=1
   fi
+  if [[ "$standby_running" == 'true' ]]; then
+    systemctl start odp-standby-service.service || result=1
+  fi
   [[ ! -f "$temporary" ]] || rm -f -- "$temporary"
   exit "$result"
 }
 trap finish EXIT
+# A Ctrl-C or a stop request must still run finish, so no service stays stopped.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [[ "$was_running" == 'true' ]]; then
   docker compose --env-file "$CONFIG" -f "$COMPOSE" stop pds >/dev/null
 fi
 if [[ "$admission_running" == 'true' ]]; then
   systemctl stop odp-authority-service.service
+fi
+if [[ "$standby_running" == 'true' ]]; then
+  systemctl stop odp-standby-service.service
 fi
 entries=(pds)
 [[ ! -d "$DATA_PARENT/admission" ]] || entries+=(admission)
@@ -48,6 +61,11 @@ entries=(pds)
 # documents under examples/did. Without both a restored home cannot serve or
 # sign for those ten identities again.
 [[ ! -d "$DATA_PARENT/examples" ]] || entries+=(examples)
+# A home that is another home's standby keeps its enrolled members' copies,
+# rotation keys and its attestation key in standby/. Losing it loses the
+# standby's keys, so it belongs in the daily backup (and it is mode 700, so the
+# archive stays mode 600 like the rest).
+[[ ! -d "$DATA_PARENT/standby" ]] || entries+=(standby)
 tar -C "$DATA_PARENT" -czf "$temporary" "${entries[@]}" \
   -C /etc open-dating-protocol
 chmod 0600 "$temporary"
