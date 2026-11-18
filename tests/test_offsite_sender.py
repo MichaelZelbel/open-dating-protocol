@@ -33,6 +33,7 @@ class OffsiteSenderTests(unittest.TestCase):
         self.sender = self.root / 'offsite-send.sh'
         self.sender.write_text(SOURCE.read_text(encoding='utf-8')
                                .replace('/etc/open-dating-protocol/offsite-backup.env', str(self.config))
+                               .replace('/etc/open-dating-protocol/offsite-backup.d', str(self.root / 'offsite-backup.d'))
                                .replace('/var/backups/open-dating-protocol', str(self.backups))
                                .replace('/var/lib/open-dating-protocol', str(self.state))
                                .replace('/run/odp-offsite-backup.lock', str(self.root / 'backup.lock')), encoding='utf-8')
@@ -52,16 +53,25 @@ from pathlib import Path
 root = Path(os.environ['ODP_SENDER_TEST_ROOT'])
 verb, name, digest = sys.argv[-1].split()
 assert verb == 'receive'
+host = next(a for a in sys.argv if a.startswith('odp-offsite@')).split('@', 1)[1]
 data = sys.stdin.buffer.read()
 assert hashlib.sha256(data).hexdigest() == digest
+if host.startswith('down.') and (root / 'down').exists():
+    sys.exit(1)  # This destination is unreachable.
 with (root / 'ssh-runs').open('a') as log:
     log.write(digest + '\n')
-path = root / 'peer' / name
+with (root / 'ssh-hosts').open('a') as log:
+    log.write(host + '\n')
+peer = root / ('peer' if host == 'peer.example' else 'peer-' + host)
+peer.mkdir(exist_ok=True)
+path = peer / name
 if path.exists():
     assert path.read_bytes() == data
-else:
+elif host == 'peer.example':
     path.write_bytes(data)
     sys.exit(255)  # The backup reached the peer, then the connection dropped.
+else:
+    path.write_bytes(data)
 """)
         self.env = dict(os.environ, ODP_SENDER_TEST_ROOT=str(self.root),
                         PATH=f'{self.tools}:{os.environ["PATH"]}')
@@ -75,14 +85,16 @@ else:
         path.write_text('#!/usr/bin/env python3\n' + source, encoding='utf-8')
         path.chmod(0o700)
 
-    def configure(self, host):
-        self.config.write_text(f"""ODP_OFFSITE_RECIPIENT=age1disposable
+    def configure(self, host, path=None, recipient='age1disposable'):
+        path = path or self.config
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"""ODP_OFFSITE_RECIPIENT={recipient}
 ODP_OFFSITE_HOST={host}
 ODP_OFFSITE_USER=odp-offsite
 ODP_OFFSITE_SSH_KEY={self.root / 'ssh-key'}
 ODP_OFFSITE_KNOWN_HOSTS={self.root / 'known-hosts'}
 """, encoding='utf-8')
-        self.config.chmod(0o600)
+        path.chmod(0o600)
 
     def send(self):
         return subprocess.run(['bash', str(self.sender)], env=self.env, capture_output=True, text=True, check=False)
@@ -122,3 +134,142 @@ ODP_OFFSITE_KNOWN_HOSTS={self.root / 'known-hosts'}
         self.assertIn('different peer or recipient', changed_route.stderr)
         self.assertEqual((self.root / 'ssh-runs').read_text().count('\n'), 1)
         self.assertTrue((self.state / 'offsite-pending' / 'archive.age').exists())
+
+    def extra(self, name, host, recipient='age1second'):
+        self.configure(host, self.root / 'offsite-backup.d' / f'{name}.env', recipient)
+
+    def test_several_destinations_each_get_their_own_ciphertext_and_receipt(self):
+        # The main destination in this fixture drops its connection after storing, so use it only
+        # as the primary and let the second destination prove independence from it.
+        self.assertEqual(self.send().returncode, 255)
+        self.extra('second', 'second.example')
+        mixed = self.send()
+        # The main one finishes on the retry; the new one is sent in the same run.
+        self.assertEqual(mixed.returncode, 0, mixed.stderr)
+        main = self.peer / (self.archive.name + '.age')
+        second = self.root / 'peer-second.example' / (self.archive.name + '.age')
+        self.assertTrue(main.exists() and second.exists())
+        self.assertEqual(self.sha(second), (self.state / 'offsite-last-receipt.second').read_text().split()[0])
+        self.assertEqual((self.state / 'offsite-last-receipt').read_text().split()[1], main.name)
+        for name in ('offsite-last-success', 'offsite-last-success.second'):
+            self.assertTrue((self.state / name).read_text().strip().isdigit(), name)
+        self.assertFalse((self.state / 'offsite-pending').exists())
+        self.assertFalse((self.state / 'offsite-pending.second').exists())
+        # Two recipients means two separate encryptions, not one ciphertext copied twice.
+        self.assertNotEqual(self.sha(main), self.sha(second))
+        self.assertEqual((self.root / 'age-runs').read_bytes(), b'run\n' * 2)
+
+    def test_an_unreachable_destination_does_not_stop_the_others_and_is_retried_alone(self):
+        self.configure('down.example')
+        (self.root / 'down').write_text('')
+        self.extra('second', 'second.example')
+        failed = self.send()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn('failed', failed.stderr)
+        delivered = self.root / 'peer-second.example' / (self.archive.name + '.age')
+        self.assertTrue(delivered.exists(), 'the reachable destination was skipped')
+        self.assertTrue((self.state / 'offsite-pending' / 'archive.age').exists())
+        self.assertFalse((self.state / 'offsite-pending.second').exists())
+        self.assertFalse((self.state / 'offsite-last-success').exists())
+        self.assertTrue((self.state / 'offsite-last-success.second').exists())
+
+        (self.root / 'down').unlink()
+        again = self.send()
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn('already accepted', again.stdout)
+        self.assertTrue((self.root / 'peer-down.example' / (self.archive.name + '.age')).exists())
+        self.assertTrue((self.state / 'offsite-last-success').exists())
+        self.assertEqual((self.root / 'age-runs').read_bytes(), b'run\n' * 2)
+        self.assertEqual((self.root / 'ssh-hosts').read_text().split().count('second.example'), 1)
+
+    def test_extra_destination_alone_is_enough(self):
+        self.config.unlink()
+        self.extra('second', 'second.example')
+        result = self.send()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / 'peer-second.example' / (self.archive.name + '.age')).exists())
+
+    def test_a_badly_named_destination_file_is_reported_but_does_not_stop_the_others(self):
+        self.configure('peer.example')
+        self.configure('second.example', self.root / 'offsite-backup.d' / 'Bad Name.env')
+        result = self.send()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Invalid destination file', result.stderr)
+        self.assertTrue((self.state / 'offsite-pending' / 'archive.age').exists() or (self.state / 'offsite-last-success').exists())
+        self.assertTrue((self.peer / (self.archive.name + '.age')).exists(), 'the main destination was skipped')
+
+    def test_no_destination_is_an_error(self):
+        self.config.unlink()
+        result = self.send()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Missing', result.stderr)
+
+
+INSTALLER = Path(__file__).resolve().parents[1] / 'deploy' / 'self-host' / 'install-offsite-sender.sh'
+
+
+@unittest.skipIf(os.name == 'nt', 'The backup sender installer uses Linux shell tools')
+class OffsiteSenderInstallerTests(unittest.TestCase):
+    """Runs the real installer against a private root with stand-ins for root-only tools."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.config = self.root / 'etc'
+        self.pds = self.root / 'opt'
+        self.units = self.root / 'units'
+        self.tools = self.root / 'bin'
+        for path in (self.config, self.pds, self.units, self.tools):
+            path.mkdir()
+        source = self.root / 'source'
+        (source / 'systemd').mkdir(parents=True)
+        for name in ('offsite-send.sh', 'health.sh'):
+            (source / name).write_text('#!/bin/sh\n', encoding='utf-8')
+        for name in ('odp-pds-offsite.service', 'odp-pds-offsite.timer'):
+            (source / 'systemd' / name).write_text('[Unit]\n', encoding='utf-8')
+        text = (INSTALLER.read_text(encoding='utf-8')
+                .replace('/etc/open-dating-protocol', str(self.config))
+                .replace('/opt/open-dating-protocol-pds', str(self.pds))
+                .replace('/etc/systemd/system/', f'{self.units}/')
+                .replace('"${EUID:-$(id -u)}" -eq 0', '1 -eq 1')
+                .replace(' -o root -g root', ''))
+        self.installer = source / 'install-offsite-sender.sh'
+        self.installer.write_text(text, encoding='utf-8')
+        for name in ('age', 'systemctl'):
+            stand_in = self.tools / name
+            stand_in.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+            stand_in.chmod(0o700)
+        self.env = dict(os.environ, PATH=f'{self.tools}:{os.environ["PATH"]}')
+        self.known = self.root / 'known-hosts'
+        self.known.write_text('second.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDisposableKey\n', encoding='utf-8')
+        self.recipient = 'age1' + 'q' * 58
+
+    def run_installer(self, *args):
+        return subprocess.run(['bash', str(self.installer), *args], env=self.env, capture_output=True, text=True, check=False)
+
+    def test_a_named_destination_uses_its_own_key_host_key_and_file(self):
+        prepared = self.run_installer('--name', 'second', '--prepare-key')
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.assertTrue((self.config / 'offsite-ssh-second.pub').exists())
+        self.assertFalse((self.config / 'offsite-ssh').exists())
+        installed = self.run_installer('--name', 'second', '--recipient', self.recipient,
+                                       '--host', 'second.example', '--host-key-file', str(self.known))
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        extra = self.config / 'offsite-backup.d'
+        self.assertEqual(extra.stat().st_mode & 0o777, 0o700)
+        env_file = extra / 'second.env'
+        self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
+        text = env_file.read_text()
+        self.assertIn(f'ODP_OFFSITE_SSH_KEY={self.config}/offsite-ssh-second\n', text)
+        self.assertIn(f'ODP_OFFSITE_KNOWN_HOSTS={self.config}/offsite-known-hosts-second\n', text)
+        self.assertTrue((self.config / 'offsite-known-hosts-second').exists())
+        self.assertFalse((self.config / 'offsite-backup.env').exists(), 'the main destination must stay untouched')
+
+    def test_the_main_destination_keeps_its_original_names(self):
+        installed = self.run_installer('--recipient', self.recipient, '--host', 'second.example', '--host-key-file', str(self.known))
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        text = (self.config / 'offsite-backup.env').read_text()
+        self.assertIn(f'ODP_OFFSITE_SSH_KEY={self.config}/offsite-ssh\n', text)
+        self.assertIn(f'ODP_OFFSITE_KNOWN_HOSTS={self.config}/offsite-known-hosts\n', text)
+        self.assertFalse((self.config / 'offsite-backup.d').exists())

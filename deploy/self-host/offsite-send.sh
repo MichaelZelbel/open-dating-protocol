@@ -1,10 +1,44 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# One daily encrypted copy per destination. The main destination is offsite-backup.env;
+# every further destination is its own mode-600 file in offsite-backup.d/NAME.env with the
+# same variables. Each destination has its own age recipient, SSH key, pinned host key and
+# private delivery state, and a failing destination never stops the others.
 CONFIG=/etc/open-dating-protocol/offsite-backup.env
+EXTRA=/etc/open-dating-protocol/offsite-backup.d
 BACKUPS=/var/backups/open-dating-protocol
 STATE=/var/lib/open-dating-protocol
-[[ -f "$CONFIG" && "$(stat -c %a "$CONFIG")" == 600 ]] || { echo 'Missing mode-600 offsite backup configuration.' >&2; exit 1; }
+for command in age ssh sha256sum flock sync; do command -v "$command" >/dev/null || exit 1; done
+
+destinations=()
+invalid=0
+if [[ -f "$CONFIG" ]]; then destinations+=("$CONFIG|"); fi
+if [[ -d "$EXTRA" && ! -L "$EXTRA" ]]; then
+  for file in "$EXTRA"/*.env; do
+    [[ -e "$file" ]] || continue
+    name="$(basename "$file" .env)"
+    # A bad file must not stop the other destinations: it is reported as a failed destination below.
+    if [[ "$name" =~ ^[a-z][a-z0-9-]{1,40}$ && -f "$file" && ! -L "$file" ]]; then
+      destinations+=("$file|.$name")
+    else
+      echo "Invalid destination file: $file" >&2
+      invalid=1
+    fi
+  done
+fi
+[[ ${#destinations[@]} -gt 0 ]] || { echo 'Missing mode-600 offsite backup configuration.' >&2; exit 1; }
+
+exec 9>/run/odp-offsite-backup.lock
+flock -n 9 || exit 0
+umask 077
+
+send_one() {
+CONFIG="$1" suffix="$2"
+# The file is sourced, so only the user running the sender (root in production) may own it.
+[[ -f "$CONFIG" && "$(stat -c %a "$CONFIG")" == 600 && "$(stat -c %u "$CONFIG")" == "$(id -u)" ]] || {
+  echo "Missing mode-600 offsite backup configuration owned by the sender's user: $CONFIG" >&2; exit 1;
+}
 # Root-owned configuration contains only the public age recipient and SSH route.
 source "$CONFIG"
 : "${ODP_OFFSITE_RECIPIENT:?}" "${ODP_OFFSITE_HOST:?}" "${ODP_OFFSITE_USER:?}"
@@ -12,13 +46,9 @@ source "$CONFIG"
 [[ "$ODP_OFFSITE_RECIPIENT" == age1* ]] || { echo 'Invalid age recipient.' >&2; exit 1; }
 [[ "$ODP_OFFSITE_HOST" =~ ^[a-zA-Z0-9.-]+$ && "$ODP_OFFSITE_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || exit 1
 [[ -f "$ODP_OFFSITE_SSH_KEY" && -f "$ODP_OFFSITE_KNOWN_HOSTS" ]] || exit 1
-for command in age ssh sha256sum flock sync; do command -v "$command" >/dev/null || exit 1; done
 
-exec 9>/run/odp-offsite-backup.lock
-flock -n 9 || exit 0
-umask 077
-pending="$STATE/offsite-pending"
-completed="$STATE/offsite-last-delivery"
+pending="$STATE/offsite-pending$suffix"
+completed="$STATE/offsite-last-delivery$suffix"
 checksum() { sha256sum -- "$1" | cut -d' ' -f1; }
 route="$(printf '%s\n' "$ODP_OFFSITE_RECIPIENT" "$ODP_OFFSITE_USER" "$ODP_OFFSITE_HOST" "$(checksum "$ODP_OFFSITE_KNOWN_HOSTS")" | sha256sum | cut -d' ' -f1)"
 staging=''
@@ -52,7 +82,7 @@ if [[ ! -e "$pending" && ! -L "$pending" ]]; then
     read -r last_route last_name last_source _ <"$completed"
     if [[ "$last_route" == "$route" && "$last_name" == "$name" ]]; then
       [[ "$last_source" == "$source_digest" ]] || { echo 'Backup name already sent with different content.' >&2; exit 1; }
-      echo "Encrypted off-host backup already accepted: $name"
+      echo "Encrypted off-host backup already accepted: $name (${ODP_OFFSITE_HOST})"
       exit 0
     fi
   fi
@@ -80,16 +110,32 @@ ssh -i "$ODP_OFFSITE_SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes \
   "${ODP_OFFSITE_USER}@${ODP_OFFSITE_HOST}" "receive $name $digest" <"$pending/archive.age"
 receipt="$(mktemp "$STATE/.offsite-last-receipt.XXXXXX")"
 printf '%s  %s\n' "$digest" "$name" >"$receipt"
-mv -T -- "$receipt" "$STATE/offsite-last-receipt"
+mv -T -- "$receipt" "$STATE/offsite-last-receipt$suffix"
 receipt=''
 delivery="$(mktemp "$STATE/.offsite-last-delivery.XXXXXX")"
 cat "$pending/delivery" >"$delivery"
 mv -T -- "$delivery" "$completed"
 delivery=''
-date -u +%s >"$STATE/offsite-last-success"
-chmod 0600 "$STATE/offsite-last-success"
+date -u +%s >"$STATE/offsite-last-success$suffix"
+chmod 0600 "$STATE/offsite-last-success$suffix"
 sync -f "$STATE"
 retired="$(mktemp -d "$STATE/.offsite-complete.XXXXXX")"
 mv -T -- "$pending" "$retired"
 sync -f "$STATE"
-echo "Encrypted off-host backup accepted: $name"
+echo "Encrypted off-host backup accepted: $name (${ODP_OFFSITE_HOST})"
+}
+
+failed=$invalid
+for entry in "${destinations[@]}"; do
+  # A subshell keeps each destination's variables, trap and exit status to itself. It must not
+  # be the condition of an if or the left side of ||, because bash switches `set -e` off inside those.
+  set +e
+  ( set -e; send_one "${entry%%|*}" "${entry#*|}" )
+  status=$?
+  set -e
+  if [[ $status -ne 0 ]]; then
+    echo "Off-host backup to ${entry%%|*} failed." >&2
+    [[ $failed -ne 0 ]] || failed=$status
+  fi
+done
+exit "$failed"
