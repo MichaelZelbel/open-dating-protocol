@@ -66,20 +66,32 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
   const done = step => order.indexOf(state.step) >= order.indexOf(step)
   const live = store.dir(did)
   const dir = `${live}.takeover`
-  if (!fs.existsSync(dir)) fs.cpSync(live, dir, { recursive: true })
+  if (!fs.existsSync(dir)) {
+    // Copy aside and rename, so an interrupted copy is never mistaken for a snapshot.
+    fs.rmSync(`${dir}.partial`, { recursive: true, force: true })
+    fs.cpSync(live, `${dir}.partial`, { recursive: true })
+    fs.renameSync(`${dir}.partial`, dir)
+  }
   const { records, manifest } = readCopy(dir)
 
   if (!done('temp-key')) {
     // The old home cannot sign for the identity, so first point the identity's signing key
     // at a throwaway key the standby holds. The rotation key authorises this change.
-    const temp = await newRotationKey()
-    log('PLC: moving the signing key to a temporary key')
-    let original
-    await updatePlc(config.plcUrl, did, signer, data => {
-      original = data.verificationMethods.atproto
-      return { ...data, verificationMethods: { ...data.verificationMethods, atproto: temp.did } }
-    })
-    save({ step: 'temp-key', originalSigningKey: original, tempKey: wrapSecret(config.keySecret, temp.hex), password: wrapSecret(config.keySecret, b64u(randomBytes(24))) })
+    // The throwaway key and the original signing key are saved before the operation is sent,
+    // so a run that dies after sending it can still finish or be aborted correctly.
+    if (!state.tempKey) {
+      const temp = await newRotationKey()
+      const current = await plcData(config.plcUrl, did)
+      save({
+        tempKey: wrapSecret(config.keySecret, temp.hex), tempDid: temp.did, originalSigningKey: current.verificationMethods.atproto,
+        password: wrapSecret(config.keySecret, b64u(randomBytes(24))),
+      })
+    }
+    if ((await plcData(config.plcUrl, did)).verificationMethods.atproto !== state.tempDid) {
+      log('PLC: moving the signing key to a temporary key')
+      await updatePlc(config.plcUrl, did, signer, data => ({ ...data, verificationMethods: { ...data.verificationMethods, atproto: state.tempDid } }))
+    }
+    save({ step: 'temp-key' })
   }
 
   const password = unwrapSecret(config.keySecret, state.password)
@@ -172,7 +184,7 @@ export async function abortTakeover(ctx, did) {
     const signer = await keypairFromHex(unwrapSecret(config.keySecret, e.rotation_key))
     await updatePlc(config.plcUrl, did, signer, data => ({ ...data, verificationMethods: { ...data.verificationMethods, atproto: state.originalSigningKey } }))
   }
-  if (['account', 'public'].includes(state.step)) {
+  if (state.attempted || ['account', 'public'].includes(state.step)) {
     await jfetch(xrpc(config.pds, 'com.atproto.admin.deleteAccount'), { headers: { authorization: basic(config.adminPassword) }, body: { did } }).catch(() => {})
   }
   fs.rmSync(`${store.dir(did)}.takeover`, { recursive: true, force: true })

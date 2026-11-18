@@ -56,8 +56,10 @@ export async function fetchTakeover(svc, did, deliveryPrivateJwk, sealedOpenKeys
 export const acknowledgeTakeover = (svc, did) => standbyCall(svc, 'POST', `/enrollments/${did}/takeover/ack`, {})
 
 // Check the deletion receipt. `standbyClientId` is the client ID the app already trusts for
-// this standby (from `begin` or `/config`), never a value taken from the receipt itself.
-export async function verifyDeletionReceipt({ receipt, signature, kid }, standbyClientId) {
+// this standby (from `begin` or `/config`), never a value taken from the receipt itself;
+// `did` is the identity the app just asked to remove.
+export async function verifyDeletionReceipt({ receipt, signature, kid }, { standbyClientId, did, standbyPds }) {
+  if (receipt.did !== did || (standbyPds && receipt.standby !== standbyPds)) throw new HttpError(400, 'The receipt is for a different identity or standby')
   const metadata = await jfetch(standbyClientId)
   const jwk = metadata.jwks.keys.find(key => key.kid === kid)
   if (!jwk) throw new HttpError(400, 'The receipt was not signed with a key the standby publishes')

@@ -74,7 +74,7 @@ export function readCopy(dir) {
 
 export function sealedNames(dir) {
   const target = path.join(dir, 'sealed')
-  return fs.existsSync(target) ? fs.readdirSync(target).map(name => name.replace(/\.json$/, '')) : []
+  try { return fs.readdirSync(target).map(name => name.replace(/\.json$/, '')) } catch { return [] }
 }
 
 // Remove the whole copy and report exactly what was deleted.
@@ -89,6 +89,6 @@ export function destroyCopy(dir) {
     }
     count('blobs', 'blobs'); count('sealed', 'sealed')
   }
-  for (const target of [dir, `${dir}.staging`, `${dir}.old`, `${dir}.takeover`]) fs.rmSync(target, { recursive: true, force: true })
+  for (const target of [dir, `${dir}.staging`, `${dir}.old`, `${dir}.takeover`, `${dir}.takeover.partial`]) fs.rmSync(target, { recursive: true, force: true })
   return tally
 }

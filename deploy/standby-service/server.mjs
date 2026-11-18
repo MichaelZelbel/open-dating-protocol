@@ -44,7 +44,7 @@ export function createService(config = loadConfig()) {
       rotationKey: e.rotation_did, keyInPlc: await keyInPlc(e),
       enrolledAt: e.activated_at, lastSyncedAt: e.last_synced_at, lastCheckedAt: e.last_checked_at, spaceRev: e.last_rev,
       copy: { records: e.record_count, blobs: e.blob_count, bytes: e.byte_count, digest: e.digest, collections: manifestOf()?.records?.map(r => `${r.collection}/${r.rkey}`) },
-      sealed: sealedNames(store.dir(e.did)),
+      sealed: (() => { try { return sealedNames(store.dir(e.did)) } catch { return [] } })(),
       primary: { reachable: e.fail_count === 0, unreachableSince: e.primary_down_since, consecutiveFailures: e.fail_count, lastError: e.last_error },
     }
   }
@@ -68,12 +68,14 @@ export function createService(config = loadConfig()) {
     if (!data.rotationKeys.includes(recoveryKey)) throw new HttpError(400, 'recoveryKey is not a rotation key of this identity', 'BadRecoveryKey')
     const registry = (await jfetch(`${config.accountsOrigin}/v1/apps`)).apps
     if (!registry.some(app => app.id === appId)) throw new HttpError(409, 'This app is not registered at this home', 'AppNotRegistered')
-    if (existing) { destroyCopy(store.dir(did)); store.remove(did) }
     const rotation = await newRotationKey()
+    await withLock(did, async () => {
+    if (store.get(did)) { destroyCopy(store.dir(did)); store.remove(did) }
     store.insert({
       did, app_id: appId, status: 'pending', rotation_key: wrapSecret(config.keySecret, rotation.hex), rotation_did: rotation.did,
       recovery_key: recoveryKey, delivery_jwk: JSON.stringify(delivery), shared_apps: JSON.stringify(sharedAppIds),
       handle: handleOf(doc), primary_pds: primaryPds, created_at: Date.now(),
+    })
     })
     return {
       did, rotationKey: rotation.did, standbyClientId: clientId, standbyPds: config.publicPds,
@@ -90,12 +92,13 @@ export function createService(config = loadConfig()) {
     const theirs = data.rotationKeys.indexOf(e.recovery_key)
     if (mine < 0) throw new HttpError(409, 'The standby rotation key is not on the PLC entry yet', 'KeyNotInPlc')
     if (theirs < 0 || theirs > mine) throw new HttpError(409, 'The standby key must rank below the member recovery key', 'WrongRank')
-    try { await syncEnrollment(ctx, e, { force: true, allowPending: true }) } catch (error) {
+    try { await syncEnrollment(ctx, e, { force: true, allowPending: true, activate: true }) } catch (error) {
       if (error.code === 'NotAllowedReader') throw new HttpError(409, `Allow ${clientId} in the Space policy first`, 'NotAllowedReader')
       throw new HttpError(502, `First copy failed: ${error.message}`, 'FirstSyncFailed')
     }
-    store.update(e.did, { status: 'active', activated_at: Date.now() })
-    return statusOf(store.get(e.did))
+    const fresh = store.get(e.did)
+    if (fresh?.status !== 'active') throw new HttpError(409, 'The enrollment expired; begin again', 'Expired')
+    return statusOf(fresh)
   }
 
   async function remove(e) {
@@ -116,6 +119,28 @@ export function createService(config = loadConfig()) {
     store.remove(e.did)
     store.recordRemoval(e.did)
     return signReceipt({ did: e.did, removedAt: new Date().toISOString(), standby: config.publicPds, deleted, keyRemovedFromPlc: true, readerAccess })
+  }
+
+  // Runs under the member's lock, so it cannot meet a sync swapping the copy directory.
+  function sealedRecord(req, did, name, body) {
+    const e = store.get(did)
+    if (!e || e.status !== 'active') throw new HttpError(409, `Enrollment is ${e?.status ?? 'missing'}`, 'BadState')
+    const dir = store.dir(did)
+    const file = path.join(dir, 'sealed', `${name}.json`)
+    if (req.method === 'PUT') {
+      if (body.sealed?.v !== 1 || JSON.stringify(body.sealed).length > SEALED_MAX) throw new HttpError(400, 'A sealed object under 256 KiB is required', 'BadRequest')
+      if (!fs.existsSync(dir)) throw new HttpError(409, 'There is no copy yet', 'NoCopy')
+      if (!fs.existsSync(file) && sealedNames(dir).length >= SEALED_LIMIT) throw new HttpError(409, `At most ${SEALED_LIMIT} sealed records per member`, 'TooMany')
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+      fs.writeFileSync(file, JSON.stringify(body.sealed), { mode: 0o600 })
+      return { name, stored: true }
+    }
+    if (req.method === 'GET') {
+      if (!fs.existsSync(file)) throw new HttpError(404, 'No such sealed record', 'NotFound')
+      return { name, sealed: JSON.parse(fs.readFileSync(file, 'utf8')) }
+    }
+    if (req.method === 'DELETE') { fs.rmSync(file, { force: true }); return { name, deleted: true } }
+    throw new HttpError(405, 'Method not allowed', 'BadMethod')
   }
 
   async function route(req, res) {
@@ -152,22 +177,7 @@ export function createService(config = loadConfig()) {
       store.update(did, { shared_apps: JSON.stringify(ids) })
       return [200, await statusOf(store.get(did))]
     }
-    if (action === 'sealed' && name) {
-      if (e.status !== 'active') throw new HttpError(409, `Enrollment is ${e.status}`, 'BadState')
-      const file = path.join(store.dir(did), 'sealed', `${name}.json`)
-      if (req.method === 'PUT') {
-        if (body.sealed?.v !== 1 || JSON.stringify(body.sealed).length > SEALED_MAX) throw new HttpError(400, 'A sealed object under 256 KiB is required', 'BadRequest')
-        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-        if (!fs.existsSync(file) && sealedNames(store.dir(did)).length >= SEALED_LIMIT) throw new HttpError(409, `At most ${SEALED_LIMIT} sealed records per member`, 'TooMany')
-        fs.writeFileSync(file, JSON.stringify(body.sealed), { mode: 0o600 })
-        return [200, { name, stored: true }]
-      }
-      if (req.method === 'GET') {
-        if (!fs.existsSync(file)) throw new HttpError(404, 'No such sealed record', 'NotFound')
-        return [200, { name, sealed: JSON.parse(fs.readFileSync(file, 'utf8')) }]
-      }
-      if (req.method === 'DELETE') { fs.rmSync(file, { force: true }); return [200, { name, deleted: true }] }
-    }
+    if (action === 'sealed' && name) return [200, await withLock(did, () => sealedRecord(req, did, name, body))]
     if (action === 'remove' && req.method === 'POST') return [200, await withLock(did, () => remove(store.get(did) ?? e))]
     if (action === 'takeover' && !name && req.method === 'GET') {
       if (e.status !== 'taken-over') throw new HttpError(409, 'No completed takeover for this identity', 'NotTakenOver')
@@ -204,13 +214,19 @@ export function createService(config = loadConfig()) {
   })
   const expirePending = () => {
     for (const e of store.all('pending')) {
-      if (Date.now() - e.created_at > PENDING_TTL_MS) withLock(e.did, async () => { destroyCopy(store.dir(e.did)); store.remove(e.did) }).catch(() => {})
+      if (Date.now() - e.created_at > PENDING_TTL_MS) {
+        withLock(e.did, async () => {
+          const now = store.get(e.did)
+          if (now?.status === 'pending' && Date.now() - now.created_at > PENDING_TTL_MS) { destroyCopy(store.dir(e.did)); store.remove(e.did) }
+        }).catch(() => {})
+      }
     }
   }
   return {
     ctx, server,
     listen: () => new Promise(resolve => server.listen(config.port, '127.0.0.1', () => {
       startPolling(ctx)
+      expirePending()
       setInterval(expirePending, 3600 * 1000).unref()
       resolve()
     })),

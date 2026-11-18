@@ -9,6 +9,7 @@ User=odp-standby
 Group=odp-standby
 WorkingDirectory=/opt/open-dating-protocol-standby
 EnvironmentFile=/etc/open-dating-protocol/standby.env
+# The PDS admin password is NOT loaded here; only the operator command reads it.
 ExecStart=/usr/bin/env node /opt/open-dating-protocol-standby/server.mjs
 Restart=on-failure
 RestartSec=3s

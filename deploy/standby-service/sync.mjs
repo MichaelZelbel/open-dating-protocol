@@ -26,11 +26,11 @@ export function withLock(did, task) {
 // Bring one member's copy up to date. A cheap check of the Space's commit revision comes
 // first; records and blobs are fetched only when it moved (or when forced). `allowPending`
 // is for the first copy during enrollment; every other caller needs an active enrollment.
-export function syncEnrollment(ctx, enrollment, { force = false, allowPending = false } = {}) {
-  return withLock(enrollment.did, () => syncLocked(ctx, enrollment.did, { force, allowPending }))
+export function syncEnrollment(ctx, enrollment, { force = false, allowPending = false, activate = false } = {}) {
+  return withLock(enrollment.did, () => syncLocked(ctx, enrollment.did, { force, allowPending, activate }))
 }
 
-async function syncLocked(ctx, did, { force, allowPending }) {
+async function syncLocked(ctx, did, { force, allowPending, activate }) {
   const { config, store } = ctx
   const e = store.get(did)
   if (!e || !(e.status === 'active' || (allowPending && e.status === 'pending'))) return { skipped: 'not syncing this enrollment' }
@@ -51,10 +51,8 @@ async function syncLocked(ctx, did, { force, allowPending }) {
       return { changed: false, rev }
     }
     const dir = store.dir(did)
-    const records = (await reader.records()).map(({ collection, rkey, value }) => ({ collection, rkey, value }))
-    if (records.length > MAX_RECORDS) throw new Error(`The Space holds more than ${MAX_RECORDS} records`)
-    const wanted = await reader.blobCids()
-    if (wanted.length > MAX_BLOBS) throw new Error(`The Space references more than ${MAX_BLOBS} blobs`)
+    const records = (await reader.records(MAX_RECORDS)).map(({ collection, rkey, value }) => ({ collection, rkey, value }))
+    const wanted = await reader.blobCids(MAX_BLOBS)
     const held = new Map()
     try { for (const item of readCopy(dir).manifest.blobs) held.set(item.cid, item) } catch {}
     const blobs = new Map()
@@ -99,6 +97,9 @@ async function syncLocked(ctx, did, { force, allowPending }) {
       last_rev: rev, last_repo_rev: repoRev, last_synced_at: now, last_checked_at: now, record_count: records.length,
       blob_count: manifestBlobs.length, byte_count: total, digest, fail_count: 0, last_error: null, primary_down_since: null,
       handle: (doc.alsoKnownAs?.find(a => a.startsWith('at://')) ?? '').slice(5) || e.handle, primary_pds: pds,
+      // The first copy of an enrollment turns it active in the same locked step, so an expiry
+      // task can never delete it between the copy and the status change.
+      ...(activate ? { status: 'active', activated_at: Date.now() } : {}),
     })
     return { changed: true, rev, records: records.length, blobs: manifestBlobs.length, digest }
   } catch (error) {

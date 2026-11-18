@@ -34,10 +34,10 @@ Every managed member has a **primary home** (for Cherishly, a Cherishly-run home
 `deploy/standby-service/` (Node 24, no runtime dependency beyond `@atproto/crypto`, `@atproto/space` and `@did-plc/lib`):
 
 * `server.mjs`: the HTTP API below, plus a polling loop that keeps copies current (`ODP_STANDBY_POLL_SECONDS`, default 60). Binds to loopback; the web server sends `/v1/standby/*` to it.
-* `takeover-cli.mjs`: the operator command (`list`, `plan <did>`, `run <did> [--force]`, `abort <did>`, `sync <did>`). Only this command needs the PDS admin password (`PDS_ADMIN_PASSWORD`); the long-running service never has it.
+* `takeover-cli.mjs`: the operator command (`list`, `plan <did>`, `run <did> [--force]`, `abort <did>`, `sync <did>`). Only this command needs the PDS admin password (`PDS_ADMIN_PASSWORD`), which lives in a separate root-only file, `standby-operator.env`; the long-running service's unit never loads it.
 * `register-app.mjs`: registers an app and writes its bearer token to a mode-600 file.
 * `app-client.mjs`: reference client for the enrolling app (PLC signing, enrollment, opt-out, switching, sealed records, takeover, receipt check, PLC log audit, 72-hour override). An app in another language follows the HTTP contract below.
-* `odp-standby-service.service`, `standby.example.env`: systemd unit and settings.
+* `odp-standby-service.service`, `standby.example.env`, `standby-operator.example.env`: systemd unit and settings (the operator file holds the PDS admin password and is not loaded by the unit).
 
 `demo/standby-run.sh` runs the lab. The authority/accounts service and `install-home.sh` are unchanged.
 
@@ -46,7 +46,7 @@ Every managed member has a **primary home** (for Cherishly, a Cherishly-run home
 The standby service is a separate process next to the accounts service. Install it by hand (the home installer is not changed by this feature):
 
 1. Copy `deploy/standby-service` to `/opt/open-dating-protocol-standby`, run `npm ci --omit=dev --ignore-scripts` there.
-2. Create the `odp-standby` user and `/var/lib/open-dating-protocol/standby` (mode 700). Copy `standby.example.env` to `/etc/open-dating-protocol/standby.env` (mode 600) and fill it. The data directory holds the rotation keys and members' copies: encrypt the disk and back up only to places that are as protected.
+2. Create the `odp-standby` user and `/var/lib/open-dating-protocol/standby` (mode 700). Copy `standby.example.env` to `/etc/open-dating-protocol/standby.env` (mode 600) and fill it. Copy `standby-operator.example.env` to `/etc/open-dating-protocol/standby-operator.env` (mode 600, root only) and put the PDS admin password there. The operator runs takeover with `set -a; . /etc/open-dating-protocol/standby.env; . /etc/open-dating-protocol/standby-operator.env; set +a; node takeover-cli.mjs ...`. The data directory holds the rotation keys and members' copies: encrypt the disk and back up only to places that are as protected.
 3. Send `/v1/standby/*` on the accounts host to the service:
 
    ```text

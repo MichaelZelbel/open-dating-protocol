@@ -66,22 +66,25 @@ export async function openReader({ pds, did, space, key, clientId, kem, guard = 
         headers: { ...(await headers()), 'accept-signature': formatMacRequest(COMMIT_MAC_PROFILE, mac.keyShare) }, guard,
       })
     },
-    async records() {
+    // A hostile host can page forever, so the caller says how many it will accept.
+    async records(max) {
       const out = []
       let cursor
       do {
         const page = await get('com.atproto.space.listRecords', { limit: '100', ...(cursor ? { cursor } : {}) })
         out.push(...page.records)
+        if (out.length > max) throw new HttpError(413, `The Space holds more than ${max} records`)
         cursor = page.cursor
       } while (cursor)
       return out
     },
-    async blobCids() {
+    async blobCids(max) {
       const out = []
       let cursor
       do {
         const page = await get('com.atproto.space.listBlobs', { limit: '100', ...(cursor ? { cursor } : {}) })
         out.push(...page.cids)
+        if (out.length > max) throw new HttpError(413, `The Space references more than ${max} blobs`)
         cursor = page.cursor
       } while (cursor)
       return out

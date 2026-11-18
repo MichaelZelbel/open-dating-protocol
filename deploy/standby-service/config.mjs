@@ -24,6 +24,7 @@ export function loadConfig(env = process.env, { admin = false } = {}) {
     memberEmailDomain: env.ODP_STANDBY_MEMBER_EMAIL_DOMAIN || 'members.invalid',
     allowLocal,
   }
+  if (!Number.isFinite(config.pollSeconds) || config.pollSeconds < 1) throw new Error('ODP_STANDBY_POLL_SECONDS must be a number of seconds, 1 or more')
   if (config.keySecret.length < 16) throw new Error('Set ODP_STANDBY_KEY_SECRET to a random value of at least 16 characters; it wraps the rotation keys on disk')
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(config.pds)) throw new Error('The PDS admin endpoint must be loopback')
   if (new URL(config.accountsOrigin).protocol !== 'https:') throw new Error('ODP_STANDBY_ACCOUNTS_ORIGIN must be https')
