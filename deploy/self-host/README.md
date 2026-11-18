@@ -197,16 +197,17 @@ Each home can receive its peer's encrypted archives while running its own daily 
 1. On each home run `sudo bash deploy/self-host/install-offsite-sender.sh --prepare-key`. This prints the location of the SSH public key without activating a transfer. Exchange the two public upload keys and verify the host-key fingerprints.
 2. On Home B run `sudo bash deploy/self-host/install-offsite-receiver.sh --peer open-dating /secure/home-a-offsite-ssh.pub`. On Home A use `--peer open-meet` and Home B's public key. The forced SSH command limits each sender to its own directory in `/srv/odp-offsite-backups/peers/`. Existing receiver keys remain authorized for their original paths.
 3. Run the sender installer on each home with **that home's own age recipient** and its peer's verified SSH host key. Run a fresh local backup and then the sender service on each home. Confirm one ciphertext in each peer directory. Any prior off-host sender configuration on the source is replaced by the explicitly configured destination.
-4. Recover a new copy from each direction using its sender's private key on the trusted operator machine. Check that the peer operator holds only ciphertext and its own key.
+4. Keep the sender's `/var/lib/open-dating-protocol/offsite-last-receipt` in a trusted recovery record outside both homes. The receipt contains the latest accepted archive name and ciphertext digest. Recover a new copy from each direction using its sender's private key and the matching receipt on the trusted operator machine. Check that the peer operator holds only ciphertext and its own key.
 
 Use the existing verifier to keep the checked plaintext in a new mode-700 staging directory for a recovery drill:
 
 ```sh
 python3 deploy/self-host/verify-offsite.py /secure/odp-pds-YYYYMMDDTHHMMSSZ.tar.gz.age \
-  --identity /secure/source-home-age.key --stage-dir /secure/odp-restore-staged
+  --identity /secure/source-home-age.key --sha256 TRUSTED_CIPHERTEXT_DIGEST \
+  --stage-dir /secure/odp-restore-staged
 ```
 
-The staging command refuses existing directories and live Open Dating Protocol paths. It checks the archive paths, databases and any bundled sample identities before keeping the extracted copy. Protect the private files in staging as you would the original server.
+The staging command refuses existing directories and live Open Dating Protocol paths. It checks the trusted checksum, archive paths, databases and any bundled sample identities before keeping the extracted copy. Use a receipt you trust independently of the storage peer. Age protects the contents in storage, but a party that knows the public recipient can encrypt a different archive. The sender receipt gives you the expected ciphertext hash. Protect the private files in staging as you would the original server.
 
 For a same-address recovery after host loss:
 

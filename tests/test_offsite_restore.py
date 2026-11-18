@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import os
@@ -136,8 +137,12 @@ class OffsiteRestoreTests(unittest.TestCase):
             stdout.write(archive.read_bytes())
 
         stage = root / 'staged'
+        expected = hashlib.sha256(archive.read_bytes()).hexdigest()
         with patch.object(verifier.subprocess, 'run', side_effect=decrypt):
-            self.assertEqual(verifier.verify(archive, root / 'test.key', stage), (2, 0))
+            with self.assertRaisesRegex(ValueError, 'trusted ciphertext checksum'):
+                verifier.verify(archive, root / 'test.key', stage, '0' * 64)
+            self.assertFalse(stage.exists())
+            self.assertEqual(verifier.verify(archive, root / 'test.key', stage, expected), (2, 0))
         self.assertEqual(stage.stat().st_mode & 0o777, 0o700)
         self.assertEqual(verifier.check_restore(stage), (2, 0))
         self.assertEqual(verifier.check_restore(self.restored), (2, 0))
