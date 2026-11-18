@@ -24,6 +24,7 @@ Two independently operated PDS hosts would give people a choice of where to keep
 - [Protocol changes](spec/CHANGES.md): corrections to Space URI validation and optional client/member identifiers.
 - [Media design](spec/MEDIA.md): ordered profile images and short video blobs on the account's PDS, with the limits and client playback work.
 - [Profile Lexicon](lexicons/com/opendatingprotocol/profile.json), [listing Lexicon](lexicons/com/opendatingprotocol/listing.json), and [dating Space type](lexicons/com/opendatingprotocol/datingSpace.json): published under the neutral authority DID. [Single](spec/examples/single-profile.json), [couple](spec/examples/profile.json), [video](spec/examples/video-profile.json), and [listing](spec/examples/listing.json) examples have matching JSON Schemas for design checks.
+- [Complete home installer](deploy/self-host/FULL-HOME.md): fresh server to running home with one command, for people who want to run their own node.
 - [Durable self-host setup](deploy/self-host/README.md): the PDS installer and production authority/account-service overlay, with health recovery, backups, neutral mail, a separate reverse proxy, and an optional loader for ten clearly fictional example identities.
 - [Cherishly connection contract](docs/CHERISHLY-SPACES.md): account invitations, membership, Space access and change feed.
 - [Account migration](docs/ACCOUNT-MIGRATION.md): tested private Space export/import, media and user-held recovery key sequence.
@@ -32,15 +33,15 @@ Two independently operated PDS hosts would give people a choice of where to keep
 - [Two homes and three apps](demo/README.md) runs the fictional cross-home discovery, editing and revocation demo in an isolated Docker network.
 - [Fictional test profiles](fixtures/demo-profiles.json): ten varied accounts, profiles and listings. One optional command loads them into the [disposable lab](docs/SPACES-ALPHA.md), and another loads them into a [production home](deploy/self-host/FULL-HOME.md#optional-ten-fictional-example-identities) as ten operator-owned `did:web` identities, with no public PLC write and a cleanup command for exactly those ten.
 
-## Install the durable PDS
+## Run your own home
 
-On a Linux server with Docker and a domain you control:
+A complete independent home (account server, private dating Space, invite and admission service, HTTPS, health checks and backups) goes up on a fresh Ubuntu 24.04 server with one command. Nothing is installed by hand first; the installer adds Docker, Node, Caddy and the rest itself.
 
-```sh
-sudo bash deploy/self-host/install.sh --hostname pds.example.org --contact admin@example.org
-```
+1. Get a fresh server and point three DNS records at it: `pds.example.org`, `*.pds.example.org` and `accounts.example.org`.
+2. Run `sudo bash deploy/self-host/install-home.sh` from a copy of this repository.
+3. Answer the questions (names, contact and mail account, the dating app to trust). It creates every secret it can, checks DNS, mail and the app's age-check endpoint, and tells you exactly what is missing.
 
-The installer uses a local port and leaves existing web services alone. Read the [self-host guide](deploy/self-host/README.md) for DNS, TLS, mail, backups and the production overlay.
+The [complete home guide](deploy/self-host/FULL-HOME.md) covers the questions, unattended installs, the recovery key and what is trusted. The lower-level [self-host guide](deploy/self-host/README.md) describes the base PDS installer (`deploy/self-host/install.sh`) and the production overlay it is built from.
 
 ## Current verification limits
 

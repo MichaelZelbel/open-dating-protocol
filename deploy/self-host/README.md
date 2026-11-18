@@ -1,6 +1,6 @@
 # Durable self-hosted PDS
 
-For a complete new home with a Space authority, admission/feed service and HTTPS proxy, use the [fresh dedicated server installer](FULL-HOME.md). The base PDS and the AX41-specific overlay below remain available for existing installations.
+For a complete new home with a Space authority, admission/feed service and HTTPS proxy, use the [fresh dedicated server installer](FULL-HOME.md): one command on a bare Ubuntu 24.04 server, which installs Docker, Node and Caddy itself. The base PDS and the AX41-specific overlay below remain available for existing installations.
 
 This is the long-lived server layout for an Open Dating Protocol host. It runs the AT Protocol PDS with a pinned Spaces-capable image. **The current image is Spaces alpha.** The server layout can remain, but alpha databases may need a difficult migration when the beta arrives.
 
