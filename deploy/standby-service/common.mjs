@@ -38,9 +38,11 @@ for (const [address, prefix] of [
 ]) blocked.addSubnet(address, prefix, 'ipv4')
 for (const [address, prefix] of [
   ['2001:db8::', 32], ['2001::', 32], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['::1', 128], ['::', 128],
-  ['::ffff:0:0', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48],
+  // Not ::ffff:0:0/96: Node checks an IPv4 address against the IPv6 rules as a mapped address, so that
+  // entry would block every public IPv4 address. A mapped private address is still caught by the IPv4 rules.
+  ['64:ff9b::', 96], ['64:ff9b:1::', 48],
 ]) blocked.addSubnet(address, prefix, 'ipv6')
-const isBlocked = (address, family) => blocked.check(address, family === 6 ? 'ipv6' : 'ipv4')
+export const isBlocked = (address, family) => blocked.check(address, family === 6 ? 'ipv6' : 'ipv4')
 
 // The primary PDS URL comes from a DID document that its owner controls. Without this
 // check a member could point the standby at an internal address. The lab sets
