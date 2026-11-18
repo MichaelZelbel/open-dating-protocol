@@ -57,9 +57,9 @@ for command in age ssh ssh-keygen systemctl; do command -v "$command" >/dev/null
 [[ "$(wc -l <"$host_key_file")" -eq 1 ]] || { echo 'Use one verified SSH host key.' >&2; exit 2; }
 grep -Eq "^${host//./\.} ssh-ed25519 [A-Za-z0-9+/=]+$" "$host_key_file" || { echo 'Host key entry does not match target.' >&2; exit 2; }
 SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+prepare_key
 # Extra destinations live in a root-only directory: the sender sources these files as root.
 if [[ -n "$name" ]]; then install -d -m 0700 -o root -g root "$CONFIG/offsite-backup.d"; fi
-prepare_key
 install -m 0644 "$host_key_file" "$known_file"
 install -m 0755 "$SOURCE/offsite-send.sh" "$PDS/offsite-send.sh"
 install -m 0755 "$SOURCE/health.sh" "$PDS/health.sh"
