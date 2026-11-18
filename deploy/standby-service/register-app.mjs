@@ -1,7 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
 import fs from 'node:fs'
-import { DatabaseSync } from 'node:sqlite'
-import path from 'node:path'
 import { openStore } from './store.mjs'
 
 // Registers one dating app with the standby service and writes its bearer token to a

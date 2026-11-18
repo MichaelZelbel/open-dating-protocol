@@ -478,7 +478,7 @@ try {
   assert(fs.readFileSync(path.join(copyDir(homeB, river.did), 'blobs', river.profile.videos[0].video.ref.$link)).equals(mp4))
   pass('the standby disk holds the exact video bytes and no readable intimate data')
 
-  step('3. Live copy: an edit by another app on the owner session reaches the standby without a nightly job')
+  step('3. Live copy: an edit made on the primary reaches the standby without a nightly job')
   const before = (await enrollmentStatus(homeB.svc, river.did)).lastSyncedAt
   const edited = { ...river.profile, about: 'A longer walk after sunset.' }
   await writeRecord(river, river.session, PROFILE, 'self', edited)

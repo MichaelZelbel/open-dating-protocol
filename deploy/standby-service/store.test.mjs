@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import { destroyCopy, openStore, readCopy, sealedNames, writeCopy } from './store.mjs'
+
+const did = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'
+const row = extra => ({
+  did, app_id: 'cherishly', status: 'pending', rotation_key: 'plain:x', rotation_did: 'did:key:zx', recovery_key: 'did:key:zy',
+  delivery_jwk: '{}', created_at: 1, ...extra,
+})
+
+test('copies are replaced atomically, keep sealed records and unchanged blobs, and delete with a tally', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odp-standby-test-'))
+  let store
+  try {
+    store = openStore(dir)
+    store.insert(row())
+    assert.equal(store.get(did).status, 'pending')
+    store.update(did, { status: 'active' })
+    assert.equal(store.all('active').length, 1)
+    assert.throws(() => store.update(did, { nonsense: 1 }))
+
+    const target = store.dir(did)
+    const blob = Buffer.from('bytes')
+    writeCopy(target, {
+      records: [{ collection: 'c', rkey: 'self', value: { a: 1 } }], blobs: new Map([['cid1', blob]]), repoCar: Buffer.from('car'),
+      manifest: { rev: '1', blobs: [{ cid: 'cid1', mime: 'image/png', size: blob.length }] },
+    })
+    fs.mkdirSync(path.join(target, 'sealed'), { recursive: true })
+    fs.writeFileSync(path.join(target, 'sealed', 'intimate.json'), '{"v":1}')
+    // A later sync reuses the blob it already holds and drops the one no longer referenced.
+    writeCopy(target, {
+      records: [{ collection: 'c', rkey: 'self', value: { a: 2 } }], blobs: new Map([['cid1', null]]), repoCar: null,
+      manifest: { rev: '2', blobs: [{ cid: 'cid1', mime: 'image/png', size: blob.length }] },
+    })
+    assert.equal(readCopy(target).records[0].value.a, 2)
+    assert.deepEqual(fs.readFileSync(path.join(target, 'blobs', 'cid1')), blob)
+    assert.equal(fs.readFileSync(path.join(target, 'repo.car'), 'utf8'), 'car')
+    assert.deepEqual(sealedNames(target), ['intimate'])
+    assert.equal(fs.existsSync(`${target}.staging`) || fs.existsSync(`${target}.old`), false)
+
+    const tally = destroyCopy(target)
+    assert.deepEqual({ records: tally.records, blobs: tally.blobs, sealed: tally.sealed }, { records: 1, blobs: 1, sealed: 1 })
+    assert.equal(fs.existsSync(target), false)
+    store.remove(did)
+    store.recordRemoval(did)
+    assert.equal(store.get(did), undefined)
+  } finally {
+    store?.db.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

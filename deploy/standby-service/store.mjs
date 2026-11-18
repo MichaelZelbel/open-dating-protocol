@@ -41,7 +41,6 @@ CREATE TABLE IF NOT EXISTS removals (did_hash TEXT PRIMARY KEY, enrollment_remov
   }
 }
 
-export const stableFile = (dir, name) => path.join(dir, name)
 
 // Replace a member's copy atomically: write into a fresh directory, then swap.
 export function writeCopy(dir, { records, blobs, repoCar, manifest }) {

@@ -1,0 +1,220 @@
+# Standby homes
+
+A **standby home** is a second Open Dating Protocol home that keeps a live copy of a member's dating profile and can take the account over if the member's primary home disappears. The member never does or chooses anything for Open Dating: the dating app that manages the member's account does every step on the member's behalf with keys it already holds.
+
+Status: built and proven in the isolated lab only (private PLC, fictional accounts, see [the proof](#what-was-proven-in-the-lab)). Spaces is alpha; see [What is likely to change](#what-is-likely-to-change).
+
+## The idea in one paragraph
+
+Every managed member has a **primary home** (for Cherishly, a Cherishly-run home) and a **standby home** (by default the public Open Dating home). The member's AT Protocol identity (a `did:plc`) lists the standby's key as a low-ranked rotation key. The standby reads the member's profile Space like any other allowed app, keeps a copy that follows every change, and stores the member's media. If the primary home is gone, an operator runs one command on the standby. The standby uses its rotation key to move the identity to itself, re-creates the account under the same DID, restores records and media, and hands new credentials to the enrolling app. Apps that already know the DID find the profile at the new address.
+
+## Who holds what
+
+| Party | Holds | Never holds |
+| --- | --- | --- |
+| Member | nothing, and does nothing | |
+| Dating app (enrolling app) | the member's PLC recovery private key, the member's PDS password, its own bearer token for the standby, a delivery key pair per standby, a sealing key pair for opaque records | |
+| Primary home | the account, signing key, Space data | |
+| Standby home | a rotation key per enrolled member (ranked below the member's key), a copy of profile, listings and media, sealed blobs it cannot open, its own client attestation key | the member's recovery key, the member's PDS password, readable intimate data |
+
+## Decisions and why
+
+**The standby key ranks below the member's own key.** PLC lets a higher-ranked rotation key override an operation signed by a lower-ranked key within 72 hours. So anything the standby does to the identity, honest or not, can be undone by the app with the member's recovery key. The lab proves this with a drill: a rogue operation signed by the standby key is detected in the PLC log and overridden. The app should watch the PLC log (`standbyOperations` in the reference client) and expect standby operations only after it has seen a takeover.
+
+**Intimate records are not copied in readable form.** The standby may read the profile Space only. The intimate Space is a different Space with a managed policy, and a standby that read it would hold sexual preferences in plaintext on a second home. That would add risk and no recovery value, because after a takeover the intimate Space must be re-created anyway with the app as its managing party. Instead the app reads the member's own intimate record as owner, encrypts it to a key only the app holds, and stores the ciphertext at the standby (`sealed/intimate`). After a takeover the app gets the ciphertext back, opens it and writes a fresh intimate Space on the new home. The standby can store it but never read it. The same mechanism carries any other record the app does not want a second home to read.
+
+**Takeover is an operator command, not automatic.** The primary can look dead and not be dead (an outage, a network split, a bad deploy). An automatic takeover would then create two live homes for one identity: edits made on the primary after the last sync are lost or forked, and the primary's own rotation key and the standby's would both be rewriting the PLC entry. The 72-hour override limits the damage but does not remove it. So the standby only reports: the status call returns `primary.reachable` and `primary.unreachableSince`, and `takeover-cli.mjs run` refuses while the primary answers its health check unless `--force` is given. If Michael later wants automation, the safe shape is: the standby alerts the app, the app confirms with its own checks (it can read the primary's health and the PLC log), and only then triggers takeover through a new, authenticated call. Not built.
+
+**Handles change.** After a takeover the member's handle moves to the standby's domain (`river.pds-b...`). The old handle belonged to the dead home's domain and cannot be proven any more. Apps must identify members by DID.
+
+**The standby is a Space reader, not a writer.** It is an allowed app in the member's Space policy with its own client metadata, signing attestations like any other app. It cannot write. At takeover it re-creates records as the account owner on its own home.
+
+## Components
+
+`deploy/standby-service/` (Node 24, no runtime dependency beyond `@atproto/crypto`, `@atproto/space` and `@did-plc/lib`):
+
+* `server.mjs`: the HTTP API below, plus a polling loop that keeps copies current (`ODP_STANDBY_POLL_SECONDS`, default 60). Binds to loopback; the web server sends `/v1/standby/*` to it.
+* `takeover-cli.mjs`: the operator command (`list`, `plan <did>`, `run <did> [--force]`, `sync <did>`).
+* `register-app.mjs`: registers an app and writes its bearer token to a mode-600 file.
+* `app-client.mjs`: reference client for the enrolling app (PLC signing, enrollment, opt-out, switching, sealed records, takeover, receipt check, PLC log audit, 72-hour override). An app in another language follows the HTTP contract below.
+* `odp-standby-service.service`, `standby.example.env`: systemd unit and settings.
+
+`demo/standby-run.sh` runs the lab. The authority/accounts service and `install-home.sh` are unchanged.
+
+### Installing on a home
+
+The standby service is a separate process next to the accounts service. Install it by hand (the home installer is not changed by this feature):
+
+1. Copy `deploy/standby-service` to `/opt/open-dating-protocol-standby`, run `npm ci --omit=dev --ignore-scripts` there.
+2. Create the `odp-standby` user and `/var/lib/open-dating-protocol/standby` (mode 700). Copy `standby.example.env` to `/etc/open-dating-protocol/standby.env` (mode 600) and fill it. The data directory holds the rotation keys and members' copies: encrypt the disk and back up only to places that are as protected.
+3. Send `/v1/standby/*` on the accounts host to the service:
+
+   ```text
+   accounts.example.org {
+     handle /v1/standby/* { reverse_proxy 127.0.0.1:31360 }
+     reverse_proxy 127.0.0.1:31342
+   }
+   ```
+
+4. Register each trusted app: `node register-app.mjs <app-id> /var/lib/open-dating-protocol/standby /root/<app-id>-standby.token`. The app id must also be registered in the home's `partners.json`; enrollment checks it.
+5. Start `odp-standby-service`. `GET https://accounts.example.org/v1/standby/health` returns `{ok:true}`.
+
+The home must publish `https://{accounts}/v1/standby/client-metadata.json`; this is the standby's client ID, the URL a member's Space policy lists.
+
+## App contract
+
+All calls are JSON over HTTPS to `https://{standby accounts origin}/v1/standby`. App calls carry `Authorization: Bearer <app token from register-app.mjs>`. An enrollment belongs to the app that began it; any other app gets `404 NotEnrolled`. Errors are `{error, message}`. Throughout, "member session" means a PDS session the app opens with the member's password on the member's primary home.
+
+### Public
+
+* `GET /config` returns `{protocol:1, homeName, standbyPds, clientId, pollSeconds}`. An app builds its "choose another standby" list from the homes it trusts.
+* `GET /client-metadata.json` is the OAuth-style client metadata the PDS reads when the standby asks for a Space credential.
+* `GET /health` returns `{ok:true}`.
+
+### 1. Enrollment
+
+1. Generate a P-256 **delivery key pair** for this standby. Keep the private half.
+2. `POST /enrollments/begin`
+
+   ```json
+   {"did": "did:plc:...", "recoveryKey": "did:key:z... (the member's public recovery key)",
+    "deliveryKey": {"kty":"EC","crv":"P-256","x":"...","y":"..."}, "sharedAppIds": ["cherishly","city-walks"]}
+   ```
+
+   `sharedAppIds` are the app IDs in the member's Space policy; the standby recreates that policy after a takeover. The call checks that `recoveryKey` really is a rotation key of the DID and that the app is registered at this home. Response:
+
+   ```json
+   {"did": "...", "rotationKey": "did:key:z... (new, belongs to this enrollment)", "standbyClientId": "https://.../v1/standby/client-metadata.json",
+    "standbyPds": "https://...", "expiresAt": 1700000000000, "space": "at://did/space/com.opendatingprotocol.datingSpace/profile"}
+   ```
+
+   A pending enrollment expires after 24 hours.
+3. **PLC, signed with the member's recovery key.** Submit a normal `plc_operation` update to the PLC directory whose `rotationKeys` is the current list with `rotationKey` **appended** (lowest rank), and everything else unchanged. Keep the recovery key first. A PLC entry holds at most ten rotation keys. (`addStandbyKey` in `app-client.mjs`.)
+4. **Space policy, signed by the member session.** `com.atproto.space.updateSpace` on the primary home with the member's Space policy plus `standbyClientId` in `allowedApps`.
+5. `POST /enrollments/{did}/complete` with `{}`. The standby checks the key is on the PLC entry and ranks below `recoveryKey`, obtains a Space credential from the primary (proving it is an allowed reader), makes the first copy, and answers with the status object. Failures: `409 KeyNotInPlc`, `409 WrongRank`, `409 NotAllowedReader`.
+
+Optional, for records the standby must not read: `PUT /enrollments/{did}/sealed/{name}` with `{"sealed": {...}}` where the object is `seal(appPublicKey, bytes)` from `seal.mjs` (ECDH-ES P-256 + AES-256-GCM, at most 256 KiB). `GET` returns it, `DELETE` removes it. The standby never has the key. The lab stores the intimate record this way.
+
+### 2. Live copy and status
+
+The standby polls each active enrollment (default every 60 s): a Space credential from the primary home named in the DID document, a MAC-authenticated `getLatestCommit` probe, and when the revision moved, `listRecords`, `listBlobs` and `getBlob` (every blob checked against its CID) plus the public repository CAR. Changes made by any app or the member are picked up; no app has to notify the standby. An app may force it:
+
+* `POST /enrollments/{did}/sync` with `{}` runs a sync now and returns the status.
+* `PUT /enrollments/{did}/settings` with `{"sharedAppIds": [...]}` updates the app list used to recreate the Space policy.
+
+`GET /enrollments/{did}`:
+
+```json
+{"did":"...","status":"active","standbyPds":"https://...","standbyClientId":"https://...","rotationKey":"did:key:z...","keyInPlc":true,
+ "enrolledAt":1700000000000,"lastSyncedAt":1700000000000,"lastCheckedAt":1700000000000,"spaceRev":"3m...",
+ "copy":{"records":2,"blobs":2,"bytes":30206,"digest":"hex","collections":["com.opendatingprotocol.profile/self","..."]},
+ "sealed":["intimate"],
+ "primary":{"reachable":true,"unreachableSince":null,"consecutiveFailures":0,"lastError":null}}
+```
+
+`copy.digest` is the SHA-256 of the sorted lines `collection/rkey sha256(canonicalJson(value))`. The app computes the same over the member's own `listRecords` (`contentDigest` in `app-client.mjs`) and compares: equal means the standby holds exactly what the primary holds.
+
+### 3. Opt-out
+
+1. Remove `rotationKey` from the PLC entry (`removeKey`, signed by the recovery key).
+2. Remove `standbyClientId` from the Space policy (member session, `updateSpace`).
+3. `POST /enrollments/{did}/remove` with `{}`. The standby refuses with `409 KeyStillInPlc` or `409 StillAllowedReader` until both are true (it checks by reading the PLC entry and by asking the primary for a credential). If the primary is unreachable it removes anyway and records `readerAccess: "unverified-primary-unreachable"`. Then it deletes the copy, blobs, sealed records, and key, and answers:
+
+   ```json
+   {"receipt":{"did":"...","removedAt":"2026-11-18T...","standby":"https://...","deleted":{"records":2,"blobs":2,"sealed":1,"bytes":30206},
+               "keyRemovedFromPlc":true,"readerAccess":"removed"},
+    "signature":"base64url ES256 (IEEE P1363) over the canonical JSON of receipt","kid":"...","verifyWith":"https://.../client-metadata.json"}
+   ```
+
+   Verify with the key in `verifyWith`'s `jwks` (`verifyDeletionReceipt`). Afterwards `GET /enrollments/{did}` returns `404`. The standby keeps only a one-way hash of the DID to say it once held an enrollment.
+
+A deletion receipt proves the standby deleted its files. It cannot prove it kept no other copy (see [Limits](#limits)).
+
+### 4. Switching to another standby
+
+1. `begin` at the new standby (its own delivery key, its own `rotationKey`).
+2. One PLC operation signed by the recovery key that **removes the old standby's key and appends the new one** (`addStandbyKey` with `replace`).
+3. Policy: replace the old `standbyClientId` with the new one.
+4. `complete` at the new standby, then `remove` at the old one (steps 1 and 2 of opt-out are already done by the switch).
+
+The lab does exactly this and checks that the old key and copy are gone while the new standby holds a full copy.
+
+### 5. Takeover
+
+The operator, on the standby host with the service environment:
+
+```text
+node takeover-cli.mjs list
+node takeover-cli.mjs plan <did>        # shows what would happen; changes nothing
+node takeover-cli.mjs run  <did>        # refuses while the primary answers its health check
+node takeover-cli.mjs run  <did> --force
+```
+
+What `run` does (each step is saved and a failed run resumes where it stopped):
+
+1. **Temporary signing key.** The dead home can no longer sign for the identity, so the standby signs a PLC operation with its rotation key that sets the identity's `atproto` signing key to a throwaway key it generates.
+2. **Account.** It signs a service-auth JWT (`createAccount`, audience its own PDS) with the throwaway key, mints one invite with the PDS admin password and creates the account under the **same DID** with a random password. The account starts deactivated. The handle is the old first label under the standby's domain.
+3. **Public repository.** Imports the stored CAR.
+4. **Identity.** Asks the new PDS for its recommended credentials and signs a second PLC operation with the rotation key that sets the real signing and key-agreement keys, the standby as the PDS endpoint and the new handle. Existing `rotationKeys` keep their order, so the member's key keeps first rank; the new PDS's own rotation key is appended last, because the PDS refuses to activate without it.
+5. **Activation.** `activateAccount`. (The alpha PDS refuses Space writes on a deactivated account, so the Space is restored after this.)
+6. **Space.** Creates the member's `profile` Space with the old app list mapped to this home's app IDs (an app not registered here is reported in `skippedApps`), uploads each blob (CID checked) right before the records, writes the records.
+7. **Credentials for the app.** Seals `{did, handle, password, pds}` to the delivery key given at enrollment.
+
+The app then:
+
+* `GET /enrollments/{did}/takeover` returns `{did, handle, pds, completedAt, sealedCredentials, restored:{records,blobs,publicRepo}, skippedApps, sealedRecords, sealed:{name: sealedObject}}`. Open `sealedCredentials` with the delivery private key (`fetchTakeover`). Open the sealed records with the app's own key. Until the app calls this, status is `taken-over`.
+* Signs in at the standby with the new password: full write access again, as the enrolling app.
+* **Republishes the member in the new home's directory** (`/v1/invites`, `/v1/admit`, `/v1/profile-directory` against the standby's accounts service, with the app's own eligibility adapter), and re-applies its own Space policy choices. The service restores the policy from `sharedAppIds` but does not know the member's directory choices.
+* Re-creates the intimate Space from the opened sealed record, if the app uses one.
+* Removes the dead home's PLC key with the recovery key (`removeKey`; the lab does this), and moves the member's handle if it wants another one.
+* `POST /enrollments/{did}/takeover/ack` with `{}`. The standby then deletes its working copy and the enrollment (it is now simply the member's home).
+
+Every other app finds the profile by resolving the DID: the PLC entry now names the standby. An app must request its Space credential with the client ID registered at the standby home (`https://{standby accounts}/v1/apps/{id}/client-metadata.json`), which is why apps have to be registered at the standby home.
+
+## Security notes
+
+* The standby cannot silently take an identity: its key ranks below the member's key, so the app can override any standby operation for 72 hours (proved in the lab), and the app should read the PLC log regularly (`standbyOperations`).
+* A member, or an app acting for one, can enrol a DID it does not control only as a pending record: `complete` succeeds only when the standby's key is on the PLC entry, which needs a rotation key.
+* The standby fetches the primary PDS address from the DID document. It accepts HTTPS to public addresses only (resolved), so a member cannot aim it at an internal address.
+* Rotation keys and takeover secrets are written to the standby's database wrapped with `ODP_STANDBY_KEY_SECRET` (AES-256-GCM, scrypt). The service still must be treated as holding keys that can rewrite its enrolled members' PLC entries; give it its own host user, disk encryption and no shell access for apps.
+* The app's bearer token is server-side only, like the partner feed token.
+* Media bytes are written only after their SHA-256 matches their CID.
+
+## What was proven in the lab
+
+`bash demo/standby-run.sh` (Linux or WSL, Docker): a private PLC, three Spaces alpha PDSs (home A primary, home B standby, home C second standby), the real accounts service on each, the standby service on B and C, three fictional members and three test apps. It opens no public ports and writes nothing to the public PLC directory. It checks, in this order:
+
+1. Three fictional members, each with a profile, listing, photo and a 30 KB MP4, join home A through the real admission flow.
+2. **Enrollment.** The app enrols River with home B: the standby key lands on River's PLC entry at rank 3 of 3, below her own key; the first copy holds both records and both blobs and its digest equals the digest the app computes from River's own records; the intimate record is stored sealed and the file on the standby disk holds no readable tag; the video on the standby disk is byte-identical to the original.
+3. **Live copy.** An edit written on home A reaches the standby's copy within the polling interval (2 s in the lab) with no notification; a second edit followed by `POST .../sync` is reflected at once; the status call shows last sync time, primary health and that the key is on the PLC entry.
+4. **Safety catch.** The operator command refuses to take over while home A answers.
+5. **Opt-out.** Removal is refused while the key is on the PLC entry and again while the standby can still read the Space. After the app removes both, the standby deletes the copy (2 records, 2 blobs, checked on its disk), the key is off the PLC document, a signed receipt verifies, and Rowan's profile is still served by her primary.
+6. **Switching and the drill.** A standby operation signed by the standby key that rewrites the rotation keys is found in the PLC log and overridden by the member's key (the rogue operation is marked nullified). Ash then moves from B to C in one PLC operation: C holds a full copy, B's key and copy are gone and B returns a verified receipt.
+7. **Home A is destroyed for good** (its container, its data volume and its accounts service), and its health check stops answering.
+8. **Takeover.** The standby reports `primary.unreachableSince`. The operator runs `plan`, then `run` on B for River, and on C for Ash.
+9. **Afterwards.** River's PLC entry names home B and the new handle; her key still ranks first and the only key added is the new home's own. All three test apps read her profile, listing, photo and video from home B, including the latest edit. The enrolling app receives its credentials sealed to its key, opens its sealed intimate record, signs in at home B, edits the profile, and all apps read the edit. The app republishes her in home B's directory and the other apps find her there, removes the dead home's key with the recovery key, and acknowledges, after which the standby deletes its working copy. Ash, who had switched to C, is served by home C.
+
+26 checks, in one run, about four minutes. Unit tests for the sealing, digest, key wrapping, CID check, address check and the copy store run with `node --test deploy/standby-service/*.test.mjs`.
+
+## What is not proven
+
+* **Cherishly itself.** Nothing was changed in the app. The contract and `app-client.mjs` are what the app builds against. The app side of the new-home directory republish uses the same endpoints the lab used with its fictional adult-eligibility adapter.
+* **The public PLC directory and public hosts.** The lab's PLC is the same software at the commit the lab pins, but the public service adds rate limits and its own operational behaviour. The first real enrollment should be with a throwaway test identity created for the purpose, never a synthetic identity pushed to the public directory.
+* **Real TLS, DNS and the real Open Dating home.** The lab terminates TLS with a one-day certificate and a private name server. The production routing (`/v1/standby/*` on the accounts host) has not been exercised on the live home.
+* **Automatic failover**, concurrent takeovers, a primary that comes back after a takeover, and a takeover interrupted and resumed (the steps are designed to resume; the lab runs them once).
+* **Large profiles.** Copies are held whole and replaced atomically; media is capped at 64 MiB per blob, and the whole public repository at 64 MiB.
+* **Standby-side backup of the standby.** The standby's data directory is itself unbacked-up working state; losing it loses only a copy.
+
+## What is likely to change
+
+The Spaces alpha (beta 1 December 2026) may change any of these, and the lab must be re-run against the beta before the feature is used for real members:
+
+* `getLatestCommit` and record reads require a MAC (`Accept-Signature`); the credential and attestation format may change.
+* The alpha refuses `createSpace`, blob use and record writes on a deactivated account, and collects blobs no record references. Takeover is ordered around both.
+* Whether `authorizeSpaceSync` accepts a client ID URL outside the standard `/v1/apps/{id}/` path.
+* Whether the beta can import a private Space repository for a same-DID move. Takeover re-creates records one by one, which is slower but needs no Space import.
+* The alpha does not validate third-party Lexicons; clients write with `validate:false`.
+
+## Limits
+
+A copy is a copy: deleting it from the standby does not erase a screenshot, an export or a backup somebody else made, and the standby operator can read the profile Space data it holds (profile text, photos and video). That is the reason the intimate record is sealed. The member is told nothing and asked nothing, so the app's privacy notice has to say that a second Open Dating home keeps a copy of the profile as a safeguard, and the app has to offer the opt-out and the choice of another standby in settings.
