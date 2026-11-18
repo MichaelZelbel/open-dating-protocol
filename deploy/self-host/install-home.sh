@@ -146,7 +146,10 @@ ask() {
 
 ask ODP_PDS_HOST 'Name of the account server (DNS name you control, e.g. pds.example.org)' '' "$domain" \
   'Use a full lower-case domain name.' --pds-host
-if [[ -n "${ODP_PDS_HOST:-}" && "$ODP_PDS_HOST" =~ $domain ]]; then pds_default="accounts.${ODP_PDS_HOST#*.}"; else pds_default=''; fi
+pds_default=''
+if [[ -n "${ODP_PDS_HOST:-}" && "$ODP_PDS_HOST" =~ $domain ]]; then
+  if [[ "$ODP_PDS_HOST" == *.*.* ]]; then pds_default="accounts.${ODP_PDS_HOST#*.}"; else pds_default="accounts.${ODP_PDS_HOST}"; fi
+fi
 ask ODP_ACCOUNTS_HOST 'Name of the invite and admission service' "$pds_default" "$domain" \
   'Use a full lower-case domain name, different from the account server.' --accounts-host
 ask ODP_HOME_NAME 'Name members see for this home' 'Open Dating Protocol' '^[^[:cntrl:]]{1,80}$' \
@@ -161,14 +164,15 @@ if [[ -z "${ODP_SMTP_URL:-}" ]] && $interactive; then
   ask _smtp_port 'SMTP port (465 = implicit TLS, 587 = STARTTLS)' 465 '^[0-9]{1,5}$' 'Enter a port number.' --smtp-url
   ask _smtp_user 'SMTP user name' '' '' 'Enter the user name.' --smtp-url
   ask _smtp_pass 'SMTP password (not shown)' '' '' 'Enter the password.' --smtp-url secret
-  ODP_SMTP_URL="$(python3 - "$_smtp_host" "$_smtp_port" "$_smtp_user" "$_smtp_pass" <<'PY'
-import sys, urllib.parse
-host, port, user, password = sys.argv[1:]
+  export _smtp_host _smtp_port _smtp_user _smtp_pass
+  ODP_SMTP_URL="$(python3 - <<'PY'
+import os, urllib.parse
+host, port, user, password = (os.environ[k] for k in ('_smtp_host', '_smtp_port', '_smtp_user', '_smtp_pass'))
 scheme = 'smtps' if port == '465' else 'smtp'
 print(f"{scheme}://{urllib.parse.quote(user, safe='')}:{urllib.parse.quote(password, safe='')}@{host}:{port}/")
 PY
 )"
-  unset _smtp_pass
+  unset _smtp_pass _smtp_host _smtp_port _smtp_user
 fi
 [[ -n "${ODP_SMTP_URL:-}" ]] || missing+=('--smtp-url (ODP_SMTP_URL)')
 ODP_AUTHORITY_EMAIL="${ODP_AUTHORITY_EMAIL:-${ODP_CONTACT_EMAIL:-}}"
@@ -282,6 +286,10 @@ if [[ -f "$config/authority.env" ]]; then
   }
 fi
 
+save_target="${settings_file:-$default_settings}"
+if [[ -n "$settings_file" && ! -e "$settings_file.before-installer" ]]; then
+  cp -p "$settings_file" "$settings_file.before-installer"  # the operator's own file, kept as written
+fi
 save_settings() {
   local old_umask; old_umask="$(umask)"; umask 077
   {
@@ -291,8 +299,11 @@ save_settings() {
       [[ -z "${!name:-}" ]] || printf '%s=%q\n' "$name" "${!name}"
     done
     [[ -z "${ODP_AUTHORITY_RECOVERY_DID:-}" ]] || printf 'ODP_AUTHORITY_RECOVERY_DID=%q\n' "$ODP_AUTHORITY_RECOVERY_DID"
-  } >"$default_settings.new"
-  chmod 0600 "$default_settings.new"; mv "$default_settings.new" "$default_settings"
+    for name in ODP_LAB_PLC_NETWORK ODP_LAB_PLC_HOST_URL; do
+      [[ -z "${!name:-}" ]] || printf '%s=%q\n' "$name" "${!name}"
+    done
+  } >"$save_target.new"
+  chmod 0600 "$save_target.new"; mv "$save_target.new" "$save_target"
   umask "$old_umask"
 }
 save_settings
@@ -317,16 +328,18 @@ PY
 fi
 
 # ---- what must exist outside this server ----------------------------------------------------
-preflight_args=(--pds-host "$ODP_PDS_HOST" --accounts-host "$ODP_ACCOUNTS_HOST" --smtp-url "$ODP_SMTP_URL"
+export ODP_SMTP_URL  # read from the environment by the check, never from its command line
+preflight_args=(--pds-host "$ODP_PDS_HOST" --accounts-host "$ODP_ACCOUNTS_HOST"
   --email-from "$ODP_EMAIL_FROM" --partners-file "$ODP_PARTNERS_FILE")
 [[ -z "${ODP_SERVER_IP:-}" ]] || preflight_args+=(--server-ip "$ODP_SERVER_IP")
 $skip_dns && preflight_args+=(--skip-dns)
 $skip_smtp && preflight_args+=(--skip-smtp)
 $skip_partner && preflight_args+=(--skip-partners)
-log 'Checking DNS, the mail account and the dating app (nothing is installed yet).'
+log 'Checking DNS, the mail account and the dating app (before Docker, Node, Caddy or the home are installed).'
 until python3 "$self_host/home-preflight.py" "${preflight_args[@]}"; do
   $interactive || die 'Set up the items marked MISSING above, then run this installer again; your answers are saved.'
   read -r -p 'Fix them, then press Enter to check again (Ctrl-C stops; your answers are saved): ' _
+  resolvectl flush-caches >/dev/null 2>&1 || true  # a negative DNS answer may still be cached
 done
 
 # ---- the recovery key: its private half never stays on this server --------------------------
@@ -347,6 +360,7 @@ The recovery key
     2) Bring your own: you already made one elsewhere and paste its public did:key (starts did:key:z).
 EOF
     read -r -p 'Choose 1 or 2 [1]: ' choice
+    until [[ "${choice:-1}" == 1 || "${choice:-1}" == 2 ]]; do read -r -p 'Please type 1 or 2: ' choice; done
     if [[ "${choice:-1}" == 2 ]]; then
       ask ODP_AUTHORITY_RECOVERY_DID 'Public recovery did:key' '' '^did:key:z[A-Za-z0-9]{20,}$' 'It starts with did:key:z.' --recovery-did
     else generate=true; fi

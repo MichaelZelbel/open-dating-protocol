@@ -12,6 +12,7 @@ block. Nothing is installed or changed on this machine.
 
 import argparse
 import json
+import os
 import re
 import secrets
 import smtplib
@@ -146,12 +147,16 @@ def check_partner(name, partner, problems, notes):
     if not vhost or not resolve(vhost, socket.AF_INET) + resolve(vhost, socket.AF_INET6):
         problems.append(f'Partner {name}: the age-check address {verify} does not resolve in DNS.')
         return
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    opener = urllib.request.build_opener(NoRedirect)
     request = urllib.request.Request(verify, data=b'', method='POST', headers={
         'Authorization': 'Bearer odp-installer-probe-not-a-real-token',
         'X-ODP-Partner-Key': partner.get('secret', ''),
     })
     try:
-        with urllib.request.urlopen(request, timeout=15) as reply:
+        with opener.open(request, timeout=15) as reply:
             status = reply.status
     except urllib.error.HTTPError as error:
         status = error.code
@@ -164,6 +169,9 @@ def check_partner(name, partner, problems, notes):
                         'It must answer 401 or 403 for tokens it does not know.')
     elif status in (400, 401, 403, 422):
         notes.append(f'Partner {name}: age-check endpoint reachable and rejects unknown tokens (HTTP {status})')
+    elif 300 <= status < 400:
+        problems.append(f'Partner {name}: {verify} redirects (HTTP {status}). Give the final HTTPS address '
+                        'of the endpoint; the partner key is never sent to a redirect target.')
     elif status in (404, 405):
         problems.append(f'Partner {name}: {verify} answered HTTP {status}. The app must serve an HTTPS POST '
                         'endpoint there that returns subject, age, emailConfirmed, adultConfirmed and consent.')
@@ -176,7 +184,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--pds-host', required=True)
     parser.add_argument('--accounts-host', required=True)
-    parser.add_argument('--smtp-url', required=True)
     parser.add_argument('--email-from', required=True)
     parser.add_argument('--partners-file', required=True)
     parser.add_argument('--server-ip', action='append', default=[])
@@ -184,11 +191,12 @@ def main():
     parser.add_argument('--skip-smtp', action='store_true')
     parser.add_argument('--skip-partners', action='store_true')
     args = parser.parse_args()
+    smtp_url = os.environ.get('ODP_SMTP_URL', '')  # not in argv: it carries the password
     problems, notes, warnings = [], [], []
     if not args.skip_dns:
         check_dns(args.pds_host, args.accounts_host, args.server_ip, problems, notes)
     if not args.skip_smtp:
-        check_smtp(args.smtp_url, args.email_from, problems, notes, warnings)
+        check_smtp(smtp_url, args.email_from, problems, notes, warnings)
     if not args.skip_partners:
         with open(args.partners_file, encoding='utf-8') as handle:
             for name, partner in json.load(handle).items():

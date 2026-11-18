@@ -118,13 +118,16 @@ class PartnerTests(unittest.TestCase):
                 raise error
             raise urllib.error.HTTPError(request.full_url, status, "x", {}, None)
         with mock.patch.object(MODULE, "resolve", lambda host, family: ["192.0.2.1"] if resolves and family == socket.AF_INET else []), \
-                mock.patch.object(MODULE.urllib.request, "urlopen", fake_open):
+                mock.patch.object(MODULE.urllib.request, "build_opener", lambda *a: mock.Mock(open=fake_open)):
             MODULE.check_partner("app", self.PARTNER, problems, notes)
         return problems
 
     def test_endpoint_that_rejects_unknown_tokens_passes(self):
         self.assertEqual(self.run_partner(status=401), [])
         self.assertEqual(self.run_partner(status=403), [])
+
+    def test_redirect_is_reported_and_not_followed(self):
+        self.assertIn("redirects", self.run_partner(status=302)[0])
 
     def test_wrong_path_is_reported(self):
         self.assertIn("404", self.run_partner(status=404)[0])
@@ -145,7 +148,7 @@ class PartnerTests(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *a): return False
         with mock.patch.object(MODULE, "resolve", lambda host, family: ["192.0.2.1"] if family == socket.AF_INET else []), \
-                mock.patch.object(MODULE.urllib.request, "urlopen", lambda request, timeout: Reply()):
+                mock.patch.object(MODULE.urllib.request, "build_opener", lambda *a: mock.Mock(open=lambda request, timeout: Reply())):
             MODULE.check_partner("app", self.PARTNER, problems, notes)
         self.assertIn("accepted a made-up", problems[0])
 

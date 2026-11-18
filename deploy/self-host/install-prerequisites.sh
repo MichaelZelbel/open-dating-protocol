@@ -57,7 +57,10 @@ fetch_apt_key() {
   tmp="$(mktemp)"; home="$(mktemp -d)"
   curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 "$url" -o "$tmp"
   GNUPGHOME="$home" gpg --batch --quiet --import "$tmp" 2>/dev/null || true
-  if ! GNUPGHOME="$home" gpg --batch --with-colons --fingerprint 2>/dev/null | grep -q "^fpr:::::::::${fpr}:"; then
+  # Only a primary key fingerprint counts: gpg also lists subkeys, and exporting by a subkey
+  # fingerprint would install the whole (attacker-chosen) primary key that carries it.
+  if ! GNUPGHOME="$home" gpg --batch --with-colons --fingerprint 2>/dev/null |
+       awk -F: '$1=="pub"{p=1;next} $1=="fpr"&&p{print $10;p=0;next} $1=="sub"||$1=="sec"{p=0}' | grep -qx "$fpr"; then
     rm -rf "$tmp" "$home"
     die "Refusing the signing key from $url: it does not contain the expected fingerprint $fpr."
   fi
@@ -162,7 +165,7 @@ main() {
   log 'Installing base packages.'
   apt_get update
   apt_get install ca-certificates curl gnupg openssl python3 acl tar xz-utils util-linux coreutils \
-    iproute2 passwd bind9-dnsutils
+    iproute2 passwd bind9-dnsutils git
   $base_only && exit 0
   install_docker
   install_node

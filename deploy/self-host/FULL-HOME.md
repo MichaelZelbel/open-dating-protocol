@@ -1,6 +1,6 @@
 # Complete independent ODP home
 
-For people who want to run their own node. You need a **fresh server running Ubuntu 24.04** (Debian 12 also works), a domain you control, a mail account for sending, and the dating app whose adult check your home will trust. You do not install anything else first: the command below installs Docker, Node 24, Caddy and every other tool it needs, then the home itself.
+For people who want to run their own node. You need a **fresh server running Ubuntu 24.04** (the installer also has a Debian 12 path, but only Ubuntu 24.04 has been run end to end), a domain you control, a mail account for sending, and the dating app whose adult check your home will trust. You do not install anything else first: the command below installs Docker, Node 24, Caddy and every other tool it needs, then the home itself.
 
 It installs one pinned Spaces-capable AT Protocol PDS, a private ODP dating Space authority, a neutral invite/admission/change-feed service, an HTTPS proxy with account-handle certificates, 16 MiB private media, five-minute health checks and automatic restarts, daily consistent local backups, and an optional command for ten fictional example identities. It does not create a second independent home or an off-host backup destination. The pinned Spaces implementation is alpha and its eventual beta migration still needs testing.
 
@@ -8,7 +8,7 @@ It installs one pinned Spaces-capable AT Protocol PDS, a private ODP dating Spac
 
 1. **Get a fresh server** with a public IPv4 address and ports 80 and 443 open to the internet. An existing web server on 80/443 makes the installer stop; use a dedicated machine.
 2. **Point DNS at it**, three A records: `pds.example.org`, `*.pds.example.org` (the wildcard; account handles live under it) and `accounts.example.org`. The installer checks these and tells you exactly which one is missing, so you can also do this while it waits.
-3. **Run one command** as root, from a copy of this repository (Ubuntu server images include `git`; without it, download the repository archive from GitHub instead):
+3. **Run one command** as root, from a copy of this repository (if `git` is missing, run `sudo apt-get install -y git` or download the repository archive from GitHub; the installer itself installs git for later runs):
 
    ```sh
    git clone https://github.com/MichaelZelbel/open-dating-protocol.git
@@ -31,7 +31,7 @@ The home's account identities sit on the public PLC registry, and the recovery k
 
 ### Unattended installs
 
-Every answer can be a flag or an environment variable instead (`install-home.sh --help` lists them), and `--non-interactive` makes the command fail with the full list of missing answers instead of asking. A recovery key is required: pass `--recovery-did did:key:...`, or `--print-recovery-key-once` to create one and print it once into the command output (so keep that output out of shared logs). Example:
+Every answer can be a flag or an environment variable instead (`install-home.sh --help` lists them; sudo drops your environment, so use `sudo -E` or `sudo ODP_PDS_HOST=... bash ...`), and `--non-interactive` makes the command fail with the full list of missing answers instead of asking. A recovery key is required: pass `--recovery-did did:key:...`, or `--print-recovery-key-once` to create one and print it once into the command output (so keep that output out of shared logs). Example:
 
 ```sh
 sudo bash deploy/self-host/install-home.sh --non-interactive \
@@ -42,11 +42,11 @@ sudo bash deploy/self-host/install-home.sh --non-interactive \
   --recovery-did did:key:z...
 ```
 
-The dating app must verify its own signed-in user and age/consent from trusted server data, not a browser claim. For an `http-adult` adapter, ODP calls its HTTPS `verifyUrl` with the user's `Authorization: Bearer` token and `X-ODP-Partner-Key`. It must return `{ "subject": "stable-client-user-id", "age": 18, "emailConfirmed": true, "adultConfirmed": true, "consent": true }` or a higher age. The key to configure in the app is generated for you and printed at the end. Several apps, or the `supabase-adult` adapter, go in a JSON file passed as `--partners-file` (format: `partners.example.json`; mode 600). Partner IDs are distinct, and the same AT DID can be verified through several clients. `ODP_HOME_APP_ID` (`--home-app-id`) is the partner that handles requests without an explicit `X-ODP-Client`; it is `cherishly` when present, otherwise the sole partner, and stays fixed once written.
+The dating app must verify its own signed-in user and age/consent from trusted server data, not a browser claim. For an `http-adult` adapter, ODP calls its HTTPS `verifyUrl` with the user's `Authorization: Bearer` token and `X-ODP-Partner-Key`. It must return `{ "subject": "stable-client-user-id", "age": 18, "emailConfirmed": true, "adultConfirmed": true, "consent": true }` or a higher age. The key to configure in the app is generated for you and printed at the end of a successful run; it is always in `/root/odp-partners.json` (mode 600). Several apps, or the `supabase-adult` adapter, go in a JSON file passed as `--partners-file` (format: `partners.example.json`; mode 600). Partner IDs are distinct, and the same AT DID can be verified through several clients. `ODP_HOME_APP_ID` (`--home-app-id`) is the partner that handles requests without an explicit `X-ODP-Client`; it is `cherishly` when present, otherwise the sole partner, and stays fixed once written.
 
-The old way still works: fill a copy of `home.example.env` and `partners.example.json`, set mode 600, and run `sudo bash deploy/self-host/install-home.sh /root/odp-home.env`.
+The old way still works: fill a copy of `home.example.env` and `partners.example.json`, set mode 600, and run `sudo bash deploy/self-host/install-home.sh /root/odp-home.env`. The installer rewrites that file with the values it generated; a copy of your original stays beside it as `*.before-installer`.
 
-The installer refuses an existing unrelated PDS, occupied ports (80, 443, 31342), weak placeholders and incomplete partner policy, before it installs anything. It does not rotate a recovery key or overwrite another service's web routes. To install only the prerequisites, run `sudo bash deploy/self-host/install-home.sh --prerequisites-only`.
+The installer refuses an existing unrelated PDS, occupied ports (80, 443, 31342), weak placeholders and incomplete partner policy, before it installs Docker, Node, Caddy or the home (only small base tools such as Python and curl come first). It does not rotate a recovery key or overwrite another service's web routes. To install only the prerequisites, run `sudo bash deploy/self-host/install-home.sh --prerequisites-only`.
 
 ### What gets installed, and how it is trusted
 
