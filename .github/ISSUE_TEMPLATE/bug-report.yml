@@ -1,0 +1,63 @@
+# The bug report form readers see under New issue. GitHub issue forms syntax:
+# https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-issue-forms
+name: Something is broken
+description: Something in the Open Dating Protocol, its tools or its documents does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before you start:
+
+        - Everything you write here is public. Take API keys, passwords, tokens and real personal data out of anything you paste, and write `REMOVED` in their place.
+        - A problem someone could misuse (for example one that could expose a private profile, a photo or an account) goes to support@opendatingprotocol.com, never here. See [SECURITY.md](https://github.com/MichaelZelbel/open-dating-protocol/blob/main/SECURITY.md).
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Tell it the way you would tell a friend. One problem per report.
+    validations:
+      required: true
+
+  - type: textarea
+    id: just-before
+    attributes:
+      label: What did you do just before?
+      description: The steps that led to it, one per line. Say whether it happens again when you do the same thing.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect instead?
+
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part is it?
+      options:
+        - The specification or the Lexicons
+        - The examples or the JSON Schemas
+        - A home (the server that keeps a profile)
+        - The account service
+        - The standby service
+        - The account migration tool
+        - An installer or deploy script
+        - Something else
+
+  - type: textarea
+    id: error-message
+    attributes:
+      label: The exact error message
+      description: Copy and paste it as text, word for word. If there was none, leave this empty.
+      render: text
+
+  - type: checkboxes
+    id: private-removed
+    attributes:
+      label: Before you send it
+      options:
+        - label: I took API keys, passwords, tokens and real personal data out of everything I pasted.
+          required: true

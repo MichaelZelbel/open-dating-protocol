@@ -1,0 +1,47 @@
+# The form for proposing a change to the protocol. GitHub issue forms syntax:
+# https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-issue-forms
+name: Protocol change
+description: Propose a change to the specification, the Lexicons, the examples or the JSON Schemas.
+labels: ["protocol"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Open an issue first and wait for a reply before you write the change. If it is accepted, the pull request updates the spec, the Lexicons, the examples, the JSON Schemas and `spec/CHANGES.md` together. See [CONTRIBUTING.md](https://github.com/MichaelZelbel/open-dating-protocol/blob/main/CONTRIBUTING.md).
+
+        Everything you write here is public. Use made-up people and data only. A problem someone could misuse goes to support@opendatingprotocol.com, never here.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Who is stuck today, and what can they not do?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What do you propose?
+      description: Say what would change in the spec, the records or the Lexicons.
+    validations:
+      required: true
+
+  - type: textarea
+    id: privacy
+    attributes:
+      label: Does it affect who can see private data?
+      description: Profiles, photos, intimate tags and accounts need extra care. Say how this change treats them.
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What else did you consider?
+
+  - type: checkboxes
+    id: private-removed
+    attributes:
+      label: Before you send it
+      options:
+        - label: My examples use made-up people and data only.
+          required: true

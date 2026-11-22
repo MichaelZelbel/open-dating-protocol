@@ -1,0 +1,7 @@
+# The chooser readers see under New issue. Contact links take https addresses only: GitHub drops a
+# mailto: link from the chooser, so the support address is written in the link text.
+blank_issues_enabled: false
+contact_links:
+  - name: A security problem, write to support@opendatingprotocol.com
+    url: https://github.com/MichaelZelbel/open-dating-protocol/blob/main/SECURITY.md
+    about: A problem someone could misuse never goes into a public report. Read how to report it privately.

@@ -57,4 +57,14 @@ The alpha Space and published Lexicons work on the live PDS. Same-DID private Sp
 - [Spaces public beta announcement](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta)
 - [AT Protocol Spaces proposal](https://github.com/bluesky-social/proposals/blob/main/0016-permissioned-data/README.md)
 
-This repository is private and has no license yet. No permission to redistribute its own contents is granted by its presence on GitHub.
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+## Contributing
+
+Bug reports and protocol proposals are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Security
+
+Report a security problem privately to support@opendatingprotocol.com, never in a public issue. See [SECURITY.md](SECURITY.md).
