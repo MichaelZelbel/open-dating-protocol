@@ -1,8 +1,39 @@
 {
   "first-client": {
     "type": "http-adult",
+    "name": "First Client",
     "origin": "https://dating-client.example.org",
     "verifyUrl": "https://dating-client.example.org/odp/verify-adult",
-    "secret": "replace-with-a-server-to-server-random-secret"
+    "secret": "replace-with-a-server-to-server-random-secret",
+    "profilePublicJwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "replace-with-the-43-character-base64url-x-coordinate",
+      "y": "replace-with-the-43-character-base64url-y-coordinate",
+      "kid": "first-client-1"
+    },
+    "webhook": {
+      "url": "https://dating-client.example.org/odp/sync",
+      "token": "replace-with-a-random-webhook-token"
+    }
+  },
+  "second-client": {
+    "type": "supabase-adult",
+    "name": "Second Client",
+    "origin": "https://second-client.example.net",
+    "url": "https://project-ref.supabase.co",
+    "publicKey": "replace-with-the-supabase-public-key",
+    "serviceKey": "replace-with-the-supabase-service-key",
+    "profilePublicJwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "replace-with-the-43-character-base64url-x-coordinate",
+      "y": "replace-with-the-43-character-base64url-y-coordinate",
+      "kid": "second-client-1"
+    },
+    "webhook": {
+      "url": "https://second-client.example.net/odp/sync",
+      "token": "replace-with-another-random-webhook-token"
+    }
   }
 }

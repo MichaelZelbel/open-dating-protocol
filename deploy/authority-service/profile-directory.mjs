@@ -36,14 +36,14 @@ function publicAppKey(value) {
 
 // The verified partner registry already decides which companies may join the network.
 // A partner becomes selectable only when it also provides a key for Space attestation.
-export function profileAppRegistry(partners, accountsOrigin, cherishlyPublicKey) {
+export function profileAppRegistry(partners, accountsOrigin) {
   const origin = httpsOrigin(accountsOrigin)
   const apps = new Map()
   const keys = new Map()
   for (const [id, partner] of Object.entries(partners)) {
-    const supplied = id === 'cherishly' ? (cherishlyPublicKey ?? partner.profilePublicJwk) : partner.profilePublicJwk
+    const supplied = partner.profilePublicJwk
     if (!supplied) continue
-    const name = partner.name ?? (id === 'cherishly' ? 'Cherishly' : null)
+    const name = partner.name
     if (typeof name !== 'string' || !name.trim() || name.length > 80) throw Error(`Profile app ${id} needs a name`)
     const clientId = `${origin}/v1/apps/${id}/client-metadata.json`
     apps.set(id, { id, name: name.trim(), clientId })

@@ -14,12 +14,12 @@ const key = kid => {
 }
 
 const partners = {
-  cherishly: { origin: 'https://cherishly.love' },
+  cherishly: { origin: 'https://cherishly.love', name: 'Cherishly', profilePublicJwk: key('cherishly-1') },
   spark: { origin: 'https://spark.example.net', name: 'Spark', profilePublicJwk: key('spark-1') },
   meet: { origin: 'https://meet.example.net', name: 'Meet', profilePublicJwk: key('meet-1') },
   legacy: { origin: 'https://legacy.example.net', name: 'Legacy' },
 }
-const registry = profileAppRegistry(partners, origin, key('cherishly-1'))
+const registry = profileAppRegistry(partners, origin)
 
 test('app metadata uses a unique client identity and publishes only a validated public key', () => {
   assert.deepEqual(registry.list().map(app => app.id), ['cherishly', 'spark', 'meet'])
@@ -29,7 +29,7 @@ test('app metadata uses a unique client identity and publishes only a validated 
   assert.equal(metadata.jwks.keys[0].kid, 'spark-1')
   assert.equal(Object.hasOwn(metadata.jwks.keys[0], 'd'), false)
   assert.throws(() => registry.metadata('legacy'), /Unknown profile app/)
-  assert.throws(() => profileAppRegistry(partners, origin, { ...key('private'), d: 'private' }), /public P-256/)
+  assert.throws(() => profileAppRegistry({ ...partners, spark: { ...partners.spark, profilePublicJwk: { ...key('private'), d: 'private' } } }, origin), /public P-256/)
 })
 
 test('only approved apps with a key enter the effective audience', () => {
