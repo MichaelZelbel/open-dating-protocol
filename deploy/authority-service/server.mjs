@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { P256Keypair } from '@atproto/crypto'
 import { createSpaceSigHeaders, isP256DidKey, parseSpaceToken, verifySpaceToken, spaceHostAud } from '@atproto/space'
+import { loadApps, notifyWebhooks, originPolicy } from './apps-config.mjs'
 import { membershipStore } from './membership-store.mjs'
 import { ownerProfileSpace, profileAppRegistry, profileDirectory, ProfileDirectoryError, resolveProfileSharing } from './profile-directory.mjs'
 import { checkIntimateAccess, intimateAccessMethod, intimateAccessReplayStore, intimateManager, intimateSpaceOwner, IntimateAccessError } from './intimate-access.mjs'
@@ -16,19 +17,12 @@ const config = {
   pds: process.env.ODP_PDS_URL || 'http://127.0.0.1:31338',
   publicPds: process.env.ODP_PUBLIC_PDS_URL || 'https://pds.opendatingprotocol.com',
   accountsOrigin: process.env.ODP_ACCOUNTS_ORIGIN || 'https://accounts.opendatingprotocol.com',
-  homeAppId: process.env.ODP_HOME_APP_ID || 'cherishly',
   space: process.env.ODP_SPACE_URI,
   authorityDid: process.env.ODP_SPACE_AUTHORITY_DID,
   authorityHandle: process.env.ODP_SPACE_AUTHORITY_HANDLE || 'authority.pds.opendatingprotocol.com',
   authorityPassword: process.env.ODP_SPACE_AUTHORITY_PASSWORD,
   adminPassword: process.env.PDS_ADMIN_PASSWORD,
-  supabaseUrl: process.env.ODP_CHERISHLY_SUPABASE_URL,
-  supabasePublicKey: process.env.ODP_CHERISHLY_SUPABASE_PUBLIC_KEY,
-  supabaseServiceKey: process.env.ODP_CHERISHLY_SUPABASE_SERVICE_KEY,
-  corsOrigin: process.env.ODP_CHERISHLY_ORIGIN || 'https://cherishly.love',
   db: process.env.ODP_ADMISSION_DB || '/var/lib/open-dating-protocol/admission/admission.sqlite',
-  webhookUrl: process.env.ODP_CHERISHLY_WEBHOOK_URL,
-  webhookToken: process.env.ODP_CHERISHLY_WEBHOOK_TOKEN,
   partnersFile: process.env.ODP_PARTNERS_FILE || '/var/lib/open-dating-protocol/admission/partners.json',
   plcUrl: process.env.ODP_PLC_URL || 'https://plc.directory',
   labWriterPds: process.env.ODP_LAB_WRITER_PDS_URL,
@@ -37,7 +31,6 @@ for (const name of ['space', 'authorityDid', 'authorityPassword', 'adminPassword
   if (!config[name]) throw new Error(`Missing ${name}`)
 }
 if (!config.space.startsWith(`at://${config.authorityDid}/space/`)) throw new Error('Space authority mismatch')
-if (!/^[a-z][a-z0-9-]{1,40}$/.test(config.homeAppId)) throw Error('Invalid home app ID')
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(config.pds)) throw new Error('PDS admin endpoint must be loopback')
 if(config.plcUrl!=='https://plc.directory' &&
     !(process.env.ODP_ALLOW_LOCAL_PLC==='true' && /^http:\/\/127\.0\.0\.1:\d+$/.test(config.plcUrl))){
@@ -47,18 +40,8 @@ if(config.labWriterPds && !(process.env.ODP_ALLOW_LOCAL_PLC==='true' &&
     /^http:\/\/127\.0\.0\.1:\d+$/.test(config.labWriterPds))){
   throw Error('A writer PDS override is only allowed in the isolated local lab')
 }
-const partners=fs.existsSync(config.partnersFile)
-  ? JSON.parse(fs.readFileSync(config.partnersFile,'utf8'))
-  : {cherishly:{type:'supabase-adult',origin:config.corsOrigin,url:config.supabaseUrl,
-      publicKey:config.supabasePublicKey,serviceKey:config.supabaseServiceKey}}
-for(const [id,partner] of Object.entries(partners)){
-  if(!/^[a-z][a-z0-9-]{1,40}$/.test(id)||!/^https:\/\//.test(partner.origin))throw Error('Invalid partner configuration')
-  if(partner.type==='supabase-adult'){
-    if(!/^https:\/\//.test(partner.url)||!partner.publicKey||!partner.serviceKey)throw Error(`Invalid ${id} Supabase adapter`)
-  }else if(partner.type==='http-adult'){
-    if(!/^https:\/\//.test(partner.verifyUrl)||!partner.secret)throw Error(`Invalid ${id} HTTP adapter`)
-  }else throw Error(`Unsupported partner adapter ${id}`)
-}
+const {partners,defaultAppId,webhooks}=loadApps({env:process.env,
+  partnersJson:fs.existsSync(config.partnersFile)?fs.readFileSync(config.partnersFile,'utf8'):undefined})
 
 const db = new DatabaseSync(config.db)
 db.exec(`CREATE TABLE IF NOT EXISTS issuances (sub TEXT NOT NULL, issued_at INTEGER NOT NULL);
@@ -66,8 +49,7 @@ CREATE TABLE IF NOT EXISTS admissions (sub TEXT PRIMARY KEY, did TEXT UNIQUE NOT
 CREATE TABLE IF NOT EXISTS used_tokens (jti_hash TEXT PRIMARY KEY, used_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS pending_admissions (sub TEXT PRIMARY KEY, did TEXT UNIQUE NOT NULL, jti_hash TEXT UNIQUE NOT NULL, started_at INTEGER NOT NULL);`)
 const memberships=membershipStore(db)
-const apps=profileAppRegistry(partners,config.accountsOrigin,
-  process.env.ODP_CHERISHLY_APP_PUBLIC_JWK ? JSON.parse(process.env.ODP_CHERISHLY_APP_PUBLIC_JWK) : undefined)
+const apps=profileAppRegistry(partners,config.accountsOrigin)
 const directory=profileDirectory(db)
 const intimate=intimateManager(config.accountsOrigin)
 const claimIntimateProof=intimateAccessReplayStore(db)
@@ -153,8 +135,10 @@ async function adultUser(request) {
   const auth = request.headers.authorization || ''
   if (!auth.startsWith('Bearer ') || auth.length > 8192) throw new ApiError(401, 'Sign in to your dating client')
   const jwt = auth.slice(7)
-  const id=request.headers['x-odp-client']||config.homeAppId
+  const id=request.headers['x-odp-client']||defaultAppId
+  if(id===null)throw new ApiError(403,'Say which dating client with x-odp-client')
   if(typeof id !== 'string' || !Object.hasOwn(partners,id))throw new ApiError(403,'Unknown dating client')
+  if(originPolicy(partners,defaultAppId,request.headers['x-odp-client'],request.headers.origin).mismatch)throw new ApiError(403,'This origin may not use that dating client')
   const partner=partners[id]
   if(partner.type==='supabase-adult'){
     const user=await jsonRequest(`${partner.url}/auth/v1/user`,{
@@ -463,7 +447,7 @@ function respond(res,status,obj,origin) {
   res.end(body)
 }
 const server=http.createServer(async(req,res)=>{
-  const origin=Object.values(partners).some(partner=>req.headers.origin===partner.origin)?req.headers.origin:undefined
+  const origin=originPolicy(partners,defaultAppId,req.headers['x-odp-client'],req.headers.origin).allowOrigin
   if(req.method==='OPTIONS'){
     res.writeHead(origin?204:403,{'access-control-allow-origin':origin||'null','access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'authorization,content-type,x-odp-client','access-control-max-age':'300','vary':'Origin'});res.end();return
   }
@@ -478,7 +462,7 @@ const server=http.createServer(async(req,res)=>{
       return respond(res,200,{ok:true},origin)
     }
     if(req.url==='/v1/config'&&req.method==='GET') return respond(res,200,{
-      pdsUrl:config.publicPds,spaceUri:config.space,homeAppId:config.homeAppId,intimateManagingApp:intimate.ref,
+      pdsUrl:config.publicPds,spaceUri:config.space,homeAppId:defaultAppId,intimateManagingApp:intimate.ref,
     },origin)
     if(req.url?.startsWith('/v1/space/changes')&&req.method==='GET') return respond(res,200,await changes(req),origin)
     if(req.method==='GET'){
@@ -510,16 +494,8 @@ const server=http.createServer(async(req,res)=>{
   }
 })
 server.listen(config.port,'127.0.0.1',()=>console.log(`ODP authority service listening on loopback ${config.port}`))
-async function notifyPartner() {
-  if(!config.webhookUrl||!config.webhookToken)return
-  const response=await fetch(config.webhookUrl,{
-    method:'POST',headers:{authorization:`Bearer ${config.webhookToken}`,'content-type':'application/json'},
-    body:JSON.stringify({operation:'scheduled'}),signal:AbortSignal.timeout(60000),
-  })
-  if(!response.ok)throw Error(`Partner sync webhook returned HTTP ${response.status}`)
-}
 async function scheduledSync(){
-  try { await refreshWriters(); await notifyPartner() }
+  try { await refreshWriters(); await notifyWebhooks(webhooks) }
   catch(error){console.error('Scheduled Space sync failed',error.message)}
 }
 setInterval(scheduledSync,300000).unref()
