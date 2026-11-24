@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+run_user="$(id -u):$(id -g)"
+# Rootless Docker maps the host user to root inside the container, so the host ids would be a stranger
+# there and could not read the root-only key the script just made; root in the container is the same user.
+docker_security="$(docker info --format '{{join .SecurityOptions " "}}' 2>/dev/null || true)"
+if [[ "$docker_security" == *rootless* ]]; then run_user=0:0; fi
+
 if [[ $# -ne 0 ]]; then
   echo 'Usage: bash demo/run.sh' >&2
   exit 2
@@ -56,7 +62,7 @@ done <<< "$images"
   echo 'The demo requires an internal network without outbound access.' >&2
   exit 1
 }
-if ! "${compose[@]}" run --rm --no-deps --use-aliases --user "$(id -u):$(id -g)" scenario; then
+if ! "${compose[@]}" run --rm --no-deps --use-aliases --user "$run_user" scenario; then
   echo 'Two-home demo failed. Check the scenario error above.' >&2
   exit 1
 fi

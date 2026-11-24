@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+run_user="$(id -u):$(id -g)"
+# Rootless Docker maps the host user to root inside the container, so the host ids would be a stranger
+# there and could not read the root-only key the script just made; root in the container is the same user.
+docker_security="$(docker info --format '{{join .SecurityOptions " "}}' 2>/dev/null || true)"
+if [[ "$docker_security" == *rootless* ]]; then run_user=0:0; fi
+
 if [[ $# -ne 0 ]]; then
   echo 'Usage: bash demo/standby-run.sh' >&2
   exit 2
@@ -60,7 +66,7 @@ done <<< "$images"
 }
 
 # The scenario asks this script to destroy home A for good: container and data volume.
-"${compose[@]}" run --rm --no-deps --use-aliases --user "$(id -u):$(id -g)" scenario &
+"${compose[@]}" run --rm --no-deps --use-aliases --user "$run_user" scenario &
 scenario=$!
 while kill -0 "$scenario" 2>/dev/null; do
   if [[ -e "$ODP_DEMO_CTL_DIR/destroy-pds-a" && ! -e "$ODP_DEMO_CTL_DIR/pds-a-destroyed" ]]; then
