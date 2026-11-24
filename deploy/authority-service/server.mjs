@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { P256Keypair } from '@atproto/crypto'
 import { createSpaceSigHeaders, isP256DidKey, parseSpaceToken, verifySpaceToken, spaceHostAud } from '@atproto/space'
-import { loadApps, notifyWebhooks, originPolicy } from './apps-config.mjs'
+import { feedTokenPolicy, loadApps, notifyWebhooks, originPolicy } from './apps-config.mjs'
 import { membershipStore } from './membership-store.mjs'
 import { ownerProfileSpace, profileAppRegistry, profileDirectory, ProfileDirectoryError, resolveProfileSharing } from './profile-directory.mjs'
 import { checkIntimateAccess, intimateAccessMethod, intimateAccessReplayStore, intimateManager, intimateSpaceOwner, IntimateAccessError } from './intimate-access.mjs'
@@ -305,6 +305,8 @@ function authenticateFeed(request) {
   const hash=createHash('sha256').update(token).digest('hex')
   const client=feedClient.get(hash)
   if(!client)throw new ApiError(403,'Client token rejected')
+  const policy=feedTokenPolicy(partners,client.id,request.headers['x-odp-client'])
+  if(!policy.allowed)throw new ApiError(403,policy.message)
   return client.id
 }
 async function updateProfileDirectory(sub,appId,input) {
