@@ -1,0 +1,1 @@
+-- Cherry Seed carries no example profiles; Cherishly's example data is not exported.

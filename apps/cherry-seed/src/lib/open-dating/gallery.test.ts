@@ -1,0 +1,137 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { saveGallery, videoDurationMs } from "./gallery";
+import { restoreSpace } from "./auth";
+
+vi.mock("./auth", () => ({ restoreSpace: vi.fn(), requireOwnerSpace: vi.fn() }));
+vi.mock("@/lib/cherishly/api", () => ({
+  squareOrFail: vi.fn(async () => ({ ok: true, blob: new Blob(["image"], { type: "image/webp" }) })),
+}));
+
+describe("wizard gallery save", () => {
+  const putRawRecord = vi.fn();
+  const uploadBlob = vi.fn();
+  beforeEach(() => {
+    putRawRecord.mockReset();
+    uploadBlob.mockReset().mockImplementation(async (blob: Blob) => ({
+      $type: "blob", ref: { $link: `cid-${blob.type}-${uploadBlob.mock.calls.length}` },
+      mimeType: blob.type, size: blob.size,
+    }));
+    vi.mocked(restoreSpace).mockResolvedValue({
+      did: "did:plc:abcdefghijklmnopqrstuvwx",
+      space: {
+        getProfile: async () => ({ $type: "com.opendatingprotocol.profile", images: [{ image: { ref: { $link: "lead" } }, kind: "avatar" }] }),
+        uploadBlob, putRawRecord,
+      },
+    } as unknown as Awaited<ReturnType<typeof restoreSpace>>);
+  });
+
+  it("adds multiple pictures and a short video with its own frame as poster", async () => {
+    const originalCreate = document.createElement.bind(document);
+    const create = vi.spyOn(document, "createElement").mockImplementation(((tag: string) => {
+      if (tag === "canvas") return {
+        width: 0, height: 0,
+        getContext: () => ({ drawImage: () => {} }),
+        toBlob: (done: (blob: Blob) => void) => done(new Blob(["frame"], { type: "image/webp" })),
+      } as unknown as HTMLCanvasElement;
+      if (tag !== "video") return originalCreate(tag);
+      const video = { duration: 8, videoWidth: 640, videoHeight: 360,
+        onloadedmetadata: null as (() => void) | null, onseeked: null as (() => void) | null };
+      Object.defineProperty(video, "src", { set: () => queueMicrotask(() => video.onloadedmetadata?.()) });
+      Object.defineProperty(video, "currentTime", { set: () => queueMicrotask(() => video.onseeked?.()) });
+      return video as unknown as HTMLVideoElement;
+    }) as typeof document.createElement);
+    const objectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test");
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    try {
+      const images = [new File(["one"], "one.png", { type: "image/png" }), new File(["two"], "two.png", { type: "image/png" })];
+      const videos = [new File(["clip"], "hello.mp4", { type: "video/mp4" })];
+      await saveGallery({ lead: { blob: null, remove: false, kind: "avatar" }, newImages: images, newVideos: videos });
+      const saved = putRawRecord.mock.calls[0]?.[2] as Record<string, unknown>;
+      const gallery = saved["images"] as { image: { ref: { $link: string } } }[];
+      const clips = saved["videos"] as { poster: { ref: { $link: string } }; durationMs: number }[];
+      expect(gallery).toHaveLength(3);
+      expect(gallery[0]?.image.ref.$link).toBe("lead");
+      expect(clips).toHaveLength(1);
+      expect(clips[0]?.poster.ref.$link).toContain("image/webp");
+      expect(clips[0]?.poster.ref.$link).not.toBe(gallery[0]?.image.ref.$link);
+      expect(clips[0]?.durationMs).toBe(8000);
+    } finally { create.mockRestore(); objectUrl.mockRestore(); revoke.mockRestore(); }
+  });
+
+  it("rejects a clip larger than the current host permits before upload", async () => {
+    const big = new File([new Uint8Array(16 * 1024 * 1024 + 1)], "too-big.mp4", { type: "video/mp4" });
+    await expect(videoDurationMs(big)).rejects.toThrow("under 16 MB");
+    expect(uploadBlob).not.toHaveBeenCalled();
+  });
+
+  it("refuses a full gallery before uploading any files", async () => {
+    vi.mocked(restoreSpace).mockResolvedValue({
+      did: "did:plc:abcdefghijklmnopqrstuvwx",
+      space: { getProfile: async () => ({ images: Array.from({ length: 12 }, () => ({ image: {} })), videos: [] }) },
+    } as unknown as Awaited<ReturnType<typeof restoreSpace>>);
+    await expect(saveGallery({ lead: { blob: null, remove: false, kind: "photo" },
+      newImages: [new File(["image"], "new.png", { type: "image/png" })], newVideos: [] }))
+      .rejects.toThrow("gallery is full");
+    expect(putRawRecord).not.toHaveBeenCalled();
+  });
+
+  it("saves an added photo with the existing lead and video in one profile write", async () => {
+    const lead = { image: { ref: { $link: "lead" } }, kind: "avatar" };
+    const clip = { video: { ref: { $link: "video" } }, poster: { ref: { $link: "poster" } }, durationMs: 8000 };
+    const current = { $type: "com.opendatingprotocol.profile", displayName: "Existing", images: [lead], videos: [clip], picture: lead.image, pictureKind: "avatar" };
+    vi.mocked(restoreSpace).mockResolvedValue({
+      did: "did:plc:abcdefghijklmnopqrstuvwx",
+      space: { getProfile: async () => current, uploadBlob, putRawRecord },
+    } as unknown as Awaited<ReturnType<typeof restoreSpace>>);
+    await saveGallery({
+      original: { images: [lead], videos: [clip] },
+      images: [{ record: lead, url: "blob:lead" }],
+      videos: [{ record: clip, poster: "blob:poster" }],
+      lead: { blob: null, remove: false, kind: "avatar" },
+      newImages: [new File(["photo"], "new.png", { type: "image/png" })],
+      newVideos: [],
+    });
+    expect(uploadBlob).toHaveBeenCalledTimes(1);
+    expect(putRawRecord).toHaveBeenCalledTimes(1);
+    const saved = putRawRecord.mock.calls[0]?.[2] as typeof current;
+    expect(saved.images).toHaveLength(2);
+    expect(saved.images[0]).toEqual(lead);
+    expect(saved.videos).toEqual([clip]);
+    expect(saved.picture).toEqual(lead.image);
+  });
+
+  it("keeps the gallery unchanged when an image upload fails", async () => {
+    const lead = { image: { ref: { $link: "lead" } }, kind: "photo" };
+    vi.mocked(restoreSpace).mockResolvedValue({
+      did: "did:plc:abcdefghijklmnopqrstuvwx",
+      space: { getProfile: async () => ({ $type: "com.opendatingprotocol.profile", images: [lead] }),
+        uploadBlob: vi.fn().mockRejectedValue(new Error("Upload refused")), putRawRecord },
+    } as unknown as Awaited<ReturnType<typeof restoreSpace>>);
+    await expect(saveGallery({
+      original: { images: [lead], videos: [] }, images: [{ record: lead, url: "blob:lead" }], videos: [],
+      lead: { blob: null, remove: false, kind: "photo" },
+      newImages: [new File(["photo"], "new.png", { type: "image/png" })], newVideos: [],
+    })).rejects.toThrow("Upload refused");
+    expect(putRawRecord).not.toHaveBeenCalled();
+  });
+
+  it("promotes the next saved picture and removes a video in the same write", async () => {
+    const first = { image: { ref: { $link: "first" } }, kind: "photo" };
+    const second = { image: { ref: { $link: "second" } }, kind: "avatar" };
+    const clip = { video: { ref: { $link: "clip" } }, poster: { ref: { $link: "cover" } }, durationMs: 1000 };
+    vi.mocked(restoreSpace).mockResolvedValue({
+      did: "did:plc:abcdefghijklmnopqrstuvwx",
+      space: { getProfile: async () => ({ $type: "com.opendatingprotocol.profile", images: [first, second], videos: [clip], picture: first.image }),
+        uploadBlob, putRawRecord },
+    } as unknown as Awaited<ReturnType<typeof restoreSpace>>);
+    await saveGallery({ original: { images: [first, second], videos: [clip] },
+      images: [{ record: first, url: "blob:first" }, { record: second, url: "blob:second" }], videos: [],
+      lead: { blob: null, remove: true, kind: "avatar" }, newImages: [], newVideos: [] });
+    expect(uploadBlob).not.toHaveBeenCalled();
+    expect(putRawRecord).toHaveBeenCalledTimes(1);
+    const saved = putRawRecord.mock.calls[0]?.[2] as Record<string, unknown>;
+    expect(saved["images"]).toEqual([second]);
+    expect(saved["picture"]).toEqual(second.image);
+    expect(saved["videos"]).toBeUndefined();
+  });
+});
