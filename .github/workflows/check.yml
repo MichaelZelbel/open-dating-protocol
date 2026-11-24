@@ -28,8 +28,7 @@ jobs:
           bash deploy/self-host/install-home.sh --help | grep -q 'odp-home.env'
           python3 -m py_compile deploy/self-host/render-home-proxy.py deploy/self-host/tls-ask.py
           python3 -m py_compile deploy/self-host/integrations/godspeed-caddy-ask.py
-          node --check deploy/authority-service/create-recovery-key.mjs
-          node --check deploy/authority-service/examples.mjs
+          for file in deploy/authority-service/*.mjs; do node --check "$file"; done
           grep -q 'examples.mjs' deploy/self-host/install-home.sh
           grep -q 'examples.mjs' deploy/self-host/install-production-authority.sh
           grep -q 'entries+=(examples)' deploy/self-host/backup.sh
@@ -78,7 +77,7 @@ jobs:
         run: |
           (cd deploy/authority-service && npm ci --omit=dev --ignore-scripts)
           node deploy/authority-service/examples.mjs --help | grep -q 'no public PLC write'
-          node --test deploy/authority-service/examples.test.mjs
+          node --test deploy/authority-service/*.test.mjs
       - name: Validate the draft profile example and boundaries
         run: |
           python3 -m pip install 'jsonschema==4.25.1'
