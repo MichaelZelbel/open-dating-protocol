@@ -1,0 +1,7 @@
+{
+  "imports": {
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2.119.0",
+    "@atproto/crypto": "npm:@atproto/crypto@0.0.0-spaces-alpha-20261113224550",
+    "@atproto/space": "npm:@atproto/space@0.0.0-spaces-alpha-20261113224550"
+  }
+}

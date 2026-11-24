@@ -1,0 +1,253 @@
+import { appName } from "@/config/settings";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ChatAvatar, MessageText, timeOf } from "@/components/Chat";
+import { SafetyActions } from "@/components/SafetyActions";
+import { markRead, readMessages, sendMessage } from "@/lib/cherishly/api";
+import { LIKE_KIND_LABEL } from "@/protocol/matching";
+import { MESSAGE_MAX } from "@/protocol/rules";
+import type { ConversationView, MessageView } from "@/protocol/types";
+import { useDemo, useRequireSignIn } from "@/state/demo";
+
+export const Route = createFileRoute("/chats/$conversationId")({
+  head: () => ({
+    meta: [
+      { title: `Chat | ${appName()}` },
+      { name: "description", content: "A conversation between two profiles." },
+    ],
+  }),
+  component: Conversation,
+});
+
+const POLL_MS = 3000;
+
+// One conversation. New messages arrive by asking the database every few seconds for those after
+// the last one shown, while the page is visible; the profile reads them as they come.
+function Conversation() {
+  const { conversationId } = Route.useParams();
+  const { me, now, notify } = useDemo();
+  const allowed = useRequireSignIn();
+  const [conv, setConv] = useState<ConversationView | null>(null);
+  const [messages, setMessages] = useState<MessageView[]>([]);
+  const [missing, setMissing] = useState("");
+  const [more, setMore] = useState(false);
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const last = useRef<string | null>(null);
+  const list = useRef<HTMLOListElement>(null);
+  const stick = useRef(true);
+
+  const adopt = useCallback((add: MessageView[], where: "end" | "start") => {
+    if (add.length === 0) return;
+    setMessages((old) => {
+      const seen = new Set(old.map((m) => m.id));
+      const fresh = add.filter((m) => !seen.has(m.id));
+      const next = where === "end" ? [...old, ...fresh] : [...fresh, ...old];
+      return next.sort((a, b) => a.seq - b.seq);
+    });
+    if (where === "end") last.current = add[add.length - 1]?.id ?? last.current;
+  }, []);
+
+  // first page
+  useEffect(() => {
+    if (!allowed) return;
+    let alive = true;
+    void readMessages(conversationId, { limit: 50 }).then((r) => {
+      if (!alive) return;
+      if (!r.ok) return setMissing(r.error);
+      setConv(r.conversation);
+      setMore(r.messages.length >= 50);
+      last.current = r.messages.at(-1)?.id ?? null;
+      setMessages(r.messages);
+      void markRead(conversationId);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [allowed, conversationId]);
+
+  // what is new, every few seconds while visible
+  const loaded = conv !== null;
+  useEffect(() => {
+    if (!allowed || !loaded) return;
+    const tick = async () => {
+      if (document.visibilityState !== "visible") return;
+      const r = await readMessages(conversationId, last.current ? { after: last.current } : {});
+      if (!r.ok) return;
+      setConv(r.conversation);
+      if (r.messages.length) {
+        adopt(r.messages, "end");
+        if (r.messages.some((m) => !m.mine)) void markRead(conversationId);
+      }
+    };
+    const t = window.setInterval(() => void tick(), POLL_MS);
+    const onVisible = () => void tick();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [allowed, loaded, conversationId, adopt]);
+
+  // keep the newest message in view, unless the reader scrolled up to read older ones
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [messages]);
+
+  const older = async () => {
+    const first = messages[0];
+    if (!first) return;
+    const r = await readMessages(conversationId, { before: first.id, limit: 50 });
+    if (!r.ok) return notify(r.error);
+    stick.current = false;
+    setMore(r.messages.length >= 50);
+    adopt(r.messages, "start");
+  };
+
+  const send = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (sending || !text.trim()) return;
+    setSending(true);
+    setError("");
+    const r = await sendMessage(conversationId, text);
+    setSending(false);
+    if (!r.ok) return setError(r.error);
+    setText("");
+    stick.current = true;
+    adopt([r.message], "end");
+  };
+
+  if (missing) {
+    return (
+      <main id="main" className="pl-page">
+        <div className="pl-empty">
+          <h1>This chat is not here.</h1>
+          <p>{missing}</p>
+          <Link to="/chats" className="pl-btn pl-btn-ink">
+            Back to your chats
+          </Link>
+        </div>
+      </main>
+    );
+  }
+  if (!allowed || !me || !conv) {
+    return (
+      <main id="main" className="pl-page">
+        <div className="pl-loading" aria-busy="true">
+          <p>Opening the chat&hellip;</p>
+        </div>
+      </main>
+    );
+  }
+  const len = text.trim().length;
+
+  return (
+    <main id="main" className="pl-page pl-chatpage">
+      <p className="pl-back">
+        <Link to="/chats">All chats</Link>
+      </p>
+      <header className="pl-chathead">
+        <ChatAvatar other={conv.other} />
+        <div>
+          <h1>{conv.other.display_name}</h1>
+          <p className="pl-tags">
+            <span className="pl-tag">{LIKE_KIND_LABEL[conv.kind ?? "date"]}</span>
+            {conv.other.example ? <span className="pl-tag pl-tag-example">Example</span> : null}
+          </p>
+        </div>
+      </header>
+
+      <section className="pl-chatbox" aria-label={`Messages with ${conv.other.display_name}`}>
+        <ol
+          className="pl-messages"
+          ref={list}
+          aria-live="polite"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          }}
+        >
+          {more ? (
+            <li className="pl-msg-more">
+              <button
+                type="button"
+                className="pl-btn pl-btn-ghost pl-btn-sm"
+                onClick={() => void older()}
+              >
+                Show older messages
+              </button>
+            </li>
+          ) : null}
+          {messages.length === 0 ? (
+            <li className="pl-msg-empty">
+              You matched. Say hello, and say what you would like to do together.
+            </li>
+          ) : null}
+          {messages.map((m) => (
+            <li key={m.id} className={`pl-msg ${m.mine ? "is-mine" : "is-theirs"}`}>
+              <p className="pl-msg-text">
+                <MessageText text={m.text} />
+              </p>
+              <p className="pl-msg-meta">
+                <span>{m.mine ? (m.person_id === me.person_id ? "You" : m.author) : m.author}</span>
+                {m.knock_id ? <span className="pl-via pl-via-like">sent with the like</span> : null}
+                {m.via === "assistant" ? <span className="pl-via">via assistant</span> : null}
+                <time dateTime={m.at}>{timeOf(m.at, now)}</time>
+              </p>
+            </li>
+          ))}
+        </ol>
+
+        {conv.closed ? (
+          <p className="pl-chat-closed">This conversation is closed.</p>
+        ) : (
+          <form className="pl-composer" onSubmit={(e) => void send(e)} noValidate>
+            <label htmlFor="msg" className="pl-sr">
+              Your message
+            </label>
+            <textarea
+              id="msg"
+              rows={2}
+              value={text}
+              maxLength={MESSAGE_MAX + 200}
+              placeholder={`Write to ${conv.other.display_name}`}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+              aria-describedby="msg-hint msg-error"
+            />
+            <button
+              type="submit"
+              className="pl-btn pl-btn-primary"
+              disabled={sending || len === 0 || len > MESSAGE_MAX}
+            >
+              Send
+            </button>
+            <p id="msg-hint" className={`pl-fine ${len > MESSAGE_MAX ? "pl-error" : ""}`}>
+              {len > MESSAGE_MAX - 200
+                ? `${len} of ${MESSAGE_MAX} characters`
+                : "Text only. Links and phone numbers are fine. Enter sends, Shift+Enter makes a new line."}
+            </p>
+            <p id="msg-error" className="pl-error" role="alert">
+              {error}
+            </p>
+          </form>
+        )}
+      </section>
+
+      {!conv.other.example ? (
+        <SafetyActions
+          householdId={conv.other.id}
+          name={conv.other.display_name}
+          conversationId={conv.id}
+        />
+      ) : null}
+    </main>
+  );
+}
