@@ -127,6 +127,15 @@ export function originPolicy(partners, defaultAppId, clientHeader, originHeader)
   return { allowOrigin, mismatch: Boolean(resolved) && resolved.origin !== originHeader }
 }
 
+// A feed token (writer changes, profile directory, read credential) belongs to the app it was issued to.
+// It serves only while that app is in the partners file, and only that app: a request that names another
+// app with x-odp-client is refused rather than answered with the token's own app.
+export function feedTokenPolicy(partners, tokenAppId, clientHeader) {
+  if (typeof tokenAppId !== 'string' || !Object.hasOwn(partners, tokenAppId)) return { allowed: false, message: 'This dating client is not served by this home' }
+  if (clientHeader !== undefined && clientHeader !== tokenAppId) return { allowed: false, message: 'This client token belongs to another dating client' }
+  return { allowed: true }
+}
+
 export async function notifyWebhooks(webhooks, { fetchImpl = fetch, timeoutMs = 60000, log = console.error } = {}) {
   await Promise.allSettled(Object.entries(webhooks).map(async ([id, { url, token }]) => {
     try {

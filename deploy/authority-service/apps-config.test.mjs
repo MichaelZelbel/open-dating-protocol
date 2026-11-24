@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { test } from 'node:test'
-import { loadApps, notifyWebhooks, originPolicy } from './apps-config.mjs'
+import { feedTokenPolicy, loadApps, notifyWebhooks, originPolicy } from './apps-config.mjs'
 
 const quiet = () => {}
 const file = partners => JSON.stringify(partners)
@@ -109,4 +109,16 @@ test('errors never repeat file or setting contents', () => {
   assert.throws(() => loadApps({ env: { ODP_CHERISHLY_APP_PUBLIC_JWK: '{secret' , ...oldEnv } }), error => !/secret/.test(error.message))
   assert.throws(() => loadApps({ env: {}, partnersJson: file({ alpha: supabase('http://insecure.example.net', { serviceKey: 'leak-me' }) }) }), error => /alpha/.test(error.message) && !/leak-me/.test(error.message))
   assert.throws(() => loadApps({ env: {}, partnersJson: file({ alpha: supabase('https://a.example.net', { webhook: { url: 'https://h', token: '' } }) }) }), /alpha webhook/)
+})
+
+test('a feed token serves only its own app, and only while that app is in the partners file', () => {
+  const { partners } = loadApps({ env: {}, partnersJson: file(two()), warn: quiet })
+  assert.equal(feedTokenPolicy(partners, 'alpha', undefined).allowed, true)
+  assert.equal(feedTokenPolicy(partners, 'alpha', 'alpha').allowed, true)
+  assert.equal(feedTokenPolicy(partners, 'alpha', 'beta').allowed, false)
+  assert.equal(feedTokenPolicy(partners, 'alpha', '').allowed, false)
+  const { partners: afterRemoval } = loadApps({ env: {}, partnersJson: file({ beta: two().beta }), warn: quiet })
+  assert.equal(feedTokenPolicy(afterRemoval, 'alpha', undefined).allowed, false)
+  assert.equal(feedTokenPolicy(afterRemoval, 'beta', undefined).allowed, true)
+  assert.equal(feedTokenPolicy(partners, 'constructor', undefined).allowed, false)
 })
