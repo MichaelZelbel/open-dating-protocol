@@ -38,10 +38,10 @@ Until then, the only things that actually run are the two parts the repository s
 
 - **The authority service** (`deploy/authority-service/server.mjs`), checked by its node tests (the
   `unit` rung) and by `deploy/authority-service/health.sh` where a script needs it.
-- **The two-homes demo**, `bash demo/run.sh`: it starts two lab homes, a lab directory and three real
-  Cherry Seed instances (each with its own backend) in Docker Compose on internal networks, runs the fictional discovery, editing and
+- **The two-homes demo**, `bash demo/run.sh`: it starts two lab homes, a lab directory and three small
+  in-script apps in Docker Compose on an internal network, runs the fictional discovery, editing and
   revocation scenario, and tears everything down. It takes a few minutes the first time (images are
-  pulled and built, and the functions' module cache is filled from the network), and ends with the scenario's own result. `demo/migration-run.sh` and
+  pulled and one is built), and ends with the scenario's own result. `demo/migration-run.sh` and
   `demo/standby-run.sh` do the same for account migration and standby homes. They need Docker with
   `docker compose`, `openssl` and network access to pull the images the first time.
 

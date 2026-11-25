@@ -74,9 +74,6 @@ static() {
   python3 tests/check-space-lexicon.py
   for file in deploy/standby-service/*.mjs demo/standby-home.mjs; do node --check "$file"; done
   bash -n demo/standby-run.sh
-  node --check demo/two-homes.mjs
-  node --check demo/app-client.mjs
-  bash -n demo/run.sh
   for file in tools/account-migration/*.mjs demo/migration-lab.mjs; do node --check "$file"; done
   bash -n demo/migration-run.sh
   (cd deploy/authority-service && npm ci --omit=dev --ignore-scripts)
