@@ -57,12 +57,6 @@ function Terms() {
           Email: <SupportEmail />
         </p>
       )}
-
-      <h2>6. Founding memberships</h2>
-      <p>
-        A founding membership is free for twelve months. After that the founding price is half the
-        normal price, for life. A founding link works five times.
-      </p>
     </LegalPage>
   );
 }

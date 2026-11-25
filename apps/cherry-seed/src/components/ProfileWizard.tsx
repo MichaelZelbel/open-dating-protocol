@@ -7,7 +7,18 @@ import { IntimateTagsEditor } from "@/components/IntimateTagsEditor";
 import { LightCard } from "@/components/LightCard";
 import { ProfileSharingEditor } from "@/components/ProfileSharingEditor";
 import { TagPicker } from "@/components/TagPicker";
-import { MAX_GALLERY_IMAGES, MAX_GALLERY_VIDEOS, readGallery, releaseGallery, saveGallery, videoDurationMs, videoPoster, type GalleryImage, type GalleryVideo, type GallerySnapshot } from "@/lib/open-dating/gallery";
+import {
+  MAX_GALLERY_IMAGES,
+  MAX_GALLERY_VIDEOS,
+  readGallery,
+  releaseGallery,
+  saveGallery,
+  videoDurationMs,
+  videoPoster,
+  type GalleryImage,
+  type GalleryVideo,
+  type GallerySnapshot,
+} from "@/lib/open-dating/gallery";
 import { SpaceError } from "@/lib/open-dating/space";
 import { readMediaDraft, writeMediaDraft } from "@/lib/open-dating/draft-media";
 import { squareOrFail, type PictureKind } from "@/lib/cherishly/api";
@@ -24,6 +35,7 @@ import {
   ANOTHER_WORD,
   COUPLE_MIX_LABEL,
   MASSAGE_TANTRA_NOTE,
+  isPlain,
   MEET_PEOPLE,
   WORD_GROUPS,
   joinList,
@@ -147,7 +159,11 @@ function readDraft(): { draft: Draft; step: number; stepId?: StepId } | null {
     d.me = fixPerson(d.me);
     d.partners = (d.partners ?? []).map(fixPerson);
     d.meet = (d.meet ?? []).map(normMeet).filter((m): m is string => m !== null);
-    return { draft: d, step: Math.max(0, Number(v.step) || 0), ...(v.stepId ? { stepId: v.stepId } : {}) };
+    return {
+      draft: d,
+      step: Math.max(0, Number(v.step) || 0),
+      ...(v.stepId ? { stepId: v.stepId } : {}),
+    };
   } catch {
     return null;
   }
@@ -235,7 +251,8 @@ function galleryFailure(cause: unknown): string {
     if (cause.status === 401 || cause.status === 403)
       return "Your sign-in needs a refresh. Reload this page and try again.";
     if (cause.status === 413) return "That file is too large. Choose a smaller photo or video.";
-    if (cause.status === 429) return "Too many tries in a short time. Wait a minute, then save again.";
+    if (cause.status === 429)
+      return "Too many tries in a short time. Wait a minute, then save again.";
     return "The gallery could not accept that change. Try again in a moment.";
   }
   console.error("Gallery save failed", cause);
@@ -319,7 +336,8 @@ const PICTURE_KINDS: { id: PictureKind; label: string }[] = [
   { id: "game_character", label: "A game character" },
 ];
 
-type StepId = "who" | "meet" | "open" | "where" | "when" | "picture" | "tags" | "sharing" | "words" | "account";
+type StepId =
+  "who" | "meet" | "open" | "where" | "when" | "picture" | "tags" | "sharing" | "words" | "account";
 
 const STEP_TITLE: Record<StepId, string> = {
   who: "Who is this profile for?",
@@ -348,7 +366,17 @@ const SECTION_TITLE: Record<StepId, string> = {
   account: "Your sign-in",
 };
 
-const EDIT_SECTIONS: StepId[] = ["who", "sharing", "picture", "tags", "meet", "open", "where", "when", "words"];
+const EDIT_SECTIONS: StepId[] = [
+  "who",
+  "sharing",
+  "picture",
+  "tags",
+  "meet",
+  "open",
+  "where",
+  "when",
+  "words",
+];
 
 function tagInput(person: PersonDraft) {
   return person.tagEdits ? { tags: person.tags ?? [], interests: person.interests ?? [] } : {};
@@ -392,16 +420,23 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
   const tagBaseline = useRef<Record<string, { tags: string[]; interests: string[] }>>({});
 
   useEffect(() => {
-    void readMediaDraft().then((saved) => {
-      if (saved) { setExtraImages(saved.images); setVideos(saved.videos); }
-      setMediaReady(true);
-    }).catch(() => setMediaReady(true));
+    void readMediaDraft()
+      .then((saved) => {
+        if (saved) {
+          setExtraImages(saved.images);
+          setVideos(saved.videos);
+        }
+        setMediaReady(true);
+      })
+      .catch(() => setMediaReady(true));
   }, []);
   useEffect(() => {
     if (!mediaReady) return;
     if (extraImages.length || videos.length) mediaDraftCleared.current = false;
     if (!mediaDraftCleared.current)
-      void writeMediaDraft(extraImages.length || videos.length ? { images: extraImages, videos } : null).catch(() => {});
+      void writeMediaDraft(
+        extraImages.length || videos.length ? { images: extraImages, videos } : null,
+      ).catch(() => {});
   }, [extraImages, videos, mediaReady]);
 
   const myHousehold = state && me ? householdOfPerson(state, me.person_id) : null;
@@ -409,7 +444,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
   // the profile being changed: only in the editor
   const editing = editMode ? profile : null;
   const steps = useMemo(
-    () => editMode ? EDIT_SECTIONS : wizardSteps(Boolean(myHousehold), ready && !me),
+    () => (editMode ? EDIT_SECTIONS : wizardSteps(Boolean(myHousehold), ready && !me)),
     [editMode, myHousehold, ready, me],
   );
 
@@ -419,17 +454,30 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
     let views: { images: GalleryImage[]; videos: GalleryVideo[] } | null = null;
     setGalleryReady(false);
     setGalleryError("");
-    void readGallery().then((gallery) => {
-      if (!alive) { releaseGallery(gallery.images, gallery.videos); return; }
-      views = gallery;
-      setGalleryOriginal(gallery.snapshot);
-      setSavedImages(gallery.images);
-      setSavedVideos(gallery.videos);
-      setGalleryReady(true);
-    }).catch((cause: unknown) => {
-      if (alive) setGalleryError(cause instanceof Error ? cause.message : "Your gallery could not be loaded. Try reloading this page.");
-    });
-    return () => { alive = false; if (views) releaseGallery(views.images, views.videos); };
+    void readGallery()
+      .then((gallery) => {
+        if (!alive) {
+          releaseGallery(gallery.images, gallery.videos);
+          return;
+        }
+        views = gallery;
+        setGalleryOriginal(gallery.snapshot);
+        setSavedImages(gallery.images);
+        setSavedVideos(gallery.videos);
+        setGalleryReady(true);
+      })
+      .catch((cause: unknown) => {
+        if (alive)
+          setGalleryError(
+            cause instanceof Error
+              ? cause.message
+              : "Your gallery could not be loaded. Try reloading this page.",
+          );
+      });
+    return () => {
+      alive = false;
+      if (views) releaseGallery(views.images, views.videos);
+    };
   }, [editMode, myHousehold?.odp_did, galleryReload]);
 
   // start from what the account says (the editor), or from the draft kept in this browser
@@ -438,9 +486,12 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
     if (editMode) {
       if (!state || !ready || !me) return;
       if (myHousehold && profile) {
-        tagBaseline.current = Object.fromEntries(myHousehold.people.map((person) => [
-          person.id, { tags: person.tags ?? [], interests: person.interests },
-        ]));
+        tagBaseline.current = Object.fromEntries(
+          myHousehold.people.map((person) => [
+            person.id,
+            { tags: person.tags ?? [], interests: person.interests },
+          ]),
+        );
         setDraft(fromAccount(myHousehold, profile, me.person_id));
         setPic(pictureOf(myHousehold));
       }
@@ -479,10 +530,13 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
     seeded.current = true;
     if (!myHousehold) return;
     const self = myHousehold.people.find((person) => person.id === me?.person_id);
-    if (self) tagBaseline.current = { [self.id]: { tags: self.tags ?? [], interests: self.interests } };
+    if (self)
+      tagBaseline.current = { [self.id]: { tags: self.tags ?? [], interests: self.interests } };
     setDraft((d) => ({
       ...d,
-      me: d.me.tagEdits ? d.me : { ...d.me, tags: self?.tags ?? [], interests: self?.interests ?? [] },
+      me: d.me.tagEdits
+        ? d.me
+        : { ...d.me, tags: self?.tags ?? [], interests: self?.interests ?? [] },
       about: d.about.trim() ? d.about : (myHousehold.about ?? ""),
       home_base: d.home_base.trim() ? d.home_base : (myHousehold.home_base ?? ""),
     }));
@@ -491,13 +545,28 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
   const index = Math.min(stepIndex, steps.length - 1);
   const step = steps[index] as StepId;
   const kind: HouseholdKind = (editMode ? draft.kind : myHousehold?.kind) ?? draft.kind ?? "single";
-  const choices = openToChoices(kind, draft.meet);
+  const choices = openToChoices(kind, draft.meet, state?.choices?.open_to);
+  const plain = isPlain(state?.choices?.open_to);
+  // No massage, nudity or swap words where the instance offers nothing about dating.
+  const suggestions = plain ? SUGGESTIONS.slice(0, 4) : SUGGESTIONS;
+  const hiddenBoundaries: string[] = plain ? SUGGESTIONS.slice(4) : [];
   const everyone = MEET_PEOPLE.every((m) => draft.meet.includes(m));
-  const openTo = draft.open_to.filter((o) => choices.includes(o));
-  const set = (patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch }));
-  const tagPartners = (!myHousehold || editMode) && kind !== "single"
-    ? draft.partners.flatMap((person, index) => person.joined ? [] : [{ person, index }])
+  // Values the profile holds that the instance no longer offers stay on it, unseen, when it is saved.
+  const heldValues = editMode
+    ? (profile?.open_to ?? []).filter(
+        (o) => !choices.includes(o) && openToChoices(kind, draft.meet).includes(o),
+      )
     : [];
+  const openTo = [...draft.open_to.filter((o) => choices.includes(o)), ...heldValues];
+  const openToName = (o: OpenTo) =>
+    o === "friendship" && state?.choices?.purpose_word
+      ? state.choices.purpose_word.charAt(0).toUpperCase() + state.choices.purpose_word.slice(1)
+      : OPEN_TO_LABEL[o];
+  const set = (patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch }));
+  const tagPartners =
+    (!myHousehold || editMode) && kind !== "single"
+      ? draft.partners.flatMap((person, index) => (person.joined ? [] : [{ person, index }]))
+      : [];
   const selectedPartner = tagPartners.find((entry) => entry.index === tagPerson);
   const selectedTagPerson = selectedPartner?.person ?? draft.me;
   const anyTagSelections = [draft.me, ...tagPartners.map(({ person }) => person)].some(
@@ -600,7 +669,9 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
     // The one "About you" text lives on the account. A profile's own older note stays as it was,
     // unless it was moved into "About you" because the account had no text yet.
     note: editing && !draft.noteMoved ? editing.note : "",
-    boundaries: draft.boundaries,
+    boundaries: plain
+      ? draft.boundaries.filter((b) => !hiddenBoundaries.includes(b))
+      : draft.boundaries,
     when,
   });
 
@@ -625,18 +696,28 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
   const submit = async () => {
     setError("");
     setErrorAt(null);
-    if (mediaBusy) return showProblem("picture", "Wait for your picture or video to finish preparing.");
+    if (mediaBusy)
+      return showProblem("picture", "Wait for your picture or video to finish preparing.");
     for (const s of steps.filter((x) => x !== "account")) {
       const p = problem(s);
       if (p) return showProblem(s, p);
     }
     if (editMode && !galleryReady)
-      return showProblem("picture", galleryError || "Your gallery is still loading. Try again in a moment.");
-    const imageCount = (editMode ? savedImages.length : 0) - (pic.remove && editMode && savedImages.length ? 1 : 0) +
-      (pic.blob && (!editMode || !savedImages.length) ? 1 : 0) + extraImages.length;
-    if (imageCount > MAX_GALLERY_IMAGES || (editMode ? savedVideos.length : 0) + videos.length > MAX_GALLERY_VIDEOS)
+      return showProblem(
+        "picture",
+        galleryError || "Your gallery is still loading. Try again in a moment.",
+      );
+    const imageCount =
+      (editMode ? savedImages.length : 0) -
+      (pic.remove && editMode && savedImages.length ? 1 : 0) +
+      (pic.blob && (!editMode || !savedImages.length) ? 1 : 0) +
+      extraImages.length;
+    if (
+      imageCount > MAX_GALLERY_IMAGES ||
+      (editMode ? savedVideos.length : 0) + videos.length > MAX_GALLERY_VIDEOS
+    )
       return showProblem("picture", "Your gallery is full. Remove something before adding more.");
-    if ((videos.length + (editMode ? savedVideos.length : 0)) && !imageCount)
+    if (videos.length + (editMode ? savedVideos.length : 0) && !imageCount)
       return showProblem("picture", "Keep a picture with your videos.");
     setBusy(true);
     const before = myHousehold;
@@ -668,7 +749,9 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
     let gallerySaveError: string | null = null;
     try {
       await saveGallery({
-        ...(editMode && galleryOriginal ? { original: galleryOriginal, images: savedImages, videos: savedVideos } : {}),
+        ...(editMode && galleryOriginal
+          ? { original: galleryOriginal, images: savedImages, videos: savedVideos }
+          : {}),
         lead: { blob: pic.blob, remove: pic.remove, kind: pic.kind },
         newImages: extraImages,
         newVideos: videos,
@@ -681,7 +764,15 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
     } catch (cause) {
       gallerySaveError = galleryFailure(cause);
     }
-    if (!gallerySaveError && (pic.blob || pic.remove || extraImages.length || videos.length || (before && pic.kind !== before.picture_kind))) await reload();
+    if (
+      !gallerySaveError &&
+      (pic.blob ||
+        pic.remove ||
+        extraImages.length ||
+        videos.length ||
+        (before && pic.kind !== before.picture_kind))
+    )
+      await reload();
     setBusy(false);
     if (editMode) {
       notify(
@@ -760,7 +851,13 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
         <p>{editMode ? "Opening your profile" : "Loading"}&hellip;</p>
       </div>
     );
-    return editMode ? loading : <main id="main" className="pl-page">{loading}</main>;
+    return editMode ? (
+      loading
+    ) : (
+      <main id="main" className="pl-page">
+        {loading}
+      </main>
+    );
   }
 
   const addBoundary = () => {
@@ -836,7 +933,12 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
               </button>
             </div>
             {WORD_GROUPS.map((g, gi) => (
-              <div key={g.label} className="pl-word-group" role="group" aria-labelledby={`meet-group-${g.label}`}>
+              <div
+                key={g.label}
+                className="pl-word-group"
+                role="group"
+                aria-labelledby={`meet-group-${g.label}`}
+              >
                 <p className="pl-group-label" id={`meet-group-${g.label}`}>
                   {g.label}
                 </p>
@@ -860,17 +962,17 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                 Couples and groups
               </p>
               <div className="pl-chips pl-chips-lg">
-              {(["couples", "groups"] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  className="pl-chip"
-                  aria-pressed={draft.meet.includes(m)}
-                  onClick={() => set({ meet: toggle(draft.meet, m) })}
-                >
-                  {m === "couples" ? "Couples" : "Groups"}
-                </button>
-              ))}
+                {(["couples", "groups"] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className="pl-chip"
+                    aria-pressed={draft.meet.includes(m)}
+                    onClick={() => set({ meet: toggle(draft.meet, m) })}
+                  >
+                    {m === "couples" ? "Couples" : "Groups"}
+                  </button>
+                ))}
               </div>
             </div>
             {draft.meet.includes("couples") ? (
@@ -918,7 +1020,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                     aria-pressed={openTo.includes(o)}
                     onClick={() => set({ open_to: toggle(openTo, o) })}
                   >
-                    <strong>{OPEN_TO_LABEL[o]}</strong>
+                    <strong>{openToName(o)}</strong>
                     {OPEN_HINT[o] ? <small>{OPEN_HINT[o]}</small> : null}
                   </button>
                 </li>
@@ -1065,7 +1167,9 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
         return (
           <div className="pl-tag-step">
             <div className="pl-interest-intro">
-              <p className="pl-lede-sm">Pick a few tags so people can see what you have in common.</p>
+              <p className="pl-lede-sm">
+                Pick a few tags so people can see what you have in common.
+              </p>
               {!editMode && !anyTagSelections ? (
                 <button type="button" className="pl-linkbtn pl-interest-more" onClick={next}>
                   Skip this step
@@ -1075,8 +1179,10 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
             {tagPartners.length ? (
               <label className="pl-interest-field">
                 Choose public tags for
-                <select value={selectedPartner?.index ?? -1}
-                  onChange={(event) => setTagPerson(Number(event.target.value))}>
+                <select
+                  value={selectedPartner?.index ?? -1}
+                  onChange={(event) => setTagPerson(Number(event.target.value))}
+                >
                   <option value={-1}>You</option>
                   {tagPartners.map(({ person, index }) => (
                     <option value={index} key={person.id ?? index}>
@@ -1086,19 +1192,29 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                 </select>
               </label>
             ) : null}
-            <TagPicker key={selectedPartner?.index ?? -1}
+            <TagPicker
+              key={selectedPartner?.index ?? -1}
               privateTagsAvailable={Boolean(me)}
-              value={{ tags: selectedTagPerson.tags ?? [], interests: selectedTagPerson.interests ?? [] }}
+              value={{
+                tags: selectedTagPerson.tags ?? [],
+                interests: selectedTagPerson.interests ?? [],
+              }}
               onChange={(value) => {
                 const updated = { ...selectedTagPerson, ...value, tagEdits: true };
                 if (selectedPartner) {
-                  set({ partners: draft.partners.map((person, index) =>
-                    index === selectedPartner.index ? updated : person) });
+                  set({
+                    partners: draft.partners.map((person, index) =>
+                      index === selectedPartner.index ? updated : person,
+                    ),
+                  });
                 } else {
                   set({ me: updated });
                 }
-              }} />
-            {me ? <IntimateTagsEditor key={me.person_id} onSaved={() => void reload()} /> : null}
+              }}
+            />
+            {me && !isPlain(state?.choices?.open_to) ? (
+              <IntimateTagsEditor key={me.person_id} onSaved={() => void reload()} />
+            ) : null}
           </div>
         );
       case "sharing":
@@ -1135,8 +1251,9 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
             <fieldset className="pl-fieldset">
               <legend>Boundaries (optional)</legend>
               <div className="pl-chips">
-                {[...SUGGESTIONS, ...draft.boundaries.filter((b) => !SUGGESTIONS.includes(b))].map(
-                  (s) => (
+                {[...suggestions, ...draft.boundaries.filter((b) => !suggestions.includes(b))]
+                  .filter((b) => !hiddenBoundaries.includes(b))
+                  .map((s) => (
                     <button
                       key={s}
                       type="button"
@@ -1146,8 +1263,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                     >
                       {s}
                     </button>
-                  ),
-                )}
+                  ))}
               </div>
               <div className="pl-add-row">
                 <label htmlFor="custom" className="pl-sr">
@@ -1344,7 +1460,9 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
 
           {body(step)}
           {step === "words" ? (
-            <p className="pl-meta">New profiles appear on {appName()} only. You can choose other apps in My profile.</p>
+            <p className="pl-meta">
+              New profiles appear on {appName()} only. You can choose other apps in My profile.
+            </p>
           ) : null}
 
           <p className="pl-error" role="alert">
@@ -1451,10 +1569,18 @@ function PictureStep({
   const [imagePreviews, setImagePreviews] = useState<string[]>([]);
   const [videoPreviews, setVideoPreviews] = useState<string[]>([]);
   const extraSavedStart = pic.remove ? 2 : 1;
-  const remainingPictures = savedImages.length - (pic.remove && savedImages.length ? 1 : 0) +
-    (pic.blob && !savedImages.length ? 1 : 0) + extraImages.length;
-  const stagedLead = !pic.blob && (pic.remove ? savedImages.length <= 1 : savedImages.length === 0) && extraImages.length > 0;
-  const mainPictureUrl = pic.url || (pic.remove ? savedImages[1]?.url : savedImages[0]?.url) ||
+  const remainingPictures =
+    savedImages.length -
+    (pic.remove && savedImages.length ? 1 : 0) +
+    (pic.blob && !savedImages.length ? 1 : 0) +
+    extraImages.length;
+  const stagedLead =
+    !pic.blob &&
+    (pic.remove ? savedImages.length <= 1 : savedImages.length === 0) &&
+    extraImages.length > 0;
+  const mainPictureUrl =
+    pic.url ||
+    (pic.remove ? savedImages[1]?.url : savedImages[0]?.url) ||
     (stagedLead ? imagePreviews[0] : "");
 
   useEffect(() => {
@@ -1465,14 +1591,23 @@ function PictureStep({
   useEffect(() => {
     let alive = true;
     const urls: string[] = [];
-    void Promise.all(videos.map(async (file) => {
-      try {
-        const url = URL.createObjectURL(await videoPoster(file));
-        urls.push(url);
-        return url;
-      } catch { return ""; }
-    })).then((next) => { if (alive) setVideoPreviews(next); });
-    return () => { alive = false; urls.forEach((url) => URL.revokeObjectURL(url)); };
+    void Promise.all(
+      videos.map(async (file) => {
+        try {
+          const url = URL.createObjectURL(await videoPoster(file));
+          urls.push(url);
+          return url;
+        } catch {
+          return "";
+        }
+      }),
+    ).then((next) => {
+      if (alive) setVideoPreviews(next);
+    });
+    return () => {
+      alive = false;
+      urls.forEach((url) => URL.revokeObjectURL(url));
+    };
   }, [videos]);
 
   const choose = async (file: File | undefined) => {
@@ -1494,27 +1629,40 @@ function PictureStep({
   const addPictures = async (files: FileList | null) => {
     if (!files?.length) return;
     const next = [...extraImages, ...Array.from(files)];
-    if (next.length + savedImages.length - (pic.remove && savedImages.length ? 1 : 0) +
-      (pic.blob && !savedImages.length ? 1 : 0) > MAX_GALLERY_IMAGES)
+    if (
+      next.length +
+        savedImages.length -
+        (pic.remove && savedImages.length ? 1 : 0) +
+        (pic.blob && !savedImages.length ? 1 : 0) >
+      MAX_GALLERY_IMAGES
+    )
       return setError("Choose at most 12 pictures.");
     if (next.some((file) => !["image/jpeg", "image/png", "image/webp"].includes(file.type)))
       return setError("Use JPEG, PNG or WebP pictures.");
     setError("");
     setBusy(true);
     try {
-      const prepared = await Promise.all(Array.from(files).map(async (file) => {
-        const result = await squareOrFail(file);
-        if (!result.ok) throw new Error(result.error);
-        return new File([result.blob], file.name.replace(/\.[^.]+$/, "") + ".webp", { type: "image/webp" });
-      }));
+      const prepared = await Promise.all(
+        Array.from(files).map(async (file) => {
+          const result = await squareOrFail(file);
+          if (!result.ok) throw new Error(result.error);
+          return new File([result.blob], file.name.replace(/\.[^.]+$/, "") + ".webp", {
+            type: "image/webp",
+          });
+        }),
+      );
       setExtraImages([...extraImages, ...prepared]);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "One picture could not be read."); }
-    finally { setBusy(false); }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "One picture could not be read.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const addVideo = async (file: File | undefined) => {
     if (!file) return;
-    if (videos.length + savedVideos.length >= MAX_GALLERY_VIDEOS) return setError("Choose at most three videos.");
+    if (videos.length + savedVideos.length >= MAX_GALLERY_VIDEOS)
+      return setError("Choose at most three videos.");
     if (!remainingPictures) return setError("Add a picture before adding a video.");
     setBusy(true);
     try {
@@ -1522,14 +1670,23 @@ function PictureStep({
       await videoPoster(file);
       setVideos([...videos, file]);
       setError("");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "That video could not be read."); }
-    finally { setBusy(false); }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "That video could not be read.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
     <div className="pl-picture">
-      {optional ? <p className="pl-lede-sm">Add pictures or a short video, or skip this for now.</p> : null}
-      {galleryError ? <p className="pl-error" role="alert">{galleryError}</p> : null}
+      {optional ? (
+        <p className="pl-lede-sm">Add pictures or a short video, or skip this for now.</p>
+      ) : null}
+      {galleryError ? (
+        <p className="pl-error" role="alert">
+          {galleryError}
+        </p>
+      ) : null}
       {!galleryReady ? <p className="pl-fine">Loading your gallery…</p> : null}
       <h3>Main profile picture</h3>
       <div className="pl-picture-row">
@@ -1551,7 +1708,10 @@ function PictureStep({
               onChange={(e) => void choose(e.target.files?.[0])}
             />
           </label>
-          {pic.blob || (!pic.remove && savedImages.length > 0) || (pic.remove && savedImages.length > 1) || stagedLead ? (
+          {pic.blob ||
+          (!pic.remove && savedImages.length > 0) ||
+          (pic.remove && savedImages.length > 1) ||
+          stagedLead ? (
             <button
               type="button"
               className="pl-btn pl-btn-ghost"
@@ -1567,8 +1727,18 @@ function PictureStep({
                     setPic({ ...pic, kind: kind === "game-character" ? "game_character" : kind });
                 } else if (!pic.remove && savedImages.length) {
                   const kind = savedImages[1]?.record["kind"];
-                  setPic({ ...pic, blob: null, url: "", remove: true,
-                    kind: kind === "photo" || kind === "avatar" ? kind : kind === "game-character" ? "game_character" : pic.kind });
+                  setPic({
+                    ...pic,
+                    blob: null,
+                    url: "",
+                    remove: true,
+                    kind:
+                      kind === "photo" || kind === "avatar"
+                        ? kind
+                        : kind === "game-character"
+                          ? "game_character"
+                          : pic.kind,
+                  });
                 } else if (stagedLead) {
                   setExtraImages(extraImages.slice(1));
                 }
@@ -1583,48 +1753,152 @@ function PictureStep({
         <legend>Main picture is</legend>
         <div className="pl-chips">
           {PICTURE_KINDS.map((k) => (
-            <button key={k.id} type="button" className="pl-chip" aria-pressed={pic.kind === k.id}
-              onClick={() => setPic({ ...pic, kind: k.id })}>{k.label}</button>
+            <button
+              key={k.id}
+              type="button"
+              className="pl-chip"
+              aria-pressed={pic.kind === k.id}
+              onClick={() => setPic({ ...pic, kind: k.id })}
+            >
+              {k.label}
+            </button>
           ))}
         </div>
       </fieldset>
       <div className="pl-gallery-more">
         <h3>More photos and short videos</h3>
         <div className="pl-gallery-grid">
-          {savedImages.slice(extraSavedStart).map((item, index) => <div className="pl-gallery-card" key={`saved-image-${index}`}>
-            {item.url ? <img src={item.url} alt={`Saved profile picture ${index + 2}`} width={160} height={160} />
-              : <span className="pl-gallery-placeholder">Picture unavailable</span>}
-            <button type="button" className="pl-btn pl-btn-ghost pl-btn-sm" onClick={() => setSavedImages(savedImages.filter((_, i) => i !== index + extraSavedStart))}
-              aria-label={`Remove saved picture ${index + 2}`}>Remove picture</button>
-          </div>)}
-          {extraImages.slice(stagedLead ? 1 : 0).map((file, index) => <div className="pl-gallery-card" key={`new-image-${index}-${file.name}`}>
-            {imagePreviews[index + (stagedLead ? 1 : 0)] ? <img src={imagePreviews[index + (stagedLead ? 1 : 0)]} alt={`New picture ${index + 1}`} width={160} height={160} /> : null}
-            <button type="button" className="pl-btn pl-btn-ghost pl-btn-sm" onClick={() => setExtraImages(extraImages.filter((_, i) => i !== index + (stagedLead ? 1 : 0)))}
-              aria-label={`Remove new picture ${index + 1}`}>Remove picture</button>
-          </div>)}
-          {savedVideos.map((item, index) => <div className="pl-gallery-card" key={`saved-video-${index}`}>
-            {item.poster ? <img src={item.poster} alt={`Saved video ${index + 1} cover`} width={160} height={160} />
-              : <span className="pl-gallery-placeholder">Video cover unavailable</span>}
-            <span className="pl-gallery-type">Video {index + 1}</span>
-            <button type="button" className="pl-btn pl-btn-ghost pl-btn-sm" onClick={() => setSavedVideos(savedVideos.filter((_, i) => i !== index))}
-              aria-label={`Remove saved video ${index + 1}`}>Remove video</button>
-          </div>)}
-          {videos.map((file, index) => <div className="pl-gallery-card" key={`new-video-${index}-${file.name}`}>
-            {videoPreviews[index] ? <img src={videoPreviews[index]} alt={`New video ${index + 1} cover`} width={160} height={160} /> : <span className="pl-gallery-placeholder">Video</span>}
-            <span className="pl-gallery-type">{file.name}</span>
-            <button type="button" className="pl-btn pl-btn-ghost pl-btn-sm" onClick={() => setVideos(videos.filter((_, i) => i !== index))}
-              aria-label={`Remove new video ${index + 1}`}>Remove video</button>
-          </div>)}
+          {savedImages.slice(extraSavedStart).map((item, index) => (
+            <div className="pl-gallery-card" key={`saved-image-${index}`}>
+              {item.url ? (
+                <img
+                  src={item.url}
+                  alt={`Saved profile picture ${index + 2}`}
+                  width={160}
+                  height={160}
+                />
+              ) : (
+                <span className="pl-gallery-placeholder">Picture unavailable</span>
+              )}
+              <button
+                type="button"
+                className="pl-btn pl-btn-ghost pl-btn-sm"
+                onClick={() =>
+                  setSavedImages(savedImages.filter((_, i) => i !== index + extraSavedStart))
+                }
+                aria-label={`Remove saved picture ${index + 2}`}
+              >
+                Remove picture
+              </button>
+            </div>
+          ))}
+          {extraImages.slice(stagedLead ? 1 : 0).map((file, index) => (
+            <div className="pl-gallery-card" key={`new-image-${index}-${file.name}`}>
+              {imagePreviews[index + (stagedLead ? 1 : 0)] ? (
+                <img
+                  src={imagePreviews[index + (stagedLead ? 1 : 0)]}
+                  alt={`New picture ${index + 1}`}
+                  width={160}
+                  height={160}
+                />
+              ) : null}
+              <button
+                type="button"
+                className="pl-btn pl-btn-ghost pl-btn-sm"
+                onClick={() =>
+                  setExtraImages(extraImages.filter((_, i) => i !== index + (stagedLead ? 1 : 0)))
+                }
+                aria-label={`Remove new picture ${index + 1}`}
+              >
+                Remove picture
+              </button>
+            </div>
+          ))}
+          {savedVideos.map((item, index) => (
+            <div className="pl-gallery-card" key={`saved-video-${index}`}>
+              {item.poster ? (
+                <img
+                  src={item.poster}
+                  alt={`Saved video ${index + 1} cover`}
+                  width={160}
+                  height={160}
+                />
+              ) : (
+                <span className="pl-gallery-placeholder">Video cover unavailable</span>
+              )}
+              <span className="pl-gallery-type">Video {index + 1}</span>
+              <button
+                type="button"
+                className="pl-btn pl-btn-ghost pl-btn-sm"
+                onClick={() => setSavedVideos(savedVideos.filter((_, i) => i !== index))}
+                aria-label={`Remove saved video ${index + 1}`}
+              >
+                Remove video
+              </button>
+            </div>
+          ))}
+          {videos.map((file, index) => (
+            <div className="pl-gallery-card" key={`new-video-${index}-${file.name}`}>
+              {videoPreviews[index] ? (
+                <img
+                  src={videoPreviews[index]}
+                  alt={`New video ${index + 1} cover`}
+                  width={160}
+                  height={160}
+                />
+              ) : (
+                <span className="pl-gallery-placeholder">Video</span>
+              )}
+              <span className="pl-gallery-type">{file.name}</span>
+              <button
+                type="button"
+                className="pl-btn pl-btn-ghost pl-btn-sm"
+                onClick={() => setVideos(videos.filter((_, i) => i !== index))}
+                aria-label={`Remove new video ${index + 1}`}
+              >
+                Remove video
+              </button>
+            </div>
+          ))}
         </div>
       </div>
       <div className="pl-gallery-add">
-        <label className="pl-btn pl-btn-ghost pl-file">Add photos
-          <input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={busy || !galleryReady || extraImages.length + savedImages.length - (pic.remove && savedImages.length ? 1 : 0) >= MAX_GALLERY_IMAGES}
-            onChange={(event) => { void addPictures(event.target.files); event.target.value = ""; }} />
+        <label className="pl-btn pl-btn-ghost pl-file">
+          Add photos
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            multiple
+            disabled={
+              busy ||
+              !galleryReady ||
+              extraImages.length +
+                savedImages.length -
+                (pic.remove && savedImages.length ? 1 : 0) >=
+                MAX_GALLERY_IMAGES
+            }
+            onChange={(event) => {
+              void addPictures(event.target.files);
+              event.target.value = "";
+            }}
+          />
         </label>
-        <label className="pl-btn pl-btn-ghost pl-file">Add a short video
-          <input type="file" accept="video/mp4,video/webm" disabled={busy || !galleryReady || videos.length + savedVideos.length >= MAX_GALLERY_VIDEOS || !remainingPictures}
-            onChange={(event) => { void addVideo(event.target.files?.[0]); event.target.value = ""; }} />
+        <label className="pl-btn pl-btn-ghost pl-file">
+          Add a short video
+          <input
+            type="file"
+            accept="video/mp4,video/webm"
+            disabled={
+              busy ||
+              !galleryReady ||
+              videos.length + savedVideos.length >= MAX_GALLERY_VIDEOS ||
+              !remainingPictures
+            }
+            onChange={(event) => {
+              void addVideo(event.target.files?.[0]);
+              event.target.value = "";
+            }}
+          />
         </label>
       </div>
       {!remainingPictures ? <p className="pl-fine">Add a picture before adding a video.</p> : null}

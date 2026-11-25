@@ -89,7 +89,7 @@ function KnockItem({
         theirs={other}
         answeredByName={yours.people.length > 1 ? answeredBy?.name : undefined}
         onAnswer={answer}
-        asFriends={!!light && openToFriends(light, yours)}
+        asFriends={!!light && openToFriends(light, yours, state.choices?.open_to)}
       />
       {error ? (
         <p className="pl-error" role="alert">

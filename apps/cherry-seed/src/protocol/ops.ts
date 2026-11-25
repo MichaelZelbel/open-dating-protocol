@@ -11,7 +11,7 @@ import {
   HOUSEHOLD_OPEN,
   MAX_GENDERS,
   MEET_ALL,
-  OPEN_TO_LABEL,
+  openToLabel,
   SINGLE_OPEN,
   canonWord,
   fitsViewer,
@@ -225,7 +225,7 @@ export function lightVisibleTo(
   if (!isLive(light, now)) return { visible: false };
   if (viewer?.id === owner.id) return { visible: true };
   if (!viewer) return { visible: Boolean(owner.example) };
-  const fit = fitsViewer(light, owner, viewer, viewerLights);
+  const fit = fitsViewer(light, owner, viewer, viewerLights, state.choices?.open_to);
   return fit.fits ? { visible: true, why: fit.why } : { visible: false };
 }
 
@@ -299,8 +299,11 @@ export function findMatchingLights(
   const state = settle(ctx);
   const now = nowOf(ctx);
   requireMay(state, ctx, door, "browse", "look for matching lights");
-  if (input.open_to !== undefined && !OPEN_TO_ALL.includes(input.open_to)) {
-    throw new ProtocolError("bad_input", `open_to must be one of ${OPEN_TO_ALL.join(", ")}.`);
+  const offeredTerms = OPEN_TO_ALL.filter(
+    (o) => !state.choices || state.choices.open_to.includes(o),
+  );
+  if (input.open_to !== undefined && !offeredTerms.includes(input.open_to)) {
+    throw new ProtocolError("bad_input", `open_to must be one of ${offeredTerms.join(", ")}.`);
   }
   if (input.where !== undefined && !PLACES.includes(input.where)) {
     throw new ProtocolError("bad_input", `where must be one of ${PLACES.join(", ")}.`);
@@ -720,7 +723,17 @@ function validateWhen(w: LightWhen | undefined, now: Date): LightWhen {
 }
 
 // The "open to" choices that make sense for this profile and this "who to meet".
-export function openToChoices(kind: HouseholdKind, meet: Meet[]): OpenTo[] {
+// `offered` is the instance's list (State.choices); every value when absent.
+export function openToChoices(
+  kind: HouseholdKind,
+  meet: Meet[],
+  offered?: readonly OpenTo[],
+): OpenTo[] {
+  const base = openToBase(kind, meet);
+  return offered ? base.filter((o) => offered.includes(o)) : base;
+}
+
+function openToBase(kind: HouseholdKind, meet: Meet[]): OpenTo[] {
   if (kind === "single") {
     return SINGLE_OPEN_ALL.filter(
       (o) =>
@@ -750,7 +763,14 @@ function meetList(v: unknown): Meet[] {
   return out;
 }
 
-function validateLight(input: LightInput, household: Household, now: Date): LightFields {
+// `kept` is what the profile already holds: a save may keep those values even when no longer offered.
+function validateLight(
+  input: LightInput,
+  household: Household,
+  now: Date,
+  offered?: readonly OpenTo[],
+  kept: OpenTo[] = [],
+): LightFields {
   const list = <T>(v: unknown, all: T[], name: string): T[] => {
     if (!Array.isArray(v) || v.length === 0 || !v.every((x) => all.includes(x as T))) {
       throw new ProtocolError("bad_input", `${name} needs at least one of ${all.join(", ")}.`);
@@ -758,15 +778,17 @@ function validateLight(input: LightInput, household: Household, now: Date): Ligh
     return [...new Set(v as T[])];
   };
   const meet = meetList(input.meet);
-  const allowed = openToChoices(household.kind, meet);
+  const allowed = openToChoices(household.kind, meet, offered);
+  const base = openToBase(household.kind, meet);
+  const permitted = [...allowed, ...kept.filter((o) => base.includes(o) && !allowed.includes(o))];
   if (
     !Array.isArray(input.open_to) ||
     input.open_to.length === 0 ||
-    !input.open_to.every((o) => allowed.includes(o))
+    !input.open_to.every((o) => permitted.includes(o))
   ) {
     throw new ProtocolError(
       "bad_input",
-      `open_to needs at least one of ${allowed.join(", ")} (for a ${household.kind} profile meeting ${meet.join(", ")}).`,
+      `open_to needs a list made only of ${allowed.join(", ")} (for a ${household.kind} profile meeting ${meet.join(", ")}).`,
     );
   }
   const where = list(input.where, PLACES, "where");
@@ -826,7 +848,7 @@ export function turnOnLight(ctx: Ctx, door: Door, input: LightInput): Light {
       "Your account already has a profile, and an account has one. Change that one instead of creating another.",
     );
   }
-  const fields = validateLight(input, household, now);
+  const fields = validateLight(input, household, now, state.choices?.open_to);
   const light: Light = {
     id: uid("li"),
     household_id: household.id,
@@ -850,7 +872,7 @@ export function editLight(ctx: Ctx, door: Door, lightId: string, input: LightInp
   const { person, household } = mine(state, ctx);
   const light = ownLight(state, household, lightId);
   for (const k of ["couple_mix", "city", "radius_km", "other_vr", "game"] as const) delete light[k];
-  Object.assign(light, validateLight(input, household, now));
+  Object.assign(light, validateLight(input, household, now, state.choices?.open_to, light.open_to));
   light.written_by = person.id;
   light.posted_via = door;
   light.last_confirmed_at = now.toISOString();
@@ -898,7 +920,7 @@ function ownLight(state: State, h: Household, lightId: string): Light {
 }
 
 export function openToText(list: OpenTo[]): string {
-  return joinList(list.map((o) => OPEN_TO_LABEL[o].toLowerCase()));
+  return joinList(list.map((o) => openToLabel(o).toLowerCase()));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -937,10 +959,13 @@ export function sendKnock(
       "Turn on a light of your own first: knocking shows you to the other side.",
     );
   }
-  const fit = fitsViewer(light, to, from, ownLights);
+  const fit = fitsViewer(light, to, from, ownLights, state.choices?.open_to);
   if (!fit.fits)
     throw new ProtocolError("does_not_fit", `This light does not fit you: ${fit.reason}`);
-  const kind = chooseKind(input.kind, likeKinds(light, to, from, ownLights));
+  const kind = chooseKind(
+    input.kind,
+    likeKinds(light, to, from, ownLights, state.choices?.open_to),
+  );
   const dup = state.knocks.find(
     (k) =>
       k.light_id === light.id &&
@@ -1033,7 +1058,7 @@ export function answerKnock(
     if (likeKindOf(knock) === "friends")
       throw new ProtocolError("bad_input", "A friends like is answered yes or no.");
     const liked = state.lights.find((l) => l.id === knock.light_id);
-    if (!liked || !openToFriends(liked, household))
+    if (!liked || !openToFriends(liked, household, state.choices?.open_to))
       throw new ProtocolError(
         "not_open_to_friends",
         "Yes, as friends needs your profile to be open to friendship (a couple or group: friendship or social first).",

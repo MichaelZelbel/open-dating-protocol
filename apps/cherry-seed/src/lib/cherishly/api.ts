@@ -21,7 +21,7 @@ import { withSampleMedia } from "@/lib/open-dating/sample-media";
 import { readOwnerMedia } from "@/lib/open-dating/owner-media";
 import type { Action, HouseholdInputData, LightInputData } from "@/protocol/actions";
 import { ProtocolError } from "@/protocol/rules";
-import type { ConversationView, Light, MessageView, State } from "@/protocol/types";
+import type { AppChoices, ConversationView, Light, MessageView, State } from "@/protocol/types";
 import { runAfterSave } from "@/extensions/registry";
 import { TERMS_VERSION } from "@/lib/legal";
 import { db } from "./client";
@@ -102,13 +102,19 @@ export async function loadStreet(
     me: Me | null;
     odp_links?: OdpLink[];
     odp_member_keys?: { household_id: string; person_id: string; member_key: string }[];
-    odp_sample_ids?: string[];
-  };
-  const readStreet = () =>
-    attempt(async () => {
-      const street = await call<Street>(rpc, "street_view", {});
-      return { ...street, state: withoutIntimateTags(street.state) };
-    });
+    odp_sample_ids?: string[] };
+  const readStreet = () => attempt(async () => {
+    const [street, choices] = await Promise.all([
+      call<Street>(rpc, "street_view", {}),
+      // A database that predates app_choices offers today's choices: no choices on the state.
+      call<AppChoices>(rpc, "app_choices", {}).catch((e: unknown) => {
+        if (e instanceof ProtocolError && e.code === "function_missing") return undefined;
+        throw e;
+      }),
+    ]);
+    const state: State = { ...withoutIntimateTags(street.state), ...(choices ? { choices } : {}) };
+    return { ...street, state };
+  });
   // Without a Space connection of their own, visitors see only server-allowlisted fictional
   // samples. Their profile words come from Space; the original demo portraits are bundled art.
   const sampleOnly = (street: Street): State => {

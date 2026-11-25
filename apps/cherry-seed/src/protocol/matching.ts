@@ -150,8 +150,24 @@ const has = (list: OpenTo[], v: OpenTo) => list.includes(v);
 const overlap = (a: OpenTo[], b: OpenTo[], within: OpenTo[]) =>
   within.filter((x) => has(a, x) && has(b, x));
 
+/** Only the values the instance offers count; with no list given, every value does. */
+const offeredOnly = <T extends Pick<Light, "open_to">>(l: T, offered?: readonly OpenTo[]): T =>
+  offered ? { ...l, open_to: l.open_to.filter((o) => offered.includes(o)) } : l;
+
+/** A value as a person reads it; one this app does not know (from another app) shows as stored. */
+export const openToLabel = (o: string): string => OPEN_TO_LABEL[o as OpenTo] ?? o;
+
 // What both sides are open to, or null when it does not fit. `a` belongs to `ah`, `b` to `bh`.
-export function openToFit(a: Light, ah: Household, b: Light, bh: Household): OpenTo[] | null {
+// `offered` is the instance's list of "open to" values (the database applies the same rule).
+export function openToFit(
+  a: Light,
+  ah: Household,
+  b: Light,
+  bh: Household,
+  offered?: readonly OpenTo[],
+): OpenTo[] | null {
+  a = offeredOnly(a, offered);
+  b = offeredOnly(b, offered);
   const o = [...(kindFit(a, ah, b, bh) ?? []), ...overlap(a.open_to, b.open_to, EVERYONE_OPEN)];
   return o.length ? o : null;
 }
@@ -179,17 +195,28 @@ export const LIKE_KINDS: LikeKind[] = ["date", "friends"];
 export const LIKE_KIND_LABEL: Record<LikeKind, string> = { date: "Date", friends: "Friends" };
 
 // A single is open to friends with "friendship"; a couple or group with "friendship" or "social".
-export function openToFriends(light: Pick<Light, "open_to">, h: Pick<Household, "kind">): boolean {
-  return has(light.open_to, "friendship") || (h.kind !== "single" && has(light.open_to, "social"));
+export function openToFriends(
+  light: Pick<Light, "open_to">,
+  h: Pick<Household, "kind">,
+  offered?: readonly OpenTo[],
+): boolean {
+  const { open_to } = offeredOnly(light, offered);
+  return has(open_to, "friendship") || (h.kind !== "single" && has(open_to, "social"));
 }
 
 // The kinds of like that fit one pair of profiles that match: a date needs an open-to choice in
 // common beyond friendship and social, friends needs both sides open to friends.
-export function likeKindsFor(a: Light, ah: Household, b: Light, bh: Household): LikeKind[] {
+export function likeKindsFor(
+  a: Light,
+  ah: Household,
+  b: Light,
+  bh: Household,
+  offered?: readonly OpenTo[],
+): LikeKind[] {
   const kinds: LikeKind[] = [];
-  if ((openToFit(a, ah, b, bh) ?? []).some((o) => o !== "friendship" && o !== "social"))
+  if ((openToFit(a, ah, b, bh, offered) ?? []).some((o) => o !== "friendship" && o !== "social"))
     kinds.push("date");
-  if (openToFriends(a, ah) && openToFriends(b, bh)) kinds.push("friends");
+  if (openToFriends(a, ah, offered) && openToFriends(b, bh, offered)) kinds.push("friends");
   return kinds;
 }
 
@@ -199,11 +226,12 @@ export function likeKinds(
   owner: Household,
   viewer: Household,
   viewerLights: Light[],
+  offered?: readonly OpenTo[],
 ): LikeKind[] {
   const found = new Set<LikeKind>();
   for (const mine of viewerLights) {
-    if (!lightsMatch(light, owner, mine, viewer).fits) continue;
-    for (const k of likeKindsFor(light, owner, mine, viewer)) found.add(k);
+    if (!lightsMatch(light, owner, mine, viewer, offered).fits) continue;
+    for (const k of likeKindsFor(light, owner, mine, viewer, offered)) found.add(k);
   }
   return LIKE_KINDS.filter((k) => found.has(k));
 }
@@ -248,7 +276,13 @@ const householdBoundaries = (h: Household) => h.people.flatMap((p) => p.boundari
 export type Fit = { fits: true; why: string } | { fits: false; reason: string };
 
 // Does `light` (of `owner`) fit `mine` (of `viewer`), both ways?
-export function lightsMatch(light: Light, owner: Household, mine: Light, viewer: Household): Fit {
+export function lightsMatch(
+  light: Light,
+  owner: Household,
+  mine: Light,
+  viewer: Household,
+  offered?: readonly OpenTo[],
+): Fit {
   if (owner.id === viewer.id) return { fits: false, reason: "This is your own profile." };
   if (!lightWelcomes(light, viewer))
     return { fits: false, reason: "This profile is for someone else." };
@@ -256,7 +290,7 @@ export function lightsMatch(light: Light, owner: Household, mine: Light, viewer:
     return { fits: false, reason: "Your profile is for someone else." };
   const places = sharedPlaces(light, mine);
   if (places.length === 0) return { fits: false, reason: "No place in common." };
-  const open = openToFit(light, owner, mine, viewer);
+  const open = openToFit(light, owner, mine, viewer, offered);
   if (!open) return { fits: false, reason: "What you are open to does not fit together." };
   const clash = boundaryClash(
     [...light.boundaries, ...householdBoundaries(owner)],
@@ -265,7 +299,7 @@ export function lightsMatch(light: Light, owner: Household, mine: Light, viewer:
   if (clash) return { fits: false, reason: `Boundaries clash (${clash}).` };
   return {
     fits: true,
-    why: `You would like to meet each other, you can meet ${joinList(places.map((p) => placePhrase(light, p)))}, and what you are open to fits: ${open.map((o) => OPEN_TO_LABEL[o].toLowerCase()).join(", ")}.`,
+    why: `You would like to meet each other, you can meet ${joinList(places.map((p) => placePhrase(light, p)))}, and what you are open to fits: ${open.map((o) => openToLabel(o).toLowerCase()).join(", ")}.`,
   };
 }
 
@@ -276,6 +310,7 @@ export function fitsViewer(
   owner: Household,
   viewer: Household,
   viewerLights: Light[],
+  offered?: readonly OpenTo[],
 ): Fit {
   if (owner.id === viewer.id) return { fits: false, reason: "This is your own profile." };
   if (viewerLights.length === 0) {
@@ -285,7 +320,7 @@ export function fitsViewer(
   }
   let last: Fit = { fits: false, reason: "None of your profiles fits." };
   for (const mine of viewerLights) {
-    const f = lightsMatch(light, owner, mine, viewer);
+    const f = lightsMatch(light, owner, mine, viewer, offered);
     if (f.fits) return f;
     last = f;
   }
@@ -349,3 +384,10 @@ export function joinList(items: string[]): string {
   if (items.length <= 1) return items.join("");
   return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }
+
+// The values that are not about dating or intimacy. An instance that offers only these (walking,
+// friends, hangouts) is "plain": no massage and tantra boundary words, no intimate tags, no date
+// like. The database holds the same rule (private.intimate_offered).
+const PLAIN_OPEN_TO: readonly string[] = ["friendship", "social", "group_fun"];
+export const isPlain = (offered?: readonly string[]) =>
+  offered !== undefined && !offered.some((o) => !PLAIN_OPEN_TO.includes(o));
