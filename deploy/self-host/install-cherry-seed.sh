@@ -340,11 +340,14 @@ step "Make the internal TLS files $state/tls (the gateway needs a certificate on
 if $dry_run; then
   echo '    $ openssl req -x509 ... (self-signed certificate for the private gateway port) and copy of the system CA bundle'
 else
+  # The gateway runs as a non-root user in its container and the folder is bind-mounted, so the
+  # folder must be traversable (0755). It holds only the self-signed pair and the public CA bundle.
+  install -d -m 0755 "$state/tls"
+  chmod 0755 "$state/tls"
   if [[ ! -s "$state/tls/cert.pem" ]]; then
-    install -d -m 0700 "$state/tls"
     openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=supabase.test \
       -addext 'subjectAltName=DNS:supabase.test' -keyout "$state/tls/key.pem" -out "$state/tls/cert.pem" >/dev/null 2>&1
-    # The gateway runs as another user in its container; the directory is 0700.
+    # The gateway runs as another user in its container; the files must be readable.
     chmod 644 "$state/tls/key.pem" "$state/tls/cert.pem"
   fi
   install -m 0644 /etc/ssl/certs/ca-certificates.crt "$state/tls/ca.pem"

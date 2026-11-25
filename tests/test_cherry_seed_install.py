@@ -148,5 +148,22 @@ class InstallShExistingInstallCheck(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
 
 
+class TlsFolderIsTraversable(unittest.TestCase):
+    def test_the_gateways_certificate_folder_can_be_entered_by_a_non_root_user(self):
+        import re, stat, tempfile
+        text = INSTALLER.read_text()
+        block = re.search(r'^step "Make the internal TLS files.*?^fi\n', text, re.S | re.M).group(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / 'state'
+            (state / 'tls').mkdir(parents=True)
+            (state / 'tls').chmod(0o700)  # a folder left by an earlier run
+            script = 'step() { :; }\ndry_run=false\nstate="$1"\n' + block
+            subprocess.run(['bash', '-c', script, 'x', str(state)], check=True, timeout=60)
+            mode = stat.S_IMODE((state / 'tls').stat().st_mode)
+            self.assertEqual(mode & 0o005, 0o005, oct(mode))
+            for name in ('key.pem', 'cert.pem', 'ca.pem'):
+                self.assertTrue(stat.S_IMODE((state / 'tls' / name).stat().st_mode) & 0o004, name)
+
+
 if __name__ == '__main__':
     unittest.main()
