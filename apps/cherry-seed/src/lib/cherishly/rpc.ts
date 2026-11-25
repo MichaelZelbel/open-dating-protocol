@@ -76,6 +76,9 @@ export function actionToRpc(a: Action): RpcCall {
 /** The protocol's refusal for a database error: its code is in the hint. */
 export function protocolErrorOf(e: DbError): ProtocolError {
   if (e.hint) return new ProtocolError(e.hint, e.message);
+  // the function is not in the database (yet): PostgREST's schema-cache miss, or Postgres's own
+  if (e.code === "PGRST202" || e.code === "42883")
+    return new ProtocolError("function_missing", "The database has no such function.");
   // permission denied for a function: only a signed-in person may call it
   if (e.code === "42501")
     return new ProtocolError("not_signed_in", "Sign in first. Your session may have ended.");

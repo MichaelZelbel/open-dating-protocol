@@ -25,10 +25,11 @@ import {
   TOOLS,
   type McpReply,
   type ToolCaller,
+  isPlain,
 } from "@/protocol/mcp";
 import { ProtocolError } from "@/protocol/rules";
 import { MemoryStore } from "@/protocol/store";
-import type { Person, State } from "@/protocol/types";
+import type { AppChoices, OpenTo, Person, State } from "@/protocol/types";
 import { call, type Rpc } from "./rpc";
 
 const READS = new Set(["whoami", "find_matching_profiles", "get_profile", "list_likes"]);
@@ -45,10 +46,23 @@ export function keyCaller(
   key: string,
   writePortableInterests?: WritePortableInterests,
   intimate?: PortableIntimate,
+  offered?: readonly OpenTo[],
 ): ToolCaller {
+  const plain = isPlain(offered);
+  const notOffered = () => new ProtocolError("bad_tags", "This app does not offer these settings.");
   const view = () =>
     call<{ person_id: string; state: State }>(rpc, "assistant_view", { p_key: key });
   return async (name, a) => {
+    if (
+      offered &&
+      name === "find_matching_profiles" &&
+      typeof a["open_to"] === "string" &&
+      !offered.includes(a["open_to"] as OpenTo)
+    )
+      throw new ProtocolError(
+        "bad_input",
+        `This app does not offer that choice. It offers: ${offered.join(", ")}.`,
+      );
     if (READS.has(name)) {
       const v = await view();
       const tool = TOOLS.find((t) => t.name === name);
@@ -91,8 +105,9 @@ export function keyCaller(
     }
     switch (name) {
       case "list_tags":
-        return tagCatalogue();
+        return tagCatalogue(plain);
       case "get_intimate_tag_settings":
+        if (plain) throw notOffered();
         return intimate ? intimate.get() : call(rpc, "my_intimate_tags", { p_key: key });
       case "create_profile": {
         const v = await view();
@@ -106,6 +121,7 @@ export function keyCaller(
         const current = accountProfile(v.state, v.person_id, a["profile_id"]);
         const hasPeople = a["people"] !== undefined;
         const hasIntimate = a["intimate"] !== undefined;
+        if (plain && hasIntimate) throw notOffered();
         const hasListing = hasListingChange(a);
         if (Number(hasPeople) + Number(hasIntimate) + Number(hasListing) > 1)
           throw new ProtocolError(
@@ -199,7 +215,12 @@ export async function mcpForKey(
   if (!key || key.length > 200) return null;
   const ok = await call<boolean>(rpc, "assistant_key_ok", { p_key: key });
   if (!ok) return null;
+  const choices = await call<AppChoices>(rpc, "app_choices", {}).catch((e: unknown) => {
+    if (e instanceof ProtocolError && e.code === "function_missing") return undefined;
+    throw e;
+  });
   return mcpHandle("POST", null, text, {
-    call: keyCaller(rpc, key, writePortableInterests, intimate),
+    call: keyCaller(rpc, key, writePortableInterests, intimate, choices?.open_to),
+    ...(choices ? { offered: choices.open_to } : {}),
   });
 }

@@ -4,6 +4,7 @@ import {
   MEET_PEOPLE,
   meetLabel,
   OPEN_TO_LABEL,
+  openToLabel,
   PLACE_LABEL,
   genderText,
   joinList,
@@ -70,7 +71,7 @@ export function meetText(l: Pick<Light, "meet" | "couple_mix">): string {
 
 // Commas only: the labels themselves hold an "and" ("Talk and flirt").
 export const openToText = (o: OpenTo[]) =>
-  o.map((x, i) => (i === 0 ? OPEN_TO_LABEL[x] : OPEN_TO_LABEL[x].toLowerCase())).join(", ");
+  o.map((x, i) => (i === 0 ? openToLabel(x) : openToLabel(x).toLowerCase())).join(", ");
 
 export function whereLine(
   l: Pick<Light, "where" | "city" | "radius_km" | "other_vr" | "game">,

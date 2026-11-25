@@ -4,7 +4,7 @@
 // `call`, which runs each tool on the real street in the database (src/lib/cherishly/mcp-key.ts),
 // through the same database functions the app uses, so the limits and rules are the same.
 import { appName, settings } from "@/config/settings";
-import { MASSAGE_TANTRA_NOTE } from "./matching";
+import { MASSAGE_TANTRA_NOTE, isPlain } from "./matching";
 import {
   answerKnock,
   editLight,
@@ -34,10 +34,8 @@ import type { LightInput } from "./ops";
 export const PROTOCOL_VERSION = "2025-06-18";
 const SUPPORTED = [PROTOCOL_VERSION, "2025-03-26", "2024-11-05"];
 
-const NO_PAID =
-  `${appName()} is for meeting people: a profile may not offer or ask for anything paid (paid sex, massage for money, escorting, coaching, sessions, paid events, paid content, shops, referral codes, money or gifts for meeting), and holds no links to anything paid. Members can report a profile for it, and a profile reported by two accounts is hidden until it is looked at.${settings().siteUrl ? ` Terms: ${settings().siteUrl}/terms.` : ""}`;
-const DEMO =
-  `${appName()} is in alpha: the profiles marked Example are fictional, and its data may be wiped.`;
+const NO_PAID = `${appName()} is for meeting people: a profile may not offer or ask for anything paid (paid sex, massage for money, escorting, coaching, sessions, paid events, paid content, shops, referral codes, money or gifts for meeting), and holds no links to anything paid. Members can report a profile for it, and a profile reported by two accounts is hidden until it is looked at.${settings().siteUrl ? ` Terms: ${settings().siteUrl}/terms.` : ""}`;
+const DEMO = `${appName()} is in alpha: the profiles marked Example are fictional, and its data may be wiped.`;
 
 const CORE = [
   `${appName()} is a dating service where nobody swipes. A person has an account, which is one person, a couple or a group. The account has one profile (who it would like to meet, what it is open to and where). Another account likes a profile and writes a first message with the like. When the account that was liked likes them back, the two accounts match and can write to each other in a private text chat, which starts with that first message.`,
@@ -47,12 +45,34 @@ const CORE = [
 
 // With a personal key the assistant works on the real Cherishly for one person; without one it gets
 // a private in-memory demo session that nothing else can see.
-export function instructionsFor(personal: boolean): string {
+export function instructionsFor(personal: boolean, plain = false): string {
   const where = personal
     ? "You are connected with your person's own address: the same profiles they see in the app, so what you do appears there, and what they do appears here."
     : "You are NOT connected to a person: this is a private in-memory demo session, acting for Sam of the fictional couple Sam & Alex. To act for a real person, connect with the personal address from Your account in the app, which ends in ?key=...";
-  return [...CORE, where, DEMO].join(" ");
+  const core = plain
+    ? CORE.map((c) => c.replace(" is a dating service where", " is a service where"))
+    : CORE;
+  return [...core, where, DEMO].join(" ");
 }
+
+export { isPlain };
+
+// Descriptions of the like tools where no date like exists, and the sentences that name dating,
+// sex or intimacy elsewhere.
+const PLAIN_LIKE_DESCRIPTIONS: Record<string, string> = {
+  send_like: `Like a profile, with a first message ("reason", 20 to 280 characters, in your person's voice). The other account reads the message with the like; if they like your account back, it is the first message in your chat. The like is your account's yes, marked as sent by an assistant, and counts against the shared daily limit. It needs both profiles open to friendship (a couple or group: friendship or social). Needs the "send likes" permission. ${DEMO}`,
+  list_likes: `List likes, each with the first message it carried ("reason"): "incoming" are likes on your account's profile, "outgoing" are likes your account sent. Each has a status: waiting, match (they liked back; there is a chat now), declined or withdrawn. ${DEMO}`,
+  reply_to_like: `Reply to a like on your account's profile, once, for the whole account: "yes" likes them back, makes a match and opens a private chat between the two accounts, which starts with the like's message; "no" says not this time. Only likes your account received can be replied to. Needs the "reply to likes" permission. ${DEMO}`,
+  list_conversations: `List your account's chats: one per match, newest first, each with the other account, the last message and how many are unread. Needs the "chat" permission. ${DEMO}`,
+};
+const withoutIntimateWords = (text: string) =>
+  text
+    .replace("paid sex, massage for money, ", "")
+    .replace(/ ?A profile's boundaries may not hold both "Clothed" and "Nude is fine"\./, "")
+    .replace(
+      "ordinary tags, intimate settings and listing fields",
+      "ordinary tags and listing fields",
+    );
 
 export const INSTRUCTIONS = instructionsFor(false);
 
@@ -207,10 +227,7 @@ export function accountProfile(
   const h = householdOfPerson(state, personId);
   const l = h ? profileOf(state, h.id) : null;
   if (!l) {
-    throw new ProtocolError(
-      "no_light",
-      NO_PROFILE_YET,
-    );
+    throw new ProtocolError("no_light", NO_PROFILE_YET);
   }
   return l;
 }
@@ -308,8 +325,16 @@ const PROFILE_FIELDS: Record<string, unknown> = {
   },
 };
 
-export function tagCatalogue() {
-  return { tags: TAGS, categories: TAG_CATEGORIES, limits: TAG_LIMITS };
+export function tagCatalogue(plain = false) {
+  if (!plain) return { tags: TAGS, categories: TAG_CATEGORIES, limits: TAG_LIMITS };
+  // No intimate categories, tags or limits where the instance offers nothing about dating.
+  return {
+    tags: TAGS.filter((t) => !t.intimate).map(({ intimate: _i, ...t }) => t),
+    categories: TAG_CATEGORIES.filter((c) => !c.intimate).map(({ intimate: _i, ...c }) => c),
+    limits: Object.fromEntries(
+      Object.entries(TAG_LIMITS).filter(([k]) => !k.startsWith("intimate-")),
+    ),
+  };
 }
 
 export const TOOLS: Tool[] = [
@@ -317,15 +342,19 @@ export const TOOLS: Tool[] = [
     name: "list_tags",
     description: `List the profile tag catalogue, categories, limits and compatible choices. ${DEMO}`,
     inputSchema: obj({}),
-    run: tagCatalogue,
+    run: () => tagCatalogue(),
   },
   {
     name: "get_intimate_tag_settings",
-    description: "Read your person's own intimate tag settings, including choices hidden from other members. Needs the create profiles permission and a personal assistant address.",
+    description:
+      "Read your person's own intimate tag settings, including choices hidden from other members. Needs the create profiles permission and a personal assistant address.",
     inputSchema: obj({}),
     personalOnly: true,
     run: () => {
-      throw new ProtocolError("bad_key", "Connect your person's assistant address to read these settings.");
+      throw new ProtocolError(
+        "bad_key",
+        "Connect your person's assistant address to read these settings.",
+      );
     },
   },
   ...extensionTools().map((e) => e.tool),
@@ -373,7 +402,10 @@ export const TOOLS: Tool[] = [
       const viewer = householdOfPerson(ctx.store.load(), ctx.actor);
       return {
         ...profile,
-        in_common: viewer?.id === profile.household.id ? [] : inCommon(viewer?.people ?? [], profile.household.people),
+        in_common:
+          viewer?.id === profile.household.id
+            ? []
+            : inCommon(viewer?.people ?? [], profile.household.people),
       };
     },
   },
@@ -394,24 +426,54 @@ export const TOOLS: Tool[] = [
       people: {
         type: "array",
         maxItems: 6,
-        description: "Optional. Edit the ordinary tags of your person or a member in their profile who does not have their own sign-in. Unspecified fields keep their current values.",
-        items: obj({
-          person_id: { type: "string" },
-          tags: { type: "array", items: { type: "string" }, description: "Catalogue IDs from list_tags." },
-          interests: { type: "array", items: { type: "string" }, description: "Your person's own words." },
-        }, ["person_id"]),
+        description:
+          "Optional. Edit the ordinary tags of your person or a member in their profile who does not have their own sign-in. Unspecified fields keep their current values.",
+        items: obj(
+          {
+            person_id: { type: "string" },
+            tags: {
+              type: "array",
+              items: { type: "string" },
+              description: "Catalogue IDs from list_tags.",
+            },
+            interests: {
+              type: "array",
+              items: { type: "string" },
+              description: "Your person's own words.",
+            },
+          },
+          ["person_id"],
+        ),
       },
-      intimate: obj({
-        tags: { type: "array", items: { type: "string" }, description: "Your person's own intimate IDs." },
-        show: { type: "boolean", description: "Show other members' intimate tags when both sides' settings allow it." },
-        visibility: { type: "string", enum: ["nobody", "matches", "reciprocal"] },
-        appIds: { type: "array", items: { type: "string" }, description: "Optional. Apps your profile already allows. Other apps require matches. Omit to keep your current app choices." },
-      }, ["tags", "show", "visibility"]),
+      intimate: obj(
+        {
+          tags: {
+            type: "array",
+            items: { type: "string" },
+            description: "Your person's own intimate IDs.",
+          },
+          show: {
+            type: "boolean",
+            description: "Show other members' intimate tags when both sides' settings allow it.",
+          },
+          visibility: { type: "string", enum: ["nobody", "matches", "reciprocal"] },
+          appIds: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "Optional. Apps your profile already allows. Other apps require matches. Omit to keep your current app choices.",
+          },
+        },
+        ["tags", "show", "visibility"],
+      ),
       ...PROFILE_FIELDS,
     }),
     run: (ctx, a) => {
       if (a["people"] !== undefined || a["intimate"] !== undefined)
-        throw new ProtocolError("bad_key", "Connect your person's assistant address to edit profile tags.");
+        throw new ProtocolError(
+          "bad_key",
+          "Connect your person's assistant address to edit profile tags.",
+        );
       const current = accountProfile(ctx.store.load(), ctx.actor, a["profile_id"]);
       return editLight(ctx, "assistant", current.id, changedLight(current, a));
     },
@@ -590,8 +652,9 @@ async function handleOne(
   session: Session | null,
   newSessionId: string | null,
   caller: ToolCaller | null,
+  offered?: readonly OpenTo[],
 ): Promise<unknown | null> {
-  const reply = await handleCore(msg, session, newSessionId, caller);
+  const reply = await handleCore(msg, session, newSessionId, caller, offered);
   // JSON-RPC: a valid message without an id is a notification and never gets an answer.
   // A message that is not a valid request at all is still an error, with or without an id.
   const valid = msg.jsonrpc === "2.0" && typeof msg.method === "string";
@@ -603,6 +666,7 @@ async function handleCore(
   session: Session | null,
   newSessionId: string | null,
   caller: ToolCaller | null,
+  offered?: readonly OpenTo[],
 ): Promise<unknown | null> {
   const isNotification = msg.id === undefined || msg.id === null;
   if (msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
@@ -622,7 +686,7 @@ async function handleCore(
           protocolVersion: SUPPORTED.includes(asked) ? asked : PROTOCOL_VERSION,
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: "cherishly", title: appName(), version: "0.3.0" },
-          instructions: instructionsFor(caller !== null),
+          instructions: instructionsFor(caller !== null, isPlain(offered)),
         },
         _session: newSessionId,
       };
@@ -637,9 +701,11 @@ async function handleCore(
         jsonrpc: "2.0",
         id: msg.id ?? null,
         result: {
-          tools: TOOLS.filter((t) => caller || !t.personalOnly).map(
-            ({ name, description, inputSchema }) => ({ name, description, inputSchema }),
-          ),
+          tools: TOOLS.filter(
+            (t) =>
+              (caller || !t.personalOnly) &&
+              !(isPlain(offered) && t.name === "get_intimate_tag_settings"),
+          ).map((t) => toolListing(t, offered)),
         },
       };
     case "tools/call": {
@@ -699,13 +765,93 @@ const CORS: Record<string, string> = {
   "access-control-expose-headers": "mcp-session-id",
 };
 
+// How a tool is listed: only the "open to" values this instance offers (when it said which).
+function toolListing({ name, description, inputSchema }: Tool, offered?: readonly OpenTo[]) {
+  if (!offered) return { name, description, inputSchema };
+  const plain = isPlain(offered);
+  if (plain) description = PLAIN_LIKE_DESCRIPTIONS[name] ?? withoutIntimateWords(description);
+  // When massage_tantra is not offered its explanation goes too, wherever a description has it.
+  const hideMassage = !offered.includes("massage_tantra");
+  const withoutMassage = (text: string) =>
+    text
+      .replace(
+        / ?Any profile, single, couple or group, may also choose massage_tantra[^]*?chose it too\./,
+        "",
+      )
+      .replace(/massage_tantra is "[^"]*": any profile may choose it\. ?/, "")
+      .replace(
+        / ?massage_tantra means "[^"]*"[^;]*; it matches only profiles that chose it too\./,
+        "",
+      )
+      .replace(MASSAGE_TANTRA_NOTE, "")
+      .replace(/ {2,}/g, " ")
+      .trim();
+  const narrow = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(narrow);
+    if (typeof node !== "object" || node === null) return node;
+    return Object.fromEntries(
+      Object.entries(node)
+        .map(([k, v]) => [
+          k,
+          k === "enum" && v === openTo.enum
+            ? openTo.enum.filter((o) => offered.includes(o as OpenTo))
+            : k === "description" && typeof v === "string"
+              ? hideMassage
+                ? withoutMassage(v)
+                : v
+              : narrow(v),
+        ])
+        .filter(([k, v]) => !(k === "description" && v === "")),
+    );
+  };
+  // The per-kind list of values in create_profile's prose is today's full list: when the offered
+  // list is narrower it is replaced by one sentence built from the offered list (appended below).
+  const withoutLists = (text: string) =>
+    text.replace(
+      /open_to must fit the account:[^]*?not only couples or groups\)\./,
+      "open_to must fit the account.",
+    );
+  const schema = narrow(inputSchema) as Record<string, unknown>;
+  if (plain) {
+    const clean = (node: unknown): unknown => {
+      if (Array.isArray(node)) return node.map(clean);
+      if (typeof node !== "object" || node === null) return node;
+      return Object.fromEntries(
+        Object.entries(node).map(([k, v]) => [
+          k,
+          k === "description" && typeof v === "string" ? withoutIntimateWords(v) : clean(v),
+        ]),
+      );
+    };
+    Object.assign(schema, clean(schema));
+    const props = schema["properties"] as Record<string, unknown> | undefined;
+    if (props && name === "change_profile") delete props["intimate"];
+    if (props && name === "send_like")
+      props["kind"] = {
+        type: "string",
+        enum: ["friends"],
+        description: 'What the like means: "friends", the only kind this app has.',
+      };
+  }
+  const mentionsOpenTo = "open_to" in ((schema["properties"] as object | undefined) ?? {});
+  const narrower = (openTo.enum as string[]).some((o) => !offered.includes(o as OpenTo));
+  return {
+    name,
+    description:
+      mentionsOpenTo && narrower
+        ? `${withoutLists(hideMassage ? withoutMassage(description) : description)} This instance offers only these open_to values: ${offered.join(", ")}. Any other value is refused.`
+        : description,
+    inputSchema: schema,
+  };
+}
+
 // `opts.call` is given for a personal key: every tool then runs for that one person on the real
 // street, and the request needs no session of its own.
 export async function mcpHandle(
   method: string,
   sessionHeader: string | null,
   text: string,
-  opts: { call?: ToolCaller } = {},
+  opts: { call?: ToolCaller; offered?: readonly OpenTo[] } = {},
 ): Promise<McpReply> {
   const json = { "content-type": "application/json", "cache-control": "no-store", ...CORS };
   if (method === "OPTIONS") return { status: 204, headers: CORS, body: null };
@@ -767,7 +913,7 @@ export async function mcpHandle(
       replies.push(err(null, -32600, "Invalid request."));
       continue;
     }
-    const r = await handleOne(m, session, isInit ? sessionId : null, caller);
+    const r = await handleOne(m, session, isInit ? sessionId : null, caller, opts.offered);
 
     if (r !== null) replies.push(r);
   }

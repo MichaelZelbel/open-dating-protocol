@@ -1,3 +1,4 @@
+import { ProtocolError } from "@/protocol/rules";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { State } from "@/protocol/types";
 
@@ -73,6 +74,34 @@ describe("the first profile paint and signed-in samples", () => {
       "/images/people/sam-alex.webp",
     );
     expect(getRecord).not.toHaveBeenCalled();
+  });
+
+  it("puts the instance's app_choices on the state, and fails the read when they cannot be read", async () => {
+    const street = { state: { version: 2, households: [], lights: [], knocks: [], mandates: [], activity: [], script: {} }, me: null };
+    const choices = { purpose: "walking", open_to: ["friendship"], purpose_word: "walking partner" };
+    mocks.restoreSpace.mockResolvedValue(null);
+    mocks.call.mockImplementation(async (_rpc, fn) => (fn === "app_choices" ? choices : street));
+    const read = await loadStreet();
+    expect(read.ok && read.state.choices).toEqual(choices);
+
+    mocks.call.mockImplementation(async (_rpc, fn) => {
+      if (fn === "app_choices") throw new Error("down");
+      return street;
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await loadStreet()).ok).toBe(false);
+  });
+
+  it("reads the street as today when the database has no app_choices function yet", async () => {
+    const street = { state: { version: 2, households: [], lights: [], knocks: [], mandates: [], activity: [], script: {} }, me: null };
+    mocks.restoreSpace.mockResolvedValue(null);
+    mocks.call.mockImplementation(async (_rpc, fn) => {
+      if (fn === "app_choices") throw new ProtocolError("function_missing", "missing");
+      return street;
+    });
+    const read = await loadStreet();
+    expect(read.ok).toBe(true);
+    expect(read.ok && read.state.choices).toBeUndefined();
   });
 
   it("uses a viewer-filtered owner projection without fetching its private record in the browser", async () => {

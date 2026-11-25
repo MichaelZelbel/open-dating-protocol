@@ -245,4 +245,14 @@ export type State = {
   /** only in the in-memory demo; the app reads chats from the database apart from the street */
   conversations?: Conversation[];
   messages?: Message[];
+  /** what this instance offers (the database's app_choices); absent means every value */
+  choices?: AppChoices;
+};
+
+/** The instance's purpose setting as the database reports it. */
+export type AppChoices = {
+  purpose: string;
+  open_to: OpenTo[];
+  /** "walking partner" under the walking purpose, else null */
+  purpose_word: string | null;
 };

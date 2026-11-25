@@ -89,9 +89,13 @@ function LightPage() {
   }
   const live = isLive(light, now);
   const fit =
-    mineH && !mine ? fitsViewer(light, owner, mineH, liveLightsOf(state, mineH, now)) : null;
+    mineH && !mine
+      ? fitsViewer(light, owner, mineH, liveLightsOf(state, mineH, now), state.choices?.open_to)
+      : null;
   const kinds =
-    mineH && !mine ? likeKinds(light, owner, mineH, liveLightsOf(state, mineH, now)) : [];
+    mineH && !mine
+      ? likeKinds(light, owner, mineH, liveLightsOf(state, mineH, now), state.choices?.open_to)
+      : [];
   // one fitting kind is the answer; with two, the person chooses
   const chosen = kinds.length === 1 ? kinds[0] : kind;
   const { left, per_day } = me
@@ -170,7 +174,9 @@ function LightPage() {
           ) : owner.sample ? (
             <section className="pl-section" aria-label="Profile media">
               <h2>Gallery</h2>
-              <p className="pl-fine">This gallery could not be loaded right now. Try again later.</p>
+              <p className="pl-fine">
+                This gallery could not be loaded right now. Try again later.
+              </p>
             </section>
           ) : null}
 
@@ -186,12 +192,23 @@ function LightPage() {
         </section>
 
         <aside className="pl-knockbox" aria-labelledby="kh">
-          <h2 id="kh">{owner.odp_imported ? "Shared profile" : owner.sample ? "To meet real people" : "Send a like with a message"}</h2>
+          <h2 id="kh">
+            {owner.odp_imported
+              ? "Shared profile"
+              : owner.sample
+                ? "To meet real people"
+                : "Send a like with a message"}
+          </h2>
           {owner.odp_imported ? (
             <>
-              <p>{owner.example ? "This sample shows how a profile can appear in more than one app." :
-                "You can view this profile here. Likes and messages stay in the app the person uses."}</p>
-              <Link to="/browse" className="pl-btn pl-btn-ghost pl-btn-block">Back to Browse</Link>
+              <p>
+                {owner.example
+                  ? "This sample shows how a profile can appear in more than one app."
+                  : "You can view this profile here. Likes and messages stay in the app the person uses."}
+              </p>
+              <Link to="/browse" className="pl-btn pl-btn-ghost pl-btn-block">
+                Back to Browse
+              </Link>
             </>
           ) : owner.sample ? (
             <>

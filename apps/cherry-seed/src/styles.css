@@ -2410,10 +2410,6 @@ video.pl-media-item {
 .pl-what svg {
   flex: none;
 }
-.pl-tag-founding {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
-}
 .pl-tags {
   display: flex;
   flex-wrap: wrap;
