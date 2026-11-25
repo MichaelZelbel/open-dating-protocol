@@ -1,0 +1,40 @@
+# Laid over deploy/cherry-seed/compose.yaml for one demo instance. The instance keeps its own private
+# `internal` network (only its own gateway answers as supabase.test there), and its gateway and app also join
+# the demo's lab network, an internal network without any route out, so the homes can reach them by name.
+# Nothing is published and no instance service has a route out: `edge` and `warm` are not used, and the functions
+# run from a module cache that run.sh filled before the lab network existed.
+services:
+  kong:
+    ports: !reset []
+    networks: !override
+      internal:
+        aliases: [supabase.test]
+      lab:
+        aliases: ["supabase-${CS_SLUG}.odp.test"]
+  functions:
+    environment:
+      ODP_PROFILE_HOMES: ${CS_PROFILE_HOMES:-}
+    networks: !override
+      internal: {}
+      lab: {}
+    volumes: !override
+      - ./functions-main:/home/deno/functions/main:ro
+      - ../../apps/cherry-seed/supabase/functions/odp-bind:/home/deno/functions/odp-bind:ro
+      - ../../apps/cherry-seed/supabase/functions/odp-managed:/home/deno/functions/odp-managed:ro
+      - ../../apps/cherry-seed/supabase/functions/_shared:/home/deno/functions/_shared:ro
+      - ${ODP_DEMO_DENO_CACHE:?Run demo/run.sh}:/root/.cache/deno
+      - type: bind
+        source: ${CS_STATE_DIR}/tls/ca.pem
+        target: /tls/ca.pem
+        read_only: true
+  app:
+    ports: !reset []
+    networks: !override
+      internal: {}
+      lab:
+        aliases: ["${CS_APP_ID}.odp.test"]
+
+networks:
+  lab:
+    external: true
+    name: ${ODP_DEMO_LAB_NETWORK:?Run demo/run.sh}
