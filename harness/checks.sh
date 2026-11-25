@@ -9,6 +9,31 @@ cd "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/.."
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/odp-checks.XXXXXX")"
 trap 'rm -rf -- "$tmp"' EXIT
 
+run_cherry_seed() (
+  cd apps/cherry-seed || exit
+  if [[ ! -f bun.lock ]]; then
+    printf 'Cherry Seed is missing bun.lock.\n' >&2
+    exit 1
+  fi
+
+  # Bun can run an executable on PATH when a package script is absent.
+  if ! node -e '
+    const script = require("./package.json").scripts?.[process.argv[1]];
+    process.exit(typeof script === "string" && script.trim() ? 0 : 1);
+  ' "$1"; then
+    printf 'Cherry Seed package.json is missing the %s script.\n' "$1" >&2
+    exit 1
+  fi
+
+  local bun=(bun)
+  if ! command -v bun >/dev/null 2>&1; then
+    # The harness host may have Node and npm without a standalone Bun installation.
+    bun=(npx --yes --package=bun@1.4.2 -- bun)
+  fi
+  "${bun[@]}" install --frozen-lockfile --ignore-scripts &&
+    "${bun[@]}" run "$1"
+)
+
 static() {
   bash -n install/install-pds.sh
   bash install/install-pds.sh --help | grep -q 'This does not install Open Dating Protocol'
@@ -55,7 +80,7 @@ static() {
   node deploy/authority-service/examples.mjs --help | grep -q 'no public PLC write'
   # Cherry Seed (apps/cherry-seed/), once the owner's export has arrived
   if [[ -f apps/cherry-seed/package.json ]]; then
-    (cd apps/cherry-seed && npm ci --ignore-scripts && npm run build --if-present)
+    run_cherry_seed build
   fi
   echo "STATIC_STEPS_DONE"
 }
@@ -84,7 +109,7 @@ unit() {
   n="$(printf '%s\n' "$out" | sed -n 's/^Ran \([0-9][0-9]*\) tests\? in .*/\1/p' | tail -1)"
   total=$((total + ${n:-0}))
   if [[ -f apps/cherry-seed/package.json ]]; then
-    out="$(cd apps/cherry-seed && npm ci --ignore-scripts >/dev/null && npm test --if-present 2>&1)" || { printf '%s\n' "$out"; return 1; }
+    out="$(NO_COLOR=1 FORCE_COLOR=0 run_cherry_seed test 2>&1)" || { printf '%s\n' "$out"; return 1; }
     n="$(printf '%s\n' "$out" | sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p; s/^ *Tests  *\([0-9][0-9]*\) passed.*/\1/p' | tail -1)"
     total=$((total + ${n:-0}))
   fi
