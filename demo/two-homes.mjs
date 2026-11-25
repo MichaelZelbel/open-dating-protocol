@@ -10,7 +10,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { api, browse, eventually, householdAbout, link, ownerSession, signUp, syncHomes } from './app-client.mjs'
-import { readInstance, renderEnv } from '../deploy/cherry-seed/lib.mjs'
+import { partnerEntry, readInstance, renderEnv } from '../deploy/cherry-seed/lib.mjs'
 
 // Use the same SDK as the pinned PDS image without installing anything into
 // the isolated network. The image also provides Node's built-in SQLite.
@@ -211,12 +211,9 @@ async function startAuthority(home) {
   const dir = path.join(scratch, home.id)
   fs.mkdirSync(dir)
   const dbPath = path.join(dir, 'admission.sqlite')
-  const partners = Object.fromEntries(apps.map(app => [app.id, {
-    type: 'supabase-adult', name: app.name, origin: app.origin, url: app.apiBase,
-    publicKey: app.anonKey, serviceKey: app.serviceKey,
-    profilePublicJwk: { kty: app.jwk.kty, crv: app.jwk.crv, x: app.jwk.x, y: app.jwk.y, kid: app.jwk.kid },
-    webhook: { url: `${app.apiBase}/functions/v1/odp-bind`, token: app.webhookToken },
-  }]))
+  const partners = Object.fromEntries(apps.map(app => [
+    app.id, partnerEntry({ ...app.env, CS_APP_URL: app.origin, CS_API_URL: app.apiBase }),
+  ]))
   const partnersPath = path.join(dir, 'partners.json')
   fs.writeFileSync(partnersPath, JSON.stringify(partners), { mode: 0o600 })
   const authorityProcess = spawn('node', [path.join(scratch, 'server.mjs')], {
