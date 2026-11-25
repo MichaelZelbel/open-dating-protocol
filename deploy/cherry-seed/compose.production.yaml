@@ -5,7 +5,7 @@
 services:
   auth:
     environment:
-      GOTRUE_MAILER_AUTOCONFIRM: "false"
+      GOTRUE_MAILER_AUTOCONFIRM: ${CS_MAILER_AUTOCONFIRM:-false}
       GOTRUE_SMTP_HOST: ${CS_SMTP_HOST}
       GOTRUE_SMTP_PORT: ${CS_SMTP_PORT}
       GOTRUE_SMTP_USER: ${CS_SMTP_USER}

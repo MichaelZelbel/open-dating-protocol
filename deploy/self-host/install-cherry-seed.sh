@@ -42,6 +42,10 @@ Unattended runs pass the same answers as flags or CHERRY_SEED_* environment vari
   --server-ip IP        this server's public address, when it cannot be detected
   --non-interactive     never ask; fail listing every missing answer
   --skip-dns-check  --skip-smtp-check    skip one outside check (not advised)
+  --no-email-confirm    TEST SWITCH: confirm every sign-up at once, without mail, so the installed instance can be tried
+                        with no mail account that works. Refused for a real domain (anything but a name ending in
+                        .test, .example, .invalid, .localhost, .local or .internal, or example.com/.net/.org) unless
+                        --allow-real-domain is also given. Never saved: a rerun without it requires confirmation again.
   --dry-run             print every step, file and command, with secrets as placeholders; change nothing
 
 Answers are saved to /etc/cherry-seed/<name>.env (mode 600); running the command again reuses them, keeps
@@ -62,6 +66,7 @@ for name in CHERRY_SEED_NAME CHERRY_SEED_LOOK CHERRY_SEED_PURPOSE CHERRY_SEED_DO
   [[ -z "${!name:-}" ]] || given[$name]="${!name}"
 done
 dry_run=false non_interactive=false print_key_once=false skip_dns=false skip_smtp=false
+no_email_confirm=false allow_real_domain=false
 while (($#)); do
   flag="$1"
   value_flag() { [[ -n "$2" ]] || die "Missing value for $flag." 2; given[$1]="$2"; }
@@ -86,6 +91,8 @@ while (($#)); do
     --server-ip) value_flag CHERRY_SEED_SERVER_IP "${2:-}"; shift 2 ;;
     --print-recovery-key-once) print_key_once=true; shift ;;
     --non-interactive|--yes|-y) non_interactive=true; shift ;;
+    --no-email-confirm) no_email_confirm=true; shift ;;
+    --allow-real-domain) allow_real_domain=true; shift ;;
     --skip-dns-check) skip_dns=true; shift ;;
     --skip-smtp-check) skip_smtp=true; shift ;;
     --dry-run) dry_run=true; shift ;;
@@ -242,6 +249,12 @@ fi
 [[ -z "${CHERRY_SEED_RECOVERY_DID:-}" || "$CHERRY_SEED_RECOVERY_DID" =~ ^did:key:z[A-Za-z0-9]{20,}$ ]] ||
   die 'Use a real public did:key recovery DID.' 2
 
+# Anyone can sign up to an instance that confirms addresses without mail, so a real domain needs a second, deliberate flag.
+test_domain_re='(^|\.)(example\.(com|net|org)|[a-z0-9-]+\.(test|example|invalid|localhost|local|internal))$'
+if $no_email_confirm && ! $allow_real_domain && ! [[ "$CHERRY_SEED_DOMAIN" =~ $test_domain_re ]]; then
+  die "--no-email-confirm lets anyone sign up with any address, unconfirmed. $CHERRY_SEED_DOMAIN looks like a real domain: use a test name (ending in .test, e.g. dates.example.test), or add --allow-real-domain if you mean it." 2
+fi
+
 # A home run by someone else would need an age-check endpoint the app does not have.
 on_this_server=false
 if [[ -f "$home_config/pds.env" && "$(sed -n 's/^PDS_HOSTNAME=//p' "$home_config/pds.env")" == "$CHERRY_SEED_HOME_PDS_HOST" ]]; then
@@ -264,6 +277,7 @@ if $dry_run; then
   echo "  app \"$name\" (slug $slug, id $CHERRY_SEED_APP_ID) at https://$CHERRY_SEED_DOMAIN, API at https://api.$CHERRY_SEED_DOMAIN"
   echo "  home: $CHERRY_SEED_HOME ($CHERRY_SEED_HOME_PDS_HOST, $CHERRY_SEED_HOME_ACCOUNTS_HOST)"
   echo "  sender of sign-up mail: $CHERRY_SEED_EMAIL_FROM"
+  if $no_email_confirm; then echo '  sign-ups are confirmed without mail (--no-email-confirm)'; fi
   echo "  home components: account server at https://$CHERRY_SEED_HOME_PDS_HOST, Space authority, admission service at https://$CHERRY_SEED_HOME_ACCOUNTS_HOST"
   echo '  HTTPS certificates (Let'"'"'s Encrypt, requested by Caddy on the first visit), one per host:'
   for cert_host in "$CHERRY_SEED_DOMAIN" "api.$CHERRY_SEED_DOMAIN" "$CHERRY_SEED_HOME_PDS_HOST" "$CHERRY_SEED_HOME_ACCOUNTS_HOST"; do
@@ -326,9 +340,13 @@ run bash "$self_host/install-prerequisites.sh"
 step "Create the instance's secrets in $instance_env if it does not exist (a second run keeps them), then set the public addresses and the mail account."
 lib=(node "$cherry/lib.mjs")
 production_args=(--domain "$CHERRY_SEED_DOMAIN" --email-from "$CHERRY_SEED_EMAIL_FROM")
+if $no_email_confirm; then
+  production_args+=(--no-email-confirm)
+  echo "WARNING: --no-email-confirm is on: sign-ups to $CHERRY_SEED_DOMAIN are confirmed without mail, so anyone can sign up with any address. For testing only." >&2
+fi
 if $dry_run; then
   echo "    $ XDG_STATE_HOME=$(dirname "$state_root") node $cherry/lib.mjs init --name '$name' --app-id $CHERRY_SEED_APP_ID --port $CHERRY_SEED_APP_PORT --api-port $CHERRY_SEED_API_PORT --look $CHERRY_SEED_LOOK --with-home"
-  echo "    $ ODP_SMTP_URL='$redacted_smtp' node $cherry/lib.mjs production $state --domain $CHERRY_SEED_DOMAIN --email-from $CHERRY_SEED_EMAIL_FROM"
+  echo "    $ ODP_SMTP_URL='$redacted_smtp' node $cherry/lib.mjs production $state ${production_args[*]}"
   echo "    file $instance_env (mode 600, owner root): database password, JWT secret, API keys, app signing key, feed and webhook tokens: <generated, never printed>"
 else
   install -d -m 0700 "$state_root"
@@ -395,7 +413,7 @@ home_settings_args=(--home-name "$CHERRY_SEED_HOME_NAME" --home-pds-host "$CHERR
   --home-accounts-host "$CHERRY_SEED_HOME_ACCOUNTS_HOST")
 if $dry_run; then
   printf '    $ ODP_SMTP_URL=%q node %q production %q' "$redacted_smtp" "$cherry/lib.mjs" "$state"
-  printf ' %q' --domain "$CHERRY_SEED_DOMAIN" --email-from "$CHERRY_SEED_EMAIL_FROM" "${home_settings_args[@]}" --space-uri '<Space URI from space.json>'
+  printf ' %q' "${production_args[@]}" "${home_settings_args[@]}" --space-uri '<Space URI from space.json>'
   printf '\n'
 else
   space_uri="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["spaceUri"])' "$home_config/space.json")"

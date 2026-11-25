@@ -97,6 +97,13 @@ test('a production instance gets public addresses, mail and a home, and keeps ev
   assert.throws(() => productionSettings(values, { domain: 'd.example.org', smtpUrl: 'http://x/', emailFrom: 'a@b.co' }), /ODP_SMTP_URL/)
 })
 
+test('sign-ups need mail confirmation unless the test switch is given', () => {
+  const args = { domain: 'd.example.test', smtpUrl: 'smtps://u:p@h:465/', emailFrom: 'a@example.org' }
+  const values = instance(true)
+  assert.equal(productionSettings(values, args).CS_MAILER_AUTOCONFIRM, 'false')
+  assert.equal(productionSettings(values, { ...args, noEmailConfirm: true }).CS_MAILER_AUTOCONFIRM, 'true')
+})
+
 test("the home's entry for the app uses the supabase adapter with the app's public addresses", () => {
   const values = { ...instance(true), ...productionSettings(instance(true), { domain: 'dates.example.org', smtpUrl: 'smtps://u:p@h:465/', emailFrom: 'a@example.org' }) }
   const entry = partnerEntry(values)
@@ -138,5 +145,9 @@ test('production takes the mail account from ODP_SMTP_URL and refuses it on the 
     assert.equal(readInstance(dir).CS_SMTP_PASS, 'p@ss')
     assert.match(cli([...args, '--smtp-url', 'smtps://u:p@h/']).stderr, /ODP_SMTP_URL/)
     assert.match(cli(args).stderr, /ODP_SMTP_URL/)
+    assert.equal(readInstance(dir).CS_MAILER_AUTOCONFIRM, 'false')
+    const switched = cli([...args, '--no-email-confirm'], { ODP_SMTP_URL: 'smtps://u:p@mail.example.org:465/' })
+    assert.equal(switched.status, 0, switched.stderr)
+    assert.equal(readInstance(dir).CS_MAILER_AUTOCONFIRM, 'true')
   })
 })
