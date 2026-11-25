@@ -9,12 +9,12 @@ x-pds: &pds
     PDS_CRAWLERS: ""
     PDS_DATA_DIRECTORY: /app/data
     PDS_BLOBSTORE_DISK_LOCATION: /app/data/blocks
-    NODE_EXTRA_CA_CERTS: /demo-tls/cert.pem
+    NODE_EXTRA_CA_CERTS: /demo-tls/ca.pem
 
 x-cert: &cert
   type: bind
-  source: ${ODP_DEMO_TLS_DIR:?Run demo/run.sh}/cert.pem
-  target: /demo-tls/cert.pem
+  source: ${ODP_DEMO_TLS_DIR:?Run demo/run.sh}/ca.pem
+  target: /demo-tls/ca.pem
   read_only: true
 
 services:
@@ -72,7 +72,7 @@ services:
     image: ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741
     entrypoint: [node, /code/demo/two-homes.mjs]
     environment:
-      NODE_EXTRA_CA_CERTS: /demo-tls/cert.pem
+      NODE_EXTRA_CA_CERTS: /demo-tls/ca.pem
       ODP_DEMO_ADMIN_A: ${ODP_DEMO_ADMIN_A:?Run demo/run.sh}
       ODP_DEMO_ADMIN_B: ${ODP_DEMO_ADMIN_B:?Run demo/run.sh}
     networks:
@@ -82,9 +82,15 @@ services:
       - ..:/code:ro
       - *cert
       - type: bind
+        source: ${ODP_DEMO_TLS_DIR:?Run demo/run.sh}/cert.pem
+        target: /demo-tls/cert.pem
+        read_only: true
+      - type: bind
         source: ${ODP_DEMO_TLS_DIR:?Run demo/run.sh}/key.pem
         target: /demo-tls/key.pem
         read_only: true
+      - ${ODP_DEMO_STATE_DIR:?Run demo/run.sh}:/state
+      - ${ODP_DEMO_HANDSHAKE_DIR:?Run demo/run.sh}:/handshake
 
 networks:
   default:
