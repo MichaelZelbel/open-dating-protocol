@@ -230,8 +230,8 @@ services:
     depends_on:
       pg: { condition: service_healthy }
     environment:
-      DB_CREDS_JSON: '{"username":"plc","password":"${CS_PLC_PG_PASSWORD}","host":"pg","port":"5432","database":"plc"}'
-      DB_MIGRATE_CREDS_JSON: '{"username":"plc","password":"${CS_PLC_PG_PASSWORD}","host":"pg","port":"5432","database":"plc"}'
+      DB_CREDS_JSON: '{"username":"plc","password":"${CS_PLC_PG_PASSWORD:-}","host":"pg","port":"5432","database":"plc"}'
+      DB_MIGRATE_CREDS_JSON: '{"username":"plc","password":"${CS_PLC_PG_PASSWORD:-}","host":"pg","port":"5432","database":"plc"}'
       ENABLE_MIGRATIONS: "true"
       OTEL_SDK_DISABLED: "true"
       PORT: "3000"
@@ -252,10 +252,11 @@ services:
       PDS_DATA_DIRECTORY: /app/data
       PDS_BLOBSTORE_DISK_LOCATION: /app/data/blocks
       NODE_EXTRA_CA_CERTS: /tls/ca.pem
-      PDS_HOSTNAME: pds.${CS_SLUG}.odp.test
+      PDS_HOSTNAME: pds.${CS_SLUG}.localhost:${CS_HOME_PORT:-9443}
+      PDS_SERVICE_HANDLE_DOMAINS: .pds.${CS_SLUG}.odp.test
       PDS_JWT_SECRET: ${CS_PDS_JWT_SECRET:-}
-      PDS_ADMIN_PASSWORD: ${CS_PDS_ADMIN_PASSWORD}
-      PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: ${CS_PDS_PLC_KEY}
+      PDS_ADMIN_PASSWORD: ${CS_PDS_ADMIN_PASSWORD:-}
+      PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: ${CS_PDS_PLC_KEY:-}
     volumes:
       - pds-data:/app/data
       - ${CS_STATE_DIR}/tls/ca.pem:/tls/ca.pem:ro
@@ -271,6 +272,7 @@ services:
     environment:
       NODE_EXTRA_CA_CERTS: /tls/ca.pem
       CS_SLUG: ${CS_SLUG}
+      CS_HOME_PORT: ${CS_HOME_PORT:-9443}
       CS_APP_ID: ${CS_APP_ID}
       CS_NAME: ${CS_NAME}
       CS_SPACE_PASSWORD: ${CS_SPACE_PASSWORD:-}
@@ -294,7 +296,31 @@ services:
       retries: 100
     networks:
       internal:
-        aliases: ["pds.${CS_SLUG}.odp.test", "accounts.${CS_SLUG}.odp.test"]
+        aliases: ["pds.${CS_SLUG}.localhost", "accounts.${CS_SLUG}.localhost"]
+
+  # Publishes the home on 127.0.0.1:${CS_HOME_PORT} (an unprivileged port) so a browser can reach its two names. A plain TCP forwarder: the
+  # home still presents the lab certificate, and `home` itself stays off the outside network.
+  home-edge:
+    profiles: [home]
+    image: *pds-image
+    entrypoint:
+      - node
+      - -e
+      - |
+        require('node:net').createServer((client) => {
+          const home = require('node:net').connect(Number(process.env.CS_HOME_PORT), 'home')
+          client.on('error', () => home.destroy()); home.on('error', () => client.destroy())
+          client.pipe(home).pipe(client)
+        }).listen(Number(process.env.CS_HOME_PORT), '0.0.0.0')
+    environment:
+      CS_HOME_PORT: ${CS_HOME_PORT:-9443}
+    depends_on:
+      home: { condition: service_healthy }
+    ports:
+      - 127.0.0.1:${CS_HOME_PORT:-9443}:${CS_HOME_PORT:-9443}/tcp
+    networks:
+      internal: {}
+      edge: {}
 
   migrate:
     build:

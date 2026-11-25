@@ -93,6 +93,9 @@ setfacl -m u:odp-admission:--x "$DATA"
 if [[ -f "$CONFIG/partners.json" ]]; then
   [[ "$(stat -c %a "$CONFIG/partners.json")" == 600 ]] || { echo 'partners.json must be mode 600' >&2; exit 1; }
   install -m 0600 -o odp-admission -g odp-admission "$CONFIG/partners.json" "$DATA/admission/partners.json"
+elif [[ -e "$DATA/admission/partners.json" ]]; then
+  echo "A partners file is installed at the data folder but $CONFIG/partners.json is missing; restore it or remove the installed copy on purpose." >&2
+  exit 1
 fi
 if [[ -f "$CONFIG/cherishly-feed-token" ]]; then
   install -m 0600 -o odp-admission -g odp-admission "$CONFIG/cherishly-feed-token" "$DATA/admission/cherishly-feed-token"

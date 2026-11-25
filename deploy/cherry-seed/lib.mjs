@@ -64,7 +64,7 @@ export function appKeyPair() {
   }
 }
 
-export function generateInstance({ name, slug, appId, appPort, apiPort, withHome, look = 'cherry-seed' }) {
+export function generateInstance({ name, slug, appId, appPort, apiPort, homePort = 9443, withHome, look = 'cherry-seed' }) {
   const jwtSecret = hex(32)
   const keys = appKeyPair()
   const values = {
@@ -86,6 +86,7 @@ export function generateInstance({ name, slug, appId, appPort, apiPort, withHome
     Object.assign(values, {
       CS_APP_JWK: JSON.stringify(keys.privateJwk),
       CS_APP_PUBLIC_JWK: JSON.stringify(keys.publicJwk),
+      CS_HOME_PORT: String(homePort),
       CS_FEED_TOKEN: token(),
       CS_WEBHOOK_TOKEN: token(),
       CS_MANAGED_KEY: randomBytes(32).toString('base64'),
@@ -126,15 +127,18 @@ export function readInstance(dir) {
  * (the closed network's private names) and ODP_HOMES with this one home as the primary and no backup.
  */
 export function homeSettings(values, spaceUri) {
-  const host = `pds.${values.CS_SLUG}.odp.test`
+  // Service names end in .localhost so a browser resolves them to loopback; atproto refuses that
+  // ending for handles, which keep the .odp.test domain.
+  const port = values.CS_HOME_PORT ?? '9443'
+  const pdsHost = `pds.${values.CS_SLUG}.localhost:${port}`
   return {
     CS_LAB_MODE: 'true',
     CS_HOMES: JSON.stringify({
       primary: 'local',
       defaultBackup: null,
       homes: [{
-        id: 'local', name: 'Local home', pdsUrl: `https://${host}`, handleDomain: host, backup: false,
-        accountsUrl: `https://accounts.${values.CS_SLUG}.odp.test`, spaceUri, appJwk: JSON.parse(values.CS_APP_JWK),
+        id: 'local', name: 'Local home', pdsUrl: `https://${pdsHost}`, handleDomain: `pds.${values.CS_SLUG}.odp.test`, backup: false,
+        accountsUrl: `https://accounts.${values.CS_SLUG}.localhost:${port}`, spaceUri, appJwk: JSON.parse(values.CS_APP_JWK),
       }],
     }),
   }
@@ -202,7 +206,7 @@ export function partnerEntry(values) {
 }
 
 function options(argv) {
-  const known = new Set(['name', 'app-id', 'port', 'api-port', 'with-home', 'look', 'no-email-confirm'])
+  const known = new Set(['name', 'app-id', 'port', 'api-port', 'home-port', 'with-home', 'look', 'no-email-confirm'])
   const flags = new Set(['with-home', 'no-email-confirm'])
   const result = {}
   for (let index = 0; index < argv.length; index += 1) {
@@ -269,6 +273,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         appId: validateAppId(given['app-id'] ?? slug),
         appPort: validatePort(given.port, '--port'),
         apiPort: validatePort(given['api-port'], '--api-port'),
+        homePort: given['home-port'] === undefined ? 9443 : validatePort(given['home-port'], '--home-port'),
         withHome: Boolean(given['with-home']),
         look: validateLook(given.look ?? 'cherry-seed'),
       }))

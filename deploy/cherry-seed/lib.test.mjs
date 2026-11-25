@@ -62,7 +62,9 @@ test('home settings exist only with a home, and the tokens fit what the function
   assert.notEqual(token(), token())
   const settings = homeSettings(values, 'at://did:plc:abcdefghijklmnopqrstuvwx/space/com.opendatingprotocol.datingSpace/main')
   const home = JSON.parse(settings.CS_HOMES).homes[0]
-  assert.equal(home.pdsUrl, 'https://pds.cherry-seed.odp.test')
+  assert.equal(home.pdsUrl, 'https://pds.cherry-seed.localhost:9443')
+  assert.equal(home.accountsUrl, 'https://accounts.cherry-seed.localhost:9443')
+  assert.equal(home.handleDomain, 'pds.cherry-seed.odp.test')
   assert.deepEqual(home.appJwk, JSON.parse(values.CS_APP_JWK))
   assert.equal(settings.CS_LAB_MODE, 'true')
 })

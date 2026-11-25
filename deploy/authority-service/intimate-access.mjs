@@ -20,9 +20,10 @@ export function intimateSpaceOwner(spaceUri) {
 
 export function intimateManager(origin) {
   const host = new URL(origin)
-  if (host.protocol !== 'https:' || host.port || host.username || host.password ||
+  if (host.protocol !== 'https:' || host.username || host.password ||
       host.href !== `${host.origin}/`) throw Error('The ODP managing app needs a public HTTPS origin')
-  const did = `did:web:${host.hostname}`
+  // did:web writes a port as %3A (a lab home on an unprivileged port); production origins have none.
+  const did = `did:web:${host.hostname}${host.port ? `%3A${host.port}` : ''}`
   return {
     ref: `${did}#odp-intimate`,
     document: {

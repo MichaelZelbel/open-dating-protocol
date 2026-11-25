@@ -17,6 +17,22 @@ test('every image is pinned by digest, or built here from pinned sources', () =>
   assert.ok(!lines.some((line) => /:latest\b/.test(line)))
 })
 
+test('the home-only secrets are interpolated with a default, so a run without a home prints no warning', () => {
+  for (const name of ['CS_PLC_PG_PASSWORD', 'CS_PDS_ADMIN_PASSWORD', 'CS_PDS_PLC_KEY']) {
+    const uses = lines.join('\n').match(new RegExp(`\\$\\{${name}[^}]*\\}`, 'g')) ?? []
+    assert.ok(uses.length > 0, name)
+    for (const use of uses) assert.equal(use, `\${${name}:-}`)
+  }
+})
+
+test('up.sh recreates the functions after home-settings, before the final wait', () => {
+  const up = fs.readFileSync(new URL('./up.sh', import.meta.url), 'utf8').split('\n')
+  const settings = up.findIndex((line) => line.includes('home-settings "$state_dir"'))
+  const recreate = up.findIndex((line, index) => index > settings && line.includes('up --no-start'))
+  const final = up.findIndex((line) => line.includes('up --detach --wait --wait-timeout 600 >/dev/null'))
+  assert.ok(settings > 0 && recreate > settings && final > recreate)
+})
+
 test('every published port is bound to 127.0.0.1', () => {
   const ports = []
   lines.forEach((line, index) => {
@@ -26,6 +42,8 @@ test('every published port is bound to 127.0.0.1', () => {
       ports.push(next.trim().slice(2))
     }
   })
-  assert.equal(ports.length, 2)
+  // The app, the API, and the home's edge port (profile `home`): a browser can reach the home only there.
+  assert.equal(ports.length, 3)
   for (const port of ports) assert.match(port, /^127\.0\.0\.1:/, port)
+  assert.ok(ports.includes('127.0.0.1:${CS_HOME_PORT:-9443}:${CS_HOME_PORT:-9443}/tcp'))
 })

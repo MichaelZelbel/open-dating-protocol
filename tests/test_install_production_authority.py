@@ -42,6 +42,11 @@ class ProductionAuthorityInstallerTests(unittest.TestCase):
     def test_shell_syntax(self):
         subprocess.run(['bash', '-n', str(INSTALLER)], check=True)
 
+    def test_a_stale_installed_partners_file_is_refused(self):
+        text = installer_text()
+        self.assertGreater(text.index('elif [[ -e "$DATA/admission/partners.json" ]]'), text.index('"$DATA/admission/partners.json"\n'))
+        self.assertIn('is missing; restore it or remove the installed copy on purpose.', text)
+
     def test_installs_the_snippet_as_the_persistent_source(self):
         text = installer_text()
         # $PDS is the path the drop-in and the adapter both read from.

@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { P256Keypair } from '@atproto/crypto'
 import { createSpaceSigHeaders, isP256DidKey, parseSpaceToken, verifySpaceToken, spaceHostAud } from '@atproto/space'
-import { feedTokenPolicy, loadApps, notifyWebhooks, originPolicy } from './apps-config.mjs'
+import { feedTokenPolicy, loadApps, notifyWebhooks, originPolicy, readPartnersFile } from './apps-config.mjs'
 import { membershipStore } from './membership-store.mjs'
 import { ownerProfileSpace, profileAppRegistry, profileDirectory, ProfileDirectoryError, resolveProfileSharing } from './profile-directory.mjs'
 import { checkIntimateAccess, intimateAccessMethod, intimateAccessReplayStore, intimateManager, intimateSpaceOwner, IntimateAccessError } from './intimate-access.mjs'
@@ -41,7 +41,7 @@ if(config.labWriterPds && !(process.env.ODP_ALLOW_LOCAL_PLC==='true' &&
   throw Error('A writer PDS override is only allowed in the isolated local lab')
 }
 const {partners,defaultAppId,webhooks}=loadApps({env:process.env,
-  partnersJson:fs.existsSync(config.partnersFile)?fs.readFileSync(config.partnersFile,'utf8'):undefined})
+  partnersJson:readPartnersFile({file:config.partnersFile,explicit:Boolean(process.env.ODP_PARTNERS_FILE),fs})})
 
 const db = new DatabaseSync(config.db)
 db.exec(`CREATE TABLE IF NOT EXISTS issuances (sub TEXT NOT NULL, issued_at INTEGER NOT NULL);

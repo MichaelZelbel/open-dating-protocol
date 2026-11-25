@@ -39,6 +39,9 @@ test('the owner URI and public managing service identify a single private revisi
   assert.equal(manager.ref, 'did:web:accounts.example.net#odp-intimate')
   assert.equal(manager.document.service[0].serviceEndpoint, origin)
   assert.throws(() => intimateManager('http://accounts.example.net'))
+  const lab = intimateManager('https://accounts.lab.localhost:9443')
+  assert.equal(lab.ref, 'did:web:accounts.lab.localhost%3A9443#odp-intimate')
+  assert.equal(lab.document.service[0].serviceEndpoint, 'https://accounts.lab.localhost:9443')
 })
 
 test('actual AT keys can sign a fresh proof only for their own Space and this service', async () => {

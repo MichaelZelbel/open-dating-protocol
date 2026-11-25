@@ -8,7 +8,8 @@ Usage: bash deploy/cherry-seed/up.sh [--with-home] [--name NAME] [--port PORT] [
 
 Starts one Cherry Seed instance in Docker: a trimmed Supabase (db, auth, rest, kong, functions,
 storage), the migrations, and the app. Only two ports are published, both on 127.0.0.1 (loopback):
-the app (--port, default the first free one from 3000) and the API (--api-port, from 54321).
+the app (--port, default the first free one from 3000) and the API (--api-port, from 54321); with
+--with-home a third, 127.0.0.1:9443 or the next free port, lets a browser reach the home.
 Nothing else is reachable from outside and no secret is printed. Ready means the app answers.
 
   --name NAME     the instance and the app's displayed name (default "Cherry Seed"); a second
@@ -69,13 +70,14 @@ free_port() {
 claimed_ports() {
   local file
   for file in "${XDG_STATE_HOME:-$HOME/.local/state}"/cherry-seed/*/instance.env; do
-    [[ -e "$file" ]] && sed -n "s/^CS_\(APP\|API\)_PORT='\(.*\)'$/\2/p" "$file"
+    [[ -e "$file" ]] && sed -n "s/^CS_\(APP\|API\|HOME\)_PORT='\(.*\)'$/\2/p" "$file"
   done
 }
 
 state_dir="$("${lib[@]}" init --name "$name" \
   --port "${port:-$(free_port 3000 $(claimed_ports))}" \
   --api-port "${api_port:-$(free_port 54321 $(claimed_ports))}" \
+  $([[ "$with_home" == true ]] && echo --home-port "$(free_port 9443 $(claimed_ports))") \
   ${app_id:+--app-id "$app_id"} ${look:+--look "$look"} \
   $([[ "$no_confirm" == true ]] && echo --no-email-confirm) \
   $([[ "$with_home" == true ]] && echo --with-home))"
@@ -104,7 +106,7 @@ fi
 
 api_port="$(setting CS_API_PORT)"
 app_port="$(setting CS_APP_PORT)"
-for published in "$api_port" "$app_port"; do
+for published in "$api_port" "$app_port" $([[ "$(setting CS_WITH_HOME)" == true ]] && setting CS_HOME_PORT); do
   if [[ "$(free_port "$published")" != "$published" ]]; then
     echo "Port $published is taken; choose another with --port or --api-port." >&2
     exit 1
@@ -113,7 +115,7 @@ done
 
 if [[ ! -s "$state_dir/tls/cert.pem" ]]; then
   mkdir -p "$state_dir/tls"
-  sans="DNS:supabase.test,DNS:accounts.$slug.odp.test,DNS:pds.$slug.odp.test,DNS:$(setting CS_APP_ID).odp.test"
+  sans="DNS:supabase.test,DNS:accounts.$slug.odp.test,DNS:pds.$slug.odp.test,DNS:accounts.$slug.localhost,DNS:pds.$slug.localhost,DNS:$(setting CS_APP_ID).odp.test"
   # The functions' TLS client refuses a certificate that is both CA and server, so a one-use CA signs the
   # server certificate; ca.pem is what the containers trust, and the CA key is deleted at once.
   tls="$state_dir/tls"
@@ -150,6 +152,8 @@ if [[ "$(setting CS_WITH_HOME)" == true ]]; then
     fail_closed 'The home did not become ready.'
   space_uri="$("${compose[@]}" "${profiles[@]}" exec -T home cat /home-data/space.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).spaceUri')"
   "${lib[@]}" home-settings "$state_dir" "$space_uri"
+  # home-settings changed what the functions are configured with; recreate them now, not during the final wait.
+  "${compose[@]}" "${profiles[@]}" up --no-start >/dev/null
 fi
 
 echo "Starting \"$name\"..."

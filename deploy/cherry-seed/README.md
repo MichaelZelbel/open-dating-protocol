@@ -49,12 +49,12 @@ node deploy/cherry-seed/check.mjs --name "Cherry Seed"
 
 `--with-home` also starts a small Open Dating home on the same private network: a PDS and its PLC directory
 (the images and the PLC build the two-home demo uses), and a `home` container that answers for
-`pds.<slug>.odp.test` and `accounts.<slug>.odp.test` over the instance's lab certificate, runs the
+`pds.<slug>.localhost` and `accounts.<slug>.localhost` over the instance's lab certificate, runs the
 [authority service](../authority-service) for this one app, and loads three fictional example profiles into the
 PDS. The app's functions are given that home as their primary home, so members' profiles live in the home and
 never in the app's database; `check.mjs` reads the examples back from the PDS (without changing them) and looks for them in the database.
-The instance's private network is the only way to those names: they resolve nowhere else, and nothing reaches a
-live home or `accounts.opendatingprotocol.com`. The examples are in the home only; they are not published to the
+The names resolve to your own machine only (`*.localhost`) and to the instance's private network; nothing reaches a
+live home or `accounts.opendatingprotocol.com`. Members' handles end in `.pds.<slug>.odp.test`, because atproto refuses `.localhost` for handles. The examples are in the home only; they are not published to the
 app's directory, which members do through their own sign-in. An instance made without `--with-home` stays
 without a home; remove it with `down.sh` first to add one.
 
@@ -62,12 +62,22 @@ without a home; remove it with `down.sh` first to add one.
 profile each read back, Browse, like, match, chat) and deletes them. That walk writes the test profiles through the
 app's database functions; the leg through a member's own sign-in at the home (the browser's) is not driven by the check.
 
+### Browsing the home
+
+The home is published on `127.0.0.1:<home port>` (9443, or the next free port; `CS_HOME_PORT` in the instance's
+`instance.env`), so a browser opens `https://pds.<slug>.localhost:<home port>` and
+`https://accounts.<slug>.localhost:<home port>`. They present the instance's lab certificate, so trust its CA once, in the
+browser or the operating system: `${XDG_STATE_HOME:-~/.local/state}/cherry-seed/<slug>/tls/ca.pem` (a 30-day CA
+made for this instance whose key is deleted at once). Each instance gets its own
+home port, an unprivileged one, so rootless Docker works. An instance
+made before this change keeps its old certificate and names: remove it with `down.sh` and start it again.
+
 ## What is reachable and what is kept
 
-- Only two ports are published, both on `127.0.0.1`: the app and the API. The database and every other service
-  have no published port.
+- Only two ports are published, both on `127.0.0.1`: the app and the API; with `--with-home` also `127.0.0.1:<home port>`
+  for the home. The database and every other service have no published port.
 - All services run on an `internal` Docker network with no route out, so none of them can contact a live
-  server. The app and the gateway also join one ordinary network, which exists only to publish those two ports.
+  server. The app and the gateway also join one ordinary network, which exists only to publish those ports.
   The functions get a network for the first minute so they can download their modules, and `up.sh` then
   disconnects it; `check.mjs` verifies both.
 - Secrets (database password, JWT secret, the signed API keys) are generated on your machine by `lib.mjs` and kept
