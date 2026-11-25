@@ -18,10 +18,13 @@ const extensions: Extension[] = Object.keys(found)
 
 export const navLinks = (): NavLink[] => extensions.flatMap((e) => e.nav ?? []);
 
+export const footerLinks = (): NavLink[] => extensions.flatMap((e) => e.footerLinks ?? []);
+
 export const isQuietPath = (pathname: string): boolean =>
   extensions.some((e) => e.quietPath?.(pathname));
 
-export const frontSections = (): ComponentType[] => extensions.flatMap((e) => e.frontSections ?? []);
+export const frontSections = (): ComponentType[] =>
+  extensions.flatMap((e) => e.frontSections ?? []);
 
 export const accountSections = (): ComponentType[] =>
   extensions.flatMap((e) => e.accountSections ?? []);

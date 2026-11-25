@@ -49,6 +49,8 @@ export type Preset = {
   backend?: { url: string; publishableKey: string };
   /** Public Turnstile site key of this preset's own backend; open presets have none. */
   turnstileSiteKey?: string;
+  /** Comma list of the providers ("google", "discord") enabled on this preset's own backend; open presets have none. */
+  signInProviders?: string;
   /** "cherishly": the imprint and privacy pages are Cherishly's own; "operator": a short page naming the operator. */
   legal: "cherishly" | "operator";
 };

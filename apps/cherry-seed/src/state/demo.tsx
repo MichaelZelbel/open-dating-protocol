@@ -78,6 +78,23 @@ export function useRequireSignIn(): boolean {
   return ready && Boolean(me);
 }
 
+// Pages an unfinished account may read: the terms have to be readable before they are accepted.
+const OPEN_TO_UNFINISHED = ["/welcome", "/terms", "/privacy", "/impressum", "/cookies"];
+
+// Someone who signed in with a code and has not finished signing up goes to /welcome from any page.
+// Called once by Shell, which wraps every route.
+export function useFinishSignUp(): void {
+  const { ready, me } = useDemo();
+  const navigate = useNavigate();
+  const path = useRouterState({ select: (s) => s.location.href });
+  const unfinished = ready && me !== null && !me.finished;
+  const open = OPEN_TO_UNFINISHED.includes(path.split(/[?#]/)[0] ?? "");
+  useEffect(() => {
+    if (!unfinished || open) return;
+    void navigate({ to: "/welcome", search: { next: path }, replace: true });
+  }, [unfinished, open, navigate, path]);
+}
+
 // The street lives in the database (src/lib/cherishly). The browser keeps a copy of what this
 // person may see, applies an action to it at once (so the screen answers instantly and mistakes are
 // refused before anything is sent), sends the same action to the database, and then takes the

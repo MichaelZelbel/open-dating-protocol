@@ -1,10 +1,11 @@
-import { appName } from "@/config/settings";
+import { appName, PROVIDER_LABEL, type SignInProvider } from "@/config/settings";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Portrait } from "@/components/LightCard";
 import {
   deleteAccount,
   myBlocks,
+  myIdentities,
   myInvites,
   rotateKey,
   setEmailNotifications,
@@ -434,27 +435,37 @@ function AssistantSection({ me, mandate }: { me: Me; mandate: Mandate }) {
       </div>
       <div className="pl-limit">
         <label htmlFor="perday">Most likes per day, you and your assistant together</label>
-        <div className="pl-stepper">
-          <button
-            type="button"
-            className="pl-btn pl-btn-ghost"
-            aria-label="One like fewer per day"
-            onClick={() => run({ type: "setMandate", knocks_per_day: mandate.knocks_per_day - 1 })}
-          >
-            &minus;
-          </button>
+        {mandate.limit_fixed ? (
           <output id="perday" aria-live="polite">
             {mandate.knocks_per_day}
           </output>
-          <button
-            type="button"
-            className="pl-btn pl-btn-ghost"
-            aria-label="One like more per day"
-            onClick={() => run({ type: "setMandate", knocks_per_day: mandate.knocks_per_day + 1 })}
-          >
-            +
-          </button>
-        </div>
+        ) : (
+          <div className="pl-stepper">
+            <button
+              type="button"
+              className="pl-btn pl-btn-ghost"
+              aria-label="One like fewer per day"
+              onClick={() =>
+                run({ type: "setMandate", knocks_per_day: mandate.knocks_per_day - 1 })
+              }
+            >
+              &minus;
+            </button>
+            <output id="perday" aria-live="polite">
+              {mandate.knocks_per_day}
+            </output>
+            <button
+              type="button"
+              className="pl-btn pl-btn-ghost"
+              aria-label="One like more per day"
+              onClick={() =>
+                run({ type: "setMandate", knocks_per_day: mandate.knocks_per_day + 1 })
+              }
+            >
+              +
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="pl-mcp">
@@ -527,6 +538,32 @@ function AssistantSection({ me, mandate }: { me: Me; mandate: Mandate }) {
   );
 }
 
+const SIGN_IN_WAYS: Record<"email" | SignInProvider, { label: string; note?: string }> = {
+  email: { label: "Email", note: "password or a code" },
+  google: { label: PROVIDER_LABEL.google },
+  discord: { label: PROVIDER_LABEL.discord },
+};
+
+function WaysToSignIn({ providers }: { providers: string[] }) {
+  const ways = providers.filter((p): p is keyof typeof SIGN_IN_WAYS => p in SIGN_IN_WAYS);
+  if (!ways.length) return null;
+  return (
+    <>
+      <h3>Ways to sign in</h3>
+      <ul className="pl-plain">
+        {ways.map((p) => (
+          <li key={p}>
+            {SIGN_IN_WAYS[p].label}
+            {SIGN_IN_WAYS[p].note ? (
+              <span className="pl-fine"> ({SIGN_IN_WAYS[p].note})</span>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 export function AccountSection({
   me,
   householdId,
@@ -541,6 +578,10 @@ export function AccountSection({
   const { reload, notify } = useDemo();
   const [emails, setEmails] = useState(me.email_notifications);
   useEffect(() => setEmails(me.email_notifications), [me.email_notifications]);
+  const [identities, setIdentities] = useState<string[]>([]);
+  useEffect(() => {
+    void myIdentities().then(setIdentities);
+  }, []);
   const navigate = useNavigate();
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -561,6 +602,7 @@ export function AccountSection({
       <p className="pl-meta">
         Signed in as {me.name}, {me.email}.
       </p>
+      <WaysToSignIn providers={identities} />
       <div className="pl-switches" id="emails">
         <label className="pl-switch">
           <input

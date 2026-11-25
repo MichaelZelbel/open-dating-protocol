@@ -44,9 +44,10 @@ export function Privacy() {
       <ul>
         <li>your email address, your first name and your age;</li>
         <li>
-          your Cherishly sign-in password as a hash held by Supabase. For a portable account that
-          Cherishly creates for you, we generate its separate password and recovery key, store them
-          encrypted in Supabase, and use them to access the dating profile on your behalf;
+          your Cherishly sign-in password as a hash held by Supabase (or, if you sign in with a code
+          sent by email instead, no password at all). For a portable account that Cherishly creates
+          for you, we generate its separate password and recovery key, store them encrypted in
+          Supabase, and use them to access the dating profile on your behalf;
         </li>
         <li>
           what you share to be matched: what you are (woman, man, non-binary or your own word), who
@@ -131,6 +132,13 @@ export function Privacy() {
         you signed up for. There is no newsletter.
       </p>
       <p>
+        <strong>Google and Discord.</strong> You can sign in with Google or Discord instead of a
+        password. Then Cherishly receives your email address, your name and the provider&apos;s
+        account id for that account. We do not use your picture and post nothing to them, and the
+        provider learns that you signed in to Cherishly. Legal basis: Art. 6 (1) (b) GDPR, as part
+        of the service you signed up for.
+      </p>
+      <p>
         The assistant address (the MCP server at /mcp) acts for you when it is given your key.
         Without a key it keeps a private demo session in the server&rsquo;s memory only, dropped
         after two hours without use.
@@ -194,7 +202,16 @@ export function Privacy() {
         videos selected while making a profile are kept in this browser's IndexedDB until the
         gallery has saved. If you hide lines on a Together Test result, their answers are kept there
         too, under {storageKeyLabel("cherishly-together-hidden")}, so you can show them again; they
-        are never sent.
+        are never sent. If you choose &ldquo;Keep this result&rdquo; while signed out, the result
+        waits there under {storageKeyLabel("cherishly-together-keep")} until you are signed in and
+        save it.
+      </p>
+      <p>
+        The Together Test sends nothing to us until you keep a result with your account. Then we
+        store its answers, which lines you show and which are private, and the name of your link,
+        and nothing else of the test. Anyone with the link sees only the lines you show; private
+        lines are never on it. Stopping sharing hides the page, and deleting the result, or your
+        account, removes it.
       </p>
       <p>
         If you choose &ldquo;Accept all&rdquo; in the cookie banner and our host&rsquo;s visitor

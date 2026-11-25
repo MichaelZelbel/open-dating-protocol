@@ -28,6 +28,8 @@ export type AssistantTool = {
  */
 export type Extension = {
   nav?: NavLink[];
+  /** links in the footer, after Terms */
+  footerLinks?: NavLink[];
   /** pages that load nothing about the visitor, so the bar offers Sign in at once */
   quietPath?: (pathname: string) => boolean;
   /** sections of the front page, between "Every kind of together" and the steps */

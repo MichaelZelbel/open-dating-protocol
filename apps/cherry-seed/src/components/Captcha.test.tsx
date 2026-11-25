@@ -33,6 +33,7 @@ function setKey(key: string) {
     name: "Cherishly",
     mailFrom: "",
     turnstileSiteKey: key,
+    signInProviders: [],
   };
 }
 

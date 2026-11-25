@@ -1,7 +1,7 @@
 // What the app (the people door) asks of its database, from the browser, as the signed-in person.
 // Sign-up and sign-in are Supabase Auth; everything else is a Postgres function that checks the
 // protocol's rules itself (rpc.ts). Every answer is { ok: true, ... } or a refusal in plain words.
-import { appName } from "@/config/settings";
+import { appName, PROVIDER_LABEL, type SignInProvider } from "@/config/settings";
 import { plainText } from "@/lib/plain";
 import {
   LAB_ENABLED,
@@ -36,6 +36,8 @@ export type Me = {
   name: string;
   email: string;
   age: number;
+  /** false until the person has given their name, age and consent (they signed in with a code) */
+  finished: boolean;
   household_id: string | null;
   has_assistant_key: boolean;
   /** emails about knocks, open doors and messages */
@@ -458,6 +460,8 @@ function authFail(
   const code = e?.code ?? "";
   if (code === "invalid_credentials" || m.includes("invalid login"))
     return fail("wrong", "That email and password do not match.");
+  if (code === "otp_expired" || code === "otp_disabled" || m.includes("token has expired"))
+    return fail("bad_code", "That code is wrong or has expired.");
   if (code === "email_not_confirmed" || m.includes("not confirmed"))
     return fail(
       "email_not_confirmed",
@@ -555,6 +559,84 @@ export async function signIn(
   } catch {
     return NETWORK;
   }
+}
+
+/** Sends a six-digit code to the address; a new address gets an unfinished account. */
+export async function requestSignInCode(email: string, captchaToken?: string): Promise<Done> {
+  try {
+    const { error } = await db().auth.signInWithOtp({
+      email: email.trim().toLowerCase(),
+      options: { shouldCreateUser: true, ...(captchaToken ? { captchaToken } : {}) },
+    });
+    return error ? authFail(error) : { ok: true };
+  } catch {
+    return NETWORK;
+  }
+}
+
+/** Signs in with the code from the email; spaces in it are fine. */
+export async function verifySignInCode(email: string, code: string): Promise<Done> {
+  const token = code.replace(/\s/g, "");
+  if (!/^\d{6}$/.test(token)) return fail("bad_code", "The code has 6 digits.");
+  try {
+    const { error } = await db().auth.verifyOtp({
+      email: email.trim().toLowerCase(),
+      token,
+      type: "email",
+    });
+    if (!error) return { ok: true };
+    return error.status === 429
+      ? authFail(error)
+      : fail("bad_code", "That code is wrong or has expired.");
+  } catch {
+    return NETWORK;
+  }
+}
+
+/** Leaves for the provider's own page; it comes back to /signin on this site, with the session or an error. */
+export async function signInWithProvider(provider: SignInProvider, next: string): Promise<Done> {
+  const back =
+    next.startsWith("/") && !next.startsWith("//") ? `?next=${encodeURIComponent(next)}` : "";
+  const failed = fail(
+    "provider_failed",
+    `We could not reach ${PROVIDER_LABEL[provider]} just now. Try again, or use your email.`,
+  );
+  try {
+    const { error } = await db().auth.signInWithOAuth({
+      provider,
+      options: { redirectTo: `${origin()}/signin${back}` },
+    });
+    return error ? failed : { ok: true };
+  } catch {
+    return failed;
+  }
+}
+
+/** The providers this login is linked to ("email", "google", ...); empty when they cannot be read. */
+export async function myIdentities(): Promise<string[]> {
+  try {
+    const { data, error } = await db().auth.getUserIdentities();
+    return error || !data ? [] : data.identities.map((i) => i.provider);
+  } catch {
+    return [];
+  }
+}
+
+export type FinishSignUpData = { name: string; age: number; consent: boolean };
+
+/** Gives the details a code sign-in did not bring; the database refuses anything short of an adult's consent. */
+export async function finishSignUp(d: FinishSignUpData): Promise<Done> {
+  const r = await attempt(() =>
+    call(rpc, "finish_sign_up", {
+      p_name: d.name.trim(),
+      p_age: d.age,
+      // giving an age of 18 or more is the confirmation that you are an adult
+      p_adult: true,
+      p_consent: d.consent,
+      p_terms: TERMS_VERSION,
+    }),
+  );
+  return r.ok ? { ok: true } : r;
 }
 
 export async function signOut(): Promise<Done> {

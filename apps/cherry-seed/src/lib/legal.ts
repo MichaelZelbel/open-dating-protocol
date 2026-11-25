@@ -15,7 +15,7 @@ export const OPERATOR = {
 export const LEGAL_UPDATED = "17 November 2026";
 
 /** The privacy policy has its own date, because it changed after the imprint and cookie policy. */
-export const PRIVACY_UPDATED = "24 November 2026";
+export const PRIVACY_UPDATED = "25 November 2026";
 
 /** The version of the terms of use that sign-up records as accepted (a date, as the database expects). */
 export const TERMS_VERSION = "2026-11-23";
