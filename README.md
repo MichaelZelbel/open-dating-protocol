@@ -25,6 +25,7 @@ Two independently operated PDS hosts would give people a choice of where to keep
 - [Media design](spec/MEDIA.md): ordered profile images and short video blobs on the account's PDS, with the limits and client playback work.
 - [Profile Lexicon](lexicons/com/opendatingprotocol/profile.json), [listing Lexicon](lexicons/com/opendatingprotocol/listing.json), and [dating Space type](lexicons/com/opendatingprotocol/datingSpace.json): published under the neutral authority DID. [Single](spec/examples/single-profile.json), [couple](spec/examples/profile.json), [video](spec/examples/video-profile.json), and [listing](spec/examples/listing.json) examples have matching JSON Schemas for design checks.
 - [Complete home installer](deploy/self-host/FULL-HOME.md): fresh server to running home with one command, for people who want to run their own node.
+- [Cherry Seed on one machine](deploy/cherry-seed/README.md): one command starts a runnable Cherry Seed (Supabase backend, app, optional local home) in Docker for a trial, and one command removes it.
 - [Durable self-host setup](deploy/self-host/README.md): the PDS installer and production authority/account-service overlay, with health recovery, backups, neutral mail, a separate reverse proxy, and an optional loader for ten clearly fictional example identities.
 - [Cherishly connection contract](docs/CHERISHLY-SPACES.md): account invitations, membership, Space access and change feed.
 - [Standby homes](docs/STANDBY-HOME.md): a live copy of a member's profile on a second home, and takeover if the primary home is lost.
