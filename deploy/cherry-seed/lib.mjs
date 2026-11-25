@@ -185,11 +185,6 @@ export function productionSettings(values, { domain, smtpUrl, emailFrom, home })
   return settings
 }
 
-/** The apps the home already has, plus this app's entry (replacing its own earlier one). */
-export function mergePartners(current, entry) {
-  return { ...current, ...entry }
-}
-
 /** The home's entry for this app: its `supabase-adult` adapter, key, webhook and the origin it signs in from. */
 export function partnerEntry(values) {
   return {
@@ -252,7 +247,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const [, , , dir, file, currentFile] = process.argv
       const values = readInstance(dir)
       const current = currentFile && fs.existsSync(currentFile) ? JSON.parse(fs.readFileSync(currentFile, 'utf8')) : {}
-      const partners = mergePartners(current, { [values.CS_APP_ID]: partnerEntry(values) })
+      // The apps the home already has, plus this app's entry (replacing its own earlier one).
+      const partners = { ...current, [values.CS_APP_ID]: partnerEntry(values) }
       fs.writeFileSync(`${file}.new`, JSON.stringify(partners, null, 2) + '\n', { mode: 0o600 })
       fs.renameSync(`${file}.new`, file)
       process.exit(0)

@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { generateInstance, homeSettings, mergePartners, parseEnv, partnerEntry, productionSettings, readInstance, renderEnv, signJwt, slugOf, token, validateAppId, validateLook, validatePort, writeInstance } from './lib.mjs'
+import { generateInstance, homeSettings, parseEnv, partnerEntry, productionSettings, readInstance, renderEnv, signJwt, slugOf, token, validateAppId, validateLook, validatePort, writeInstance } from './lib.mjs'
 
 const instance = (withHome) => generateInstance({ name: 'Cherry Seed', slug: 'cherry-seed', appId: 'cherry-seed', appPort: 3000, apiPort: 54321, withHome })
 
@@ -104,12 +104,6 @@ test("the home's entry for the app uses the supabase adapter with the app's publ
   assert.equal(entry.url, 'https://api.dates.example.org')
   assert.equal(entry.origin, 'https://dates.example.org')
   assert.equal(entry.webhook.url, 'https://api.dates.example.org/functions/v1/odp-bind')
-})
-
-test('the home keeps the apps it already has when this app is added or updated', () => {
-  const current = { other: { type: 'supabase-adult', url: 'https://other.example' }, mine: { stale: true } }
-  const merged = mergePartners(current, { mine: { fresh: true } })
-  assert.deepEqual(merged, { other: current.other, mine: { fresh: true } })
 })
 
 const cli = (args, env = {}) => spawnSync(process.execPath, [path.join(import.meta.dirname, 'lib.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, ODP_SMTP_URL: '', ...env } })

@@ -52,7 +52,6 @@ EOF
 
 umask 022
 die() { printf '%s\n' "$1" >&2; exit "${2:-1}"; }
-log() { printf '==> %s\n' "$*"; }
 
 # ---- arguments: flags beat environment variables beat the saved answers --------------------
 declare -A given=()
