@@ -9,7 +9,7 @@ Usage: bash deploy/cherry-seed/up.sh [--with-home] [--name NAME] [--port PORT] [
 Starts one Cherry Seed instance in Docker: a trimmed Supabase (db, auth, rest, kong, functions,
 storage), the migrations, and the app. Only two ports are published, both on 127.0.0.1 (loopback):
 the app (--port, default the first free one from 3000) and the API (--api-port, from 54321); with
---with-home a third, 127.0.0.1:443, lets a browser reach the home.
+--with-home a third, 127.0.0.1:9443 or the next free port, lets a browser reach the home.
 Nothing else is reachable from outside and no secret is printed. Ready means the app answers.
 
   --name NAME     the instance and the app's displayed name (default "Cherry Seed"); a second
@@ -70,13 +70,14 @@ free_port() {
 claimed_ports() {
   local file
   for file in "${XDG_STATE_HOME:-$HOME/.local/state}"/cherry-seed/*/instance.env; do
-    [[ -e "$file" ]] && sed -n "s/^CS_\(APP\|API\)_PORT='\(.*\)'$/\2/p" "$file"
+    [[ -e "$file" ]] && sed -n "s/^CS_\(APP\|API\|HOME\)_PORT='\(.*\)'$/\2/p" "$file"
   done
 }
 
 state_dir="$("${lib[@]}" init --name "$name" \
   --port "${port:-$(free_port 3000 $(claimed_ports))}" \
   --api-port "${api_port:-$(free_port 54321 $(claimed_ports))}" \
+  $([[ "$with_home" == true ]] && echo --home-port "$(free_port 9443 $(claimed_ports))") \
   ${app_id:+--app-id "$app_id"} ${look:+--look "$look"} \
   $([[ "$no_confirm" == true ]] && echo --no-email-confirm) \
   $([[ "$with_home" == true ]] && echo --with-home))"
@@ -105,19 +106,12 @@ fi
 
 api_port="$(setting CS_API_PORT)"
 app_port="$(setting CS_APP_PORT)"
-for published in "$api_port" "$app_port"; do
+for published in "$api_port" "$app_port" $([[ "$(setting CS_WITH_HOME)" == true ]] && setting CS_HOME_PORT); do
   if [[ "$(free_port "$published")" != "$published" ]]; then
     echo "Port $published is taken; choose another with --port or --api-port." >&2
     exit 1
   fi
 done
-
-# free_port cannot test 443 (listening needs privilege), so ask whether anything answers there.
-if [[ "$(setting CS_WITH_HOME)" == true ]] &&
-  node -e "require('node:net').connect(443, '127.0.0.1').once('connect', () => process.exit(0)).once('error', () => process.exit(1))"; then
-  echo 'Port 443 is taken; another home or a local web server uses it (only one instance with --with-home can run at a time).' >&2
-  exit 1
-fi
 
 if [[ ! -s "$state_dir/tls/cert.pem" ]]; then
   mkdir -p "$state_dir/tls"

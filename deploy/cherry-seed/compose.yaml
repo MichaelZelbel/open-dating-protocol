@@ -252,7 +252,7 @@ services:
       PDS_DATA_DIRECTORY: /app/data
       PDS_BLOBSTORE_DISK_LOCATION: /app/data/blocks
       NODE_EXTRA_CA_CERTS: /tls/ca.pem
-      PDS_HOSTNAME: pds.${CS_SLUG}.localhost
+      PDS_HOSTNAME: pds.${CS_SLUG}.localhost:${CS_HOME_PORT:-9443}
       PDS_SERVICE_HANDLE_DOMAINS: .pds.${CS_SLUG}.odp.test
       PDS_JWT_SECRET: ${CS_PDS_JWT_SECRET:-}
       PDS_ADMIN_PASSWORD: ${CS_PDS_ADMIN_PASSWORD:-}
@@ -272,6 +272,7 @@ services:
     environment:
       NODE_EXTRA_CA_CERTS: /tls/ca.pem
       CS_SLUG: ${CS_SLUG}
+      CS_HOME_PORT: ${CS_HOME_PORT:-9443}
       CS_APP_ID: ${CS_APP_ID}
       CS_NAME: ${CS_NAME}
       CS_SPACE_PASSWORD: ${CS_SPACE_PASSWORD:-}
@@ -297,7 +298,7 @@ services:
       internal:
         aliases: ["pds.${CS_SLUG}.localhost", "accounts.${CS_SLUG}.localhost"]
 
-  # Publishes the home on 127.0.0.1:443 so a browser can reach its two names. A plain TCP forwarder: the
+  # Publishes the home on 127.0.0.1:${CS_HOME_PORT} (an unprivileged port) so a browser can reach its two names. A plain TCP forwarder: the
   # home still presents the lab certificate, and `home` itself stays off the outside network.
   home-edge:
     profiles: [home]
@@ -307,14 +308,16 @@ services:
       - -e
       - |
         require('node:net').createServer((client) => {
-          const home = require('node:net').connect(443, 'home')
+          const home = require('node:net').connect(Number(process.env.CS_HOME_PORT), 'home')
           client.on('error', () => home.destroy()); home.on('error', () => client.destroy())
           client.pipe(home).pipe(client)
-        }).listen(443, '0.0.0.0')
+        }).listen(Number(process.env.CS_HOME_PORT), '0.0.0.0')
+    environment:
+      CS_HOME_PORT: ${CS_HOME_PORT:-9443}
     depends_on:
       home: { condition: service_healthy }
     ports:
-      - 127.0.0.1:443:443/tcp
+      - 127.0.0.1:${CS_HOME_PORT:-9443}:${CS_HOME_PORT:-9443}/tcp
     networks:
       internal: {}
       edge: {}

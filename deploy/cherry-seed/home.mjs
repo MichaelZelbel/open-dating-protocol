@@ -25,10 +25,11 @@ const { P256Keypair } = await import(pathToFileURL(requirePds.resolve('@atproto/
 const env = (name) => process.env[name] || assert.fail(`${name} is not set`)
 const slug = env('CS_SLUG')
 const appId = env('CS_APP_ID')
-const pdsHost = `pds.${slug}.localhost`
+const homePort = Number(env('CS_HOME_PORT'))
+const pdsHost = `pds.${slug}.localhost:${homePort}`
 const handleDomain = `pds.${slug}.odp.test`
 const pds = `https://${pdsHost}`
-const accounts = `https://accounts.${slug}.localhost`
+const accounts = `https://accounts.${slug}.localhost:${homePort}`
 const dataDir = '/home-data'
 const ADMISSION_PORT = 31401
 const PDS_LOOPBACK_PORT = 31411
@@ -103,7 +104,7 @@ async function startRouting() {
     if (request.headers.host === pdsHost) return forward(request, response, 'pds', 3000)
     if (request.headers.host === new URL(accounts).host) return forward(request, response, '127.0.0.1', ADMISSION_PORT)
     response.writeHead(404).end()
-  }), 443, '0.0.0.0')
+  }), homePort, '0.0.0.0')
   // The authority service only talks to a PDS and a directory on its own loopback.
   await listen(http.createServer((req, res) => forward(req, res, 'pds', 3000)), PDS_LOOPBACK_PORT, '127.0.0.1')
   await listen(http.createServer((req, res) => forward(req, res, 'plc', 3000)), PLC_LOOPBACK_PORT, '127.0.0.1')

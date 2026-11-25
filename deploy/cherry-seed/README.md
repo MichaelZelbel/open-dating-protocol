@@ -64,16 +64,17 @@ app's database functions; the leg through a member's own sign-in at the home (th
 
 ### Browsing the home
 
-The home is published on `127.0.0.1:443`, so a browser opens `https://pds.<slug>.localhost` and
-`https://accounts.<slug>.localhost`. They present the instance's lab certificate, so trust its CA once, in the
+The home is published on `127.0.0.1:<home port>` (9443, or the next free port; `CS_HOME_PORT` in the instance's
+`instance.env`), so a browser opens `https://pds.<slug>.localhost:<home port>` and
+`https://accounts.<slug>.localhost:<home port>`. They present the instance's lab certificate, so trust its CA once, in the
 browser or the operating system: `${XDG_STATE_HOME:-~/.local/state}/cherry-seed/<slug>/tls/ca.pem` (a 30-day CA
-made for this instance whose key is deleted at once). Only one `--with-home` instance can run at a time, because
-they would share port 443, and Docker must be allowed to publish it (the default on Linux and macOS). An instance
+made for this instance whose key is deleted at once). Each instance gets its own
+home port, an unprivileged one, so rootless Docker works. An instance
 made before this change keeps its old certificate and names: remove it with `down.sh` and start it again.
 
 ## What is reachable and what is kept
 
-- Only two ports are published, both on `127.0.0.1`: the app and the API; with `--with-home` also `127.0.0.1:443`
+- Only two ports are published, both on `127.0.0.1`: the app and the API; with `--with-home` also `127.0.0.1:<home port>`
   for the home. The database and every other service have no published port.
 - All services run on an `internal` Docker network with no route out, so none of them can contact a live
   server. The app and the gateway also join one ordinary network, which exists only to publish those ports.

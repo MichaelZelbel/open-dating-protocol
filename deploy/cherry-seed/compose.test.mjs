@@ -42,8 +42,8 @@ test('every published port is bound to 127.0.0.1', () => {
       ports.push(next.trim().slice(2))
     }
   })
-  // The app, the API, and the home's 443 (profile `home`): a browser can reach the home only there.
+  // The app, the API, and the home's edge port (profile `home`): a browser can reach the home only there.
   assert.equal(ports.length, 3)
   for (const port of ports) assert.match(port, /^127\.0\.0\.1:/, port)
-  assert.ok(ports.includes('127.0.0.1:443:443/tcp'))
+  assert.ok(ports.includes('127.0.0.1:${CS_HOME_PORT:-9443}:${CS_HOME_PORT:-9443}/tcp'))
 })

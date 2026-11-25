@@ -147,11 +147,11 @@ await check('every migration is applied', () => {
   const applied = Number(docker('exec', db, 'psql', '-U', 'postgres', '-tAc', 'select count(*) from private.local_migrations'))
   return applied === files ? undefined : `${applied} of ${files} applied`
 })
-await check('only the app and API ports (and the home\'s 443) are published, on loopback', () => {
+await check('only the app and API ports (and the home\'s) are published, on loopback', () => {
   const bindings = projectContainers().flatMap((id) => Object.values(JSON.parse(docker('inspect', '--format', '{{json .NetworkSettings.Ports}}', id))).flat().filter(Boolean))
   const outside = bindings.filter((binding) => binding.HostIp !== '127.0.0.1')
   const ports = new Set(bindings.map((binding) => binding.HostPort))
-  const expected = new Set([instance.CS_APP_PORT, instance.CS_API_PORT, ...(instance.CS_WITH_HOME === 'true' ? ['443'] : [])])
+  const expected = new Set([instance.CS_APP_PORT, instance.CS_API_PORT, ...(instance.CS_WITH_HOME === 'true' ? [instance.CS_HOME_PORT] : [])])
   return outside.length === 0 && ports.size === expected.size && [...ports].every((port) => expected.has(port)) ? undefined : 'a port is published that should not be, or not on 127.0.0.1'
 })
 await check('the internal network has no route out', () =>
@@ -167,13 +167,13 @@ if (instance.CS_WITH_HOME === 'true') {
   const inHome = (...args) => docker('exec', home(), ...args)
   const homeStatus = (url) => inHome('node', '-e', `fetch(process.argv[1]).then((r) => console.log(r.status))`, url)
   await check('the home answers for its account service and its PDS', () => {
-    const accounts = homeStatus(`https://accounts.${slug}.localhost/health`)
-    const pds = homeStatus(`https://pds.${slug}.localhost/xrpc/_health`)
+    const accounts = homeStatus(`https://accounts.${slug}.localhost:${instance.CS_HOME_PORT}/health`)
+    const pds = homeStatus(`https://pds.${slug}.localhost:${instance.CS_HOME_PORT}/xrpc/_health`)
     return accounts === '200' && pds === '200' ? undefined : `accounts HTTP ${accounts}, PDS HTTP ${pds}`
   })
   await check('the example profiles are readable from the home PDS and the app is registered there', () => {
     const examples = JSON.parse(inHome('node', '/code/home.mjs', 'verify'))
-    const config = homeStatus(`https://accounts.${slug}.localhost/v1/apps`)
+    const config = homeStatus(`https://accounts.${slug}.localhost:${instance.CS_HOME_PORT}/v1/apps`)
     if (examples.length === 0 || config !== '200') return 'no example profile or no app registered'
     exampleIds = examples.flatMap((example) => [example.did, example.handle, example.space, example.displayName])
   })
