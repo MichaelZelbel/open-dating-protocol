@@ -111,6 +111,25 @@ export function readInstance(dir) {
   return parseEnv(fs.readFileSync(path.join(dir, 'instance.env'), 'utf8'))
 }
 
+/**
+ * The settings the app's functions need once the home exists and its admission Space is known: lab mode
+ * (the closed network's private names) and ODP_HOMES with this one home as the primary and no backup.
+ */
+export function homeSettings(values, spaceUri) {
+  const host = `pds.${values.CS_SLUG}.odp.test`
+  return {
+    CS_LAB_MODE: 'true',
+    CS_HOMES: JSON.stringify({
+      primary: 'local',
+      defaultBackup: null,
+      homes: [{
+        id: 'local', name: 'Local home', pdsUrl: `https://${host}`, handleDomain: host, backup: false,
+        accountsUrl: `https://accounts.${values.CS_SLUG}.odp.test`, spaceUri, appJwk: JSON.parse(values.CS_APP_JWK),
+      }],
+    }),
+  }
+}
+
 /** Creates the 0700 state directory and the 0600 env file; never replaces an existing env file. */
 export function writeInstance(dir, values) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -137,6 +156,13 @@ function options(argv) {
 // `node lib.mjs init <options>` creates the instance's env file unless it exists; it prints only the state directory.
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
+    if (process.argv[2] === 'home-settings') {
+      // `node lib.mjs home-settings <state dir> <space uri>` adds the home's settings to the env file.
+      const [, , , dir, spaceUri] = process.argv
+      const values = readInstance(dir)
+      fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv({ ...values, ...homeSettings(values, spaceUri) }), { mode: 0o600 })
+      process.exit(0)
+    }
     if (process.argv[2] !== 'init') throw new Error('Usage: node lib.mjs init --name N --port P --api-port P [--app-id ID] [--with-home]')
     const given = options(process.argv.slice(3))
     const name = given.name

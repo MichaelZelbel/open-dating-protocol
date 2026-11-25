@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { generateInstance, parseEnv, readInstance, renderEnv, signJwt, slugOf, token, validateAppId, validatePort, writeInstance } from './lib.mjs'
+import { generateInstance, homeSettings, parseEnv, readInstance, renderEnv, signJwt, slugOf, token, validateAppId, validatePort, writeInstance } from './lib.mjs'
 
 const instance = (withHome) => generateInstance({ name: 'Cherry Seed', slug: 'cherry-seed', appId: 'cherry-seed', appPort: 3000, apiPort: 54321, withHome })
 
@@ -43,6 +43,11 @@ test('home settings exist only with a home, and the tokens fit what the function
   assert.deepEqual([jwk.kty, jwk.crv, typeof jwk.d, typeof jwk.kid], ['EC', 'P-256', 'string', 'string'])
   assert.equal(JSON.parse(values.CS_APP_PUBLIC_JWK).d, undefined)
   assert.notEqual(token(), token())
+  const settings = homeSettings(values, 'at://did:plc:abcdefghijklmnopqrstuvwx/space/com.opendatingprotocol.datingSpace/main')
+  const home = JSON.parse(settings.CS_HOMES).homes[0]
+  assert.equal(home.pdsUrl, 'https://pds.cherry-seed.odp.test')
+  assert.deepEqual(home.appJwk, JSON.parse(values.CS_APP_JWK))
+  assert.equal(settings.CS_LAB_MODE, 'true')
 })
 
 test('the env file round-trips, is private, and is never replaced', () => {

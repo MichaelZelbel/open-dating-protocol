@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: bash deploy/cherry-seed/up.sh [--name NAME] [--port PORT] [--api-port PORT] [--app-id ID]
+Usage: bash deploy/cherry-seed/up.sh [--with-home] [--name NAME] [--port PORT] [--api-port PORT] [--app-id ID]
 
 Starts one Cherry Seed instance in Docker: a trimmed Supabase (db, auth, rest, kong, functions,
 storage), the migrations, and the app. Only two ports are published, both on 127.0.0.1 (loopback):
@@ -13,13 +13,16 @@ Nothing else is reachable from outside and no secret is printed. Ready means the
   --name NAME     the instance and the app's displayed name (default "Cherry Seed"); a second
                   instance needs another name, and usually its own --port and --api-port
   --app-id ID     the id the app has at its home (default: NAME as a lowercase slug)
+  --with-home     also start a local Open Dating home on the same private network (a PDS, a PLC directory,
+                  the authority service and three fictional example profiles); the app keeps its members'
+                  profiles there, never in its own database. Without it the app has no home.
 
 State (secrets, certificate) is kept in ${XDG_STATE_HOME:-~/.local/state}/cherry-seed/<slug>/ until
 down.sh removes it. Stop and remove one instance with: bash deploy/cherry-seed/down.sh --name NAME
 USAGE
 }
 
-name='Cherry Seed' port='' api_port='' app_id=''
+name='Cherry Seed' port='' api_port='' app_id='' with_home=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -27,7 +30,7 @@ while [[ $# -gt 0 ]]; do
     --port) port="${2:?--port needs a value}"; shift 2 ;;
     --api-port) api_port="${2:?--api-port needs a value}"; shift 2 ;;
     --app-id) app_id="${2:?--app-id needs a value}"; shift 2 ;;
-    --with-home) echo 'The local home is not available yet in this version.' >&2; exit 2 ;;
+    --with-home) with_home=true; shift ;;
     *) usage >&2; exit 2 ;;
   esac
 done
@@ -65,7 +68,8 @@ claimed_ports() {
 state_dir="$("${lib[@]}" init --name "$name" \
   --port "${port:-$(free_port 3000 $(claimed_ports))}" \
   --api-port "${api_port:-$(free_port 54321 $(claimed_ports))}" \
-  ${app_id:+--app-id "$app_id"})"
+  ${app_id:+--app-id "$app_id"} \
+  $([[ "$with_home" == true ]] && echo --with-home))"
 env_file="$state_dir/instance.env"
 setting() { sed -n "s/^$1='\(.*\)'$/\1/p" "$env_file"; }
 
@@ -74,9 +78,14 @@ export CS_APP_IMAGE_TAG
 CS_APP_IMAGE_TAG="$(git -C "$repo" rev-parse --short=12 HEAD:apps/cherry-seed 2>/dev/null || echo local)"
 compose=(docker compose --progress quiet --project-name "$project" --file "$here/compose.yaml" --env-file "$env_file")
 profiles=()
+if [[ "$with_home" == true && "$(setting CS_WITH_HOME)" != true ]]; then
+  echo "Instance \"$name\" was made without a home; remove it with down.sh first." >&2
+  exit 1
+fi
 if [[ "$(setting CS_WITH_HOME)" == true ]]; then
   profiles=(--profile home)
-  export CS_FUNCTIONS_SUPABASE_URL=https://supabase.test
+  # The lab names only exist on the internal network; the gateway answers https there on 8443.
+  export CS_FUNCTIONS_SUPABASE_URL=https://supabase.test:8443
 fi
 
 if [[ -n "$("${compose[@]}" "${profiles[@]}" ps --quiet 2>/dev/null)" ]]; then
@@ -96,10 +105,17 @@ done
 if [[ ! -s "$state_dir/tls/cert.pem" ]]; then
   mkdir -p "$state_dir/tls"
   sans="DNS:supabase.test,DNS:accounts.$slug.odp.test,DNS:pds.$slug.odp.test,DNS:$(setting CS_APP_ID).odp.test"
-  openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=supabase.test -addext "subjectAltName=$sans" \
-    -keyout "$state_dir/tls/key.pem" -out "$state_dir/tls/cert.pem" >/dev/null 2>&1
+  # The functions' TLS client refuses a certificate that is both CA and server, so a one-use CA signs the
+  # server certificate; ca.pem is what the containers trust, and the CA key is deleted at once.
+  tls="$state_dir/tls"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=cherry-seed-lab-ca \
+    -keyout "$tls/ca-key.pem" -out "$tls/ca.pem" >/dev/null 2>&1
+  openssl req -newkey rsa:2048 -nodes -subj /CN=supabase.test -keyout "$tls/key.pem" -out "$tls/server.csr" >/dev/null 2>&1
+  openssl x509 -req -in "$tls/server.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca-key.pem" -CAcreateserial -days 30 \
+    -extfile <(printf 'subjectAltName=%s\nbasicConstraints=CA:FALSE\n' "$sans") -out "$tls/cert.pem" >/dev/null 2>&1
+  rm -- "$tls/ca-key.pem" "$tls/server.csr" "$tls/ca.srl"
   # The directory is 0700 and holds this lab certificate's key; the gateway runs as another user in its container.
-  chmod 644 "$state_dir/tls/cert.pem" "$state_dir/tls/key.pem"
+  chmod 644 "$tls/ca.pem" "$tls/cert.pem" "$tls/key.pem"
 fi
 
 fail_closed() {
@@ -109,10 +125,23 @@ fail_closed() {
 }
 
 echo "Building images for \"$name\"..."
+if [[ "$(setting CS_WITH_HOME)" == true ]] && ! docker image inspect odp-plc-lab:29f1a70 >/dev/null 2>&1; then
+  docker build --quiet --tag odp-plc-lab:29f1a70 --file packages/server/Dockerfile \
+    'https://github.com/did-method-plc/did-method-plc.git#29f1a70ee9f6f80a25946cac103b2f745e371334' >/dev/null
+fi
 "${compose[@]}" "${profiles[@]}" build >/dev/null
 "${compose[@]}" "${profiles[@]}" up --no-start >/dev/null
 [[ "$(docker network inspect --format '{{.Internal}}' "${project}_internal")" == true ]] ||
   fail_closed 'The internal network is not isolated from the outside.'
+
+if [[ "$(setting CS_WITH_HOME)" == true ]]; then
+  # The functions need the home's admission Space, which exists once the home has started.
+  echo 'Starting the home...'
+  "${compose[@]}" "${profiles[@]}" up --detach --wait --wait-timeout 600 home >/dev/null ||
+    fail_closed 'The home did not become ready.'
+  space_uri="$("${compose[@]}" "${profiles[@]}" exec -T home cat /home-data/space.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).spaceUri')"
+  "${lib[@]}" home-settings "$state_dir" "$space_uri"
+fi
 
 echo "Starting \"$name\"..."
 "${compose[@]}" "${profiles[@]}" up --detach --wait --wait-timeout 600 >/dev/null ||

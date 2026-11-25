@@ -27,12 +27,13 @@ try {
   process.exit(1)
 }
 
-const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 const projectContainers = () => docker('ps', '--filter', `label=com.docker.compose.project=${project}`, '--format', '{{.ID}}').split('\n').filter(Boolean)
 const apiBase = `http://127.0.0.1:${instance.CS_API_PORT}`
 const anon = { apikey: instance.ANON_KEY }
 
 const results = []
+let exampleIds = []
 async function check(label, run) {
   try {
     const failure = await run()
@@ -86,6 +87,29 @@ await check('the functions have no network but the internal one', () => {
   const networks = Object.keys(JSON.parse(docker('inspect', '--format', '{{json .NetworkSettings.Networks}}', id)))
   return networks.length === 1 && networks[0] === `${project}_internal` ? undefined : 'attached to another network'
 })
+
+if (instance.CS_WITH_HOME === 'true') {
+  const home = () => projectContainers().find((id) => docker('inspect', '--format', '{{index .Config.Labels "com.docker.compose.service"}}', id) === 'home')
+  const inHome = (...args) => docker('exec', home(), ...args)
+  const homeStatus = (url) => inHome('node', '-e', `fetch(process.argv[1]).then((r) => console.log(r.status))`, url)
+  await check('the home answers for its account service and its PDS', () => {
+    const accounts = homeStatus(`https://accounts.${slug}.odp.test/health`)
+    const pds = homeStatus(`https://pds.${slug}.odp.test/xrpc/_health`)
+    return accounts === '200' && pds === '200' ? undefined : `accounts HTTP ${accounts}, PDS HTTP ${pds}`
+  })
+  await check('the example profiles are readable from the home PDS and the app is registered there', () => {
+    const examples = JSON.parse(inHome('node', '/code/home.mjs', 'verify'))
+    const config = homeStatus(`https://accounts.${slug}.odp.test/v1/apps`)
+    if (examples.length === 0 || config !== '200') return 'no example profile or no app registered'
+    exampleIds = examples.flatMap((example) => [example.did, example.handle, example.space, example.displayName])
+  })
+  await check('no example profile is in the app database', () => {
+    if (exampleIds.length === 0) return 'no example to look for'
+    const dump = docker('exec', projectContainers().find((id) => docker('inspect', '--format', '{{index .Config.Labels "com.docker.compose.service"}}', id) === 'db'),
+      'pg_dump', '-U', 'postgres', '--data-only', '--schema=public', '--schema=private', '--schema=auth')
+    return exampleIds.some((id) => dump.includes(id)) ? 'an example profile appears in the database' : undefined
+  })
+}
 
 for (const { label, ok, why } of results) console.log(`${ok ? 'PASS' : 'FAIL'} ${label}${ok ? '' : ` (${why})`}`)
 process.exit(results.every((result) => result.ok) ? 0 : 1)

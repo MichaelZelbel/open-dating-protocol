@@ -24,6 +24,24 @@ Each instance is a Compose project `cherry-seed-<slug>` (the slug is the name in
 and the API port (from 54321) are chosen free and different from every other instance's; `--port` and
 `--api-port` set them.
 
+## With a local home
+
+```sh
+bash deploy/cherry-seed/up.sh --with-home --name "Cherry Seed"
+node deploy/cherry-seed/check.mjs --name "Cherry Seed"
+```
+
+`--with-home` also starts a small Open Dating home on the same private network: a PDS and its PLC directory
+(the images and the PLC build the two-home demo uses), and a `home` container that answers for
+`pds.<slug>.odp.test` and `accounts.<slug>.odp.test` over the instance's lab certificate, runs the
+[authority service](../authority-service) for this one app, and loads three fictional example profiles into the
+PDS. The app's functions are given that home as their primary home, so members' profiles live in the home and
+never in the app's database; `check.mjs` reads the examples back from the PDS and looks for them in the database.
+The instance's private network is the only way to those names: they resolve nowhere else, and nothing reaches a
+live home or `accounts.opendatingprotocol.com`. The examples are in the home only; they are not published to the
+app's directory, which members do through their own sign-in. An instance made without `--with-home` stays
+without a home; remove it with `down.sh` first to add one.
+
 ## What is reachable and what is kept
 
 - Only two ports are published, both on `127.0.0.1`: the app and the API. The database and every other service
@@ -34,7 +52,7 @@ and the API port (from 54321) are chosen free and different from every other ins
   disconnects it; `check.mjs` verifies both.
 - Secrets (database password, JWT secret, the signed API keys) are generated on your machine by `lib.mjs` and kept
   in `${XDG_STATE_HOME:-~/.local/state}/cherry-seed/<slug>/` (directory 0700, `instance.env` 0600) next to the
-  instance's lab TLS certificate. Nothing is printed or committed. The API key the browser receives is the
+  instance's lab TLS certificate (a one-use CA signs it; the CA key is deleted at once). Nothing is printed or committed. The API key the browser receives is the
   anon key, a public value by design.
 - `down.sh` removes the containers, network and volumes of the instance and its state directory, then fails if
   anything of it is left. Built images stay (`cherry-seed-app`, `cherry-seed-migrate`).

@@ -29,7 +29,8 @@ state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/cherry-seed/$slug"
 
 # compose.yaml reads these only to be parsed; down needs no real value.
 export CS_STATE_DIR="$state_dir" CS_API_PORT=1 CS_APP_PORT=1 CS_SLUG="$slug" CS_API_URL=- CS_APP_URL=- CS_NAME=- \
-  POSTGRES_PASSWORD=- JWT_SECRET=- ANON_KEY=- SERVICE_ROLE_KEY=-
+  POSTGRES_PASSWORD=- JWT_SECRET=- ANON_KEY=- SERVICE_ROLE_KEY=- CS_PLC_PG_PASSWORD=- CS_PDS_JWT_SECRET=- \
+  CS_PDS_ADMIN_PASSWORD=- CS_PDS_PLC_KEY=- CS_SPACE_PASSWORD=- CS_APP_ID=-
 docker compose --progress quiet --project-name "$project" --file "$here/compose.yaml" --profile home \
   down --volumes --remove-orphans >/dev/null
 

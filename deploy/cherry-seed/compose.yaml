@@ -177,6 +177,17 @@ services:
       SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SUPABASE_DB_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/postgres
       VERIFY_JWT: "false"
+      ODP_APP_ID: ${CS_APP_ID}
+      ODP_PLC_URL: http://plc:3000
+      # Empty unless the instance has a home (--with-home): then the app keeps its members' profiles there.
+      ODP_LAB_MODE: ${CS_LAB_MODE:-}
+      ODP_HOMES: ${CS_HOMES:-}
+      ODP_APP_JWK: ${CS_APP_JWK:-}
+      ODP_FEED_TOKEN: ${CS_FEED_TOKEN:-}
+      ODP_WEBHOOK_TOKEN: ${CS_WEBHOOK_TOKEN:-}
+      DENO_CERT: /tls/ca.pem
+      DENO_TLS_CA_STORE: mozilla,system
+      SSL_CERT_FILE: /tls/ca.pem
     volumes:
       - ./functions-main:/home/deno/functions/main:ro
       - ../../apps/cherry-seed/supabase/functions/odp-bind:/home/deno/functions/odp-bind:ro
@@ -184,8 +195,8 @@ services:
       - ../../apps/cherry-seed/supabase/functions/_shared:/home/deno/functions/_shared:ro
       - deno-cache:/root/.cache/deno
       - type: bind
-        source: ${CS_STATE_DIR}/tls/cert.pem
-        target: /tls/cert.pem
+        source: ${CS_STATE_DIR}/tls/ca.pem
+        target: /tls/ca.pem
         read_only: true
     healthcheck:
       test: [CMD-SHELL, "timeout 1 bash -c '</dev/tcp/127.0.0.1/9000'"]
@@ -193,6 +204,96 @@ services:
       timeout: 5s
       retries: 20
     networks: [internal, warm]
+
+  # The optional home, started by `up.sh --with-home`: a PLC directory and its database, a PDS, and `home`,
+  # which answers for the home's two names, runs the authority service and loads the example profiles.
+  pg:
+    profiles: [home]
+    image: postgres@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
+    environment:
+      POSTGRES_USER: plc
+      POSTGRES_PASSWORD: ${CS_PLC_PG_PASSWORD:-}
+      POSTGRES_DB: plc
+    volumes:
+      - plc-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, plc, -d, plc]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    networks: [internal]
+
+  plc:
+    profiles: [home]
+    image: odp-plc-lab:29f1a70
+    depends_on:
+      pg: { condition: service_healthy }
+    environment:
+      DB_CREDS_JSON: '{"username":"plc","password":"${CS_PLC_PG_PASSWORD}","host":"pg","port":"5432","database":"plc"}'
+      DB_MIGRATE_CREDS_JSON: '{"username":"plc","password":"${CS_PLC_PG_PASSWORD}","host":"pg","port":"5432","database":"plc"}'
+      ENABLE_MIGRATIONS: "true"
+      OTEL_SDK_DISABLED: "true"
+      PORT: "3000"
+    networks: [internal]
+
+  pds:
+    profiles: [home]
+    image: &pds-image ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741
+    depends_on:
+      plc: { condition: service_started }
+    environment:
+      PDS_PORT: "3000"
+      PDS_DEV_MODE: "true"
+      PDS_DISABLE_SSRF_PROTECTION: "true"
+      PDS_DID_PLC_URL: http://plc:3000
+      PDS_INVITE_REQUIRED: "true"
+      PDS_CRAWLERS: ""
+      PDS_DATA_DIRECTORY: /app/data
+      PDS_BLOBSTORE_DISK_LOCATION: /app/data/blocks
+      NODE_EXTRA_CA_CERTS: /tls/ca.pem
+      PDS_HOSTNAME: pds.${CS_SLUG}.odp.test
+      PDS_JWT_SECRET: ${CS_PDS_JWT_SECRET:-}
+      PDS_ADMIN_PASSWORD: ${CS_PDS_ADMIN_PASSWORD}
+      PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: ${CS_PDS_PLC_KEY}
+    volumes:
+      - pds-data:/app/data
+      - ${CS_STATE_DIR}/tls/ca.pem:/tls/ca.pem:ro
+    networks: [internal]
+
+  home:
+    profiles: [home]
+    image: *pds-image
+    user: "0:0"
+    entrypoint: [node, /code/home.mjs]
+    depends_on:
+      pds: { condition: service_started }
+    environment:
+      NODE_EXTRA_CA_CERTS: /tls/ca.pem
+      CS_SLUG: ${CS_SLUG}
+      CS_APP_ID: ${CS_APP_ID}
+      CS_NAME: ${CS_NAME}
+      CS_SPACE_PASSWORD: ${CS_SPACE_PASSWORD:-}
+      CS_APP_PUBLIC_JWK: ${CS_APP_PUBLIC_JWK:-}
+      CS_FEED_TOKEN: ${CS_FEED_TOKEN:-}
+      CS_WEBHOOK_TOKEN: ${CS_WEBHOOK_TOKEN:-}
+      CS_SUPABASE_URL: https://supabase.test:8443
+      ANON_KEY: ${ANON_KEY}
+      SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      PDS_ADMIN_PASSWORD: ${CS_PDS_ADMIN_PASSWORD:-}
+    volumes:
+      - ./home.mjs:/code/home.mjs:ro
+      - ../authority-service:/code/authority-service:ro
+      - ../../fixtures/demo-profiles.json:/code/demo-profiles.json:ro
+      - home-data:/home-data
+      - ${CS_STATE_DIR}/tls:/tls:ro
+    healthcheck:
+      test: [CMD, test, -e, /tmp/ready]
+      interval: 3s
+      timeout: 2s
+      retries: 100
+    networks:
+      internal:
+        aliases: ["pds.${CS_SLUG}.odp.test", "accounts.${CS_SLUG}.odp.test"]
 
   migrate:
     build:
@@ -245,3 +346,6 @@ volumes:
   db-config:
   storage-data:
   deno-cache:
+  plc-data:
+  pds-data:
+  home-data:
