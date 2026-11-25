@@ -168,6 +168,25 @@ sudo node /opt/open-dating-protocol-admission/examples.mjs remove --confirm-remo
 
 This makes **no public PLC write**: the home publishes each example's DID document itself from root-only `/var/lib/open-dating-protocol/examples`, which is why both proxy layouts serve `/.well-known/did.json` for a prepared example name and send everything else on that name to the PDS, and why the TLS permission service allows exactly those ten names while their documents exist. The full behaviour, safety limits and the `"example": true` marker clients must honour are in the [complete home guide](FULL-HOME.md#optional-ten-fictional-example-identities). It is optional, repeatable, and touches no account, member or record outside those ten.
 
+## Cherry Seed
+
+`install-cherry-seed.sh` puts [Cherry Seed](../../apps/cherry-seed), the open sample dating app, on a fresh Ubuntu 24.04 (or Debian 12) server in one command, with a home for its members' profiles beside it:
+
+```sh
+sudo bash deploy/self-host/install-cherry-seed.sh              # asks what it needs
+sudo bash deploy/self-host/install-cherry-seed.sh --dry-run    # prints every step, file and command; changes nothing
+```
+
+**What it asks** (or takes as flags and `CHERRY_SEED_*` variables for unattended runs; `--help` lists them): the app's name, look preset (`cherry-seed`, `harbour` or `meadow`) and purpose; its domain (the API answers at `api.<domain>`); a contact email and sender address; the SMTP account for sign-up mail; and the home: install one on this server too (`--home local`, the default) or use a home already installed on this server (`--home existing`). A home run by someone else is refused with an explanation: it would need an age-check endpoint that Cherry Seed does not have yet. The purpose is kept with your answers; the app has no setting for it yet.
+
+**What it installs:** the prerequisites (`install-prerequisites.sh`); the instance from `deploy/cherry-seed/` (a trimmed Supabase and the app, in Docker) as the service `cherry-seed-<slug>.service`, which starts on boot; Caddy in front with HTTPS for `<domain>` and `api.<domain>` (two sites added to the home's Caddyfile, so the home and the app share ports 80 and 443); and the home through `install-home.sh`, with the app registered there as a `supabase-adult` app. Before anything is installed it checks that both DNS names point at this server and that the mail account signs in. The service runs from this checkout, so keep it where it is.
+
+**Where things are:** answers in `/etc/cherry-seed/<slug>.env`; the instance's secrets (database password, JWT secret, API keys, the app's signing key, feed and webhook tokens) in `/var/lib/cherry-seed/<slug>/instance.env`; the app's entry for the home in `/etc/cherry-seed/<slug>.partners.json`. All are mode 600, owned by root, and never printed. The data (database, files) is in the Docker volumes of the Compose project `cherry-seed-<slug>`; the home's data is where `install-home.sh` puts it.
+
+**Update:** `git pull`, then run the same command again. A second run reuses the saved answers, keeps every secret and all data, rebuilds the images and restarts the service.
+
+**Remove:** `sudo systemctl disable --now cherry-seed-<slug>.service && sudo rm /etc/systemd/system/cherry-seed-<slug>.service`, then `sudo XDG_STATE_HOME=/var/lib bash deploy/cherry-seed/down.sh --name "<name>"` (removes the containers, volumes, and the instance's secrets), delete the `# cherry-seed:<slug>` block from `/etc/open-dating-protocol/Caddyfile` and restart `odp-caddy.service`, and delete `/etc/cherry-seed/<slug>.*`. The home stays; remove it as described elsewhere in this document.
+
 ## Backups and restore test
 
 The daily timer writes root-only archives to `/var/backups/open-dating-protocol`. The archives include account data and server secrets, and, on a home that loaded the optional fictional examples, the whole `/var/lib/open-dating-protocol/examples` directory: `state.json` holds each example account's password and signing key, which exist nowhere else, and `did/<handle>/did.json` is the document this home publishes for it. They must be encrypted before being copied off-host. After any new install or update, run a backup and a non-destructive restore test:
