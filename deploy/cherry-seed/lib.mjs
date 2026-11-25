@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+const PRESETS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'apps', 'cherry-seed', 'src', 'config', 'presets')
 const APP_ID = /^[a-z][a-z0-9-]{1,40}$/
 export const SLUG_MAX = 30
 const TEN_YEARS_SECONDS = 10 * 365 * 24 * 3600
@@ -33,6 +34,13 @@ export function stateDir(slug, env = process.env) {
   return path.join(env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'cherry-seed', slug)
 }
 
+/** The look presets the app ships: one file per preset, named by its id. */
+export function validateLook(look) {
+  const looks = fs.readdirSync(PRESETS_DIR).filter((file) => file.endsWith('.ts')).map((file) => file.slice(0, -3))
+  if (!looks.includes(look)) throw new Error(`--look must be one of: ${looks.join(', ')}`)
+  return look
+}
+
 const base64url = (value) => Buffer.from(value).toString('base64url')
 
 /** An HS256 JWT in the shape Supabase's gateway and Postgres roles expect. */
@@ -56,7 +64,7 @@ export function appKeyPair() {
   }
 }
 
-export function generateInstance({ name, slug, appId, appPort, apiPort, withHome }) {
+export function generateInstance({ name, slug, appId, appPort, apiPort, withHome, look = 'cherry-seed' }) {
   const jwtSecret = hex(32)
   const keys = appKeyPair()
   const values = {
@@ -68,6 +76,7 @@ export function generateInstance({ name, slug, appId, appPort, apiPort, withHome
     CS_APP_URL: `http://localhost:${appPort}`,
     CS_API_URL: `http://api.${slug}.localhost:${apiPort}`,
     CS_WITH_HOME: withHome ? 'true' : 'false',
+    CS_LOOK: look,
     POSTGRES_PASSWORD: hex(24),
     JWT_SECRET: jwtSecret,
     ANON_KEY: signJwt('anon', jwtSecret),
@@ -140,13 +149,14 @@ export function writeInstance(dir, values) {
 }
 
 function options(argv) {
-  const known = new Set(['name', 'app-id', 'port', 'api-port', 'with-home'])
+  const known = new Set(['name', 'app-id', 'port', 'api-port', 'with-home', 'look', 'no-email-confirm'])
+  const flags = new Set(['with-home', 'no-email-confirm'])
   const result = {}
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index]
     if (!flag.startsWith('--') || !known.has(flag.slice(2))) throw new Error(`Unknown option ${flag}`)
     const key = flag.slice(2)
-    if (key === 'with-home') result[key] = true
+    if (flags.has(key)) result[key] = true
     else if (argv[index + 1] === undefined) throw new Error(`${flag} needs a value`)
     else result[key] = argv[(index += 1)]
   }
@@ -163,7 +173,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv({ ...values, ...homeSettings(values, spaceUri) }), { mode: 0o600 })
       process.exit(0)
     }
-    if (process.argv[2] !== 'init') throw new Error('Usage: node lib.mjs init --name N --port P --api-port P [--app-id ID] [--with-home]')
+    if (process.argv[2] !== 'init') throw new Error('Usage: node lib.mjs init --name N --port P --api-port P [--app-id ID] [--with-home] [--look ID] [--no-email-confirm]')
     const given = options(process.argv.slice(3))
     const name = given.name
     if (!name) throw new Error('--name is required')
@@ -177,6 +187,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         appPort: validatePort(given.port, '--port'),
         apiPort: validatePort(given['api-port'], '--api-port'),
         withHome: Boolean(given['with-home']),
+        look: validateLook(given.look ?? 'cherry-seed'),
       }))
     }
     console.log(dir)

@@ -4,6 +4,7 @@ set -Eeuo pipefail
 usage() {
   cat <<'USAGE'
 Usage: bash deploy/cherry-seed/up.sh [--with-home] [--name NAME] [--port PORT] [--api-port PORT] [--app-id ID]
+         [--look ID] [--no-email-confirm]
 
 Starts one Cherry Seed instance in Docker: a trimmed Supabase (db, auth, rest, kong, functions,
 storage), the migrations, and the app. Only two ports are published, both on 127.0.0.1 (loopback):
@@ -13,16 +14,21 @@ Nothing else is reachable from outside and no secret is printed. Ready means the
   --name NAME     the instance and the app's displayed name (default "Cherry Seed"); a second
                   instance needs another name, and usually its own --port and --api-port
   --app-id ID     the id the app has at its home (default: NAME as a lowercase slug)
+  --look ID       the app's look preset: cherry-seed (default), harbour or meadow
+  --no-email-confirm
+                  sign-ups are confirmed at once. This is already the only mode: no mail server is reachable
+                  from the instance, so the flag only says so out loud
   --with-home     also start a local Open Dating home on the same private network (a PDS, a PLC directory,
                   the authority service and three fictional example profiles); the app keeps its members'
                   profiles there, never in its own database. Without it the app has no home.
 
+Settings are fixed when the instance is first made; to change one, remove the instance (down.sh) and start it again.
 State (secrets, certificate) is kept in ${XDG_STATE_HOME:-~/.local/state}/cherry-seed/<slug>/ until
 down.sh removes it. Stop and remove one instance with: bash deploy/cherry-seed/down.sh --name NAME
 USAGE
 }
 
-name='Cherry Seed' port='' api_port='' app_id='' with_home=false
+name='Cherry Seed' port='' api_port='' app_id='' with_home=false look='' no_confirm=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -30,6 +36,8 @@ while [[ $# -gt 0 ]]; do
     --port) port="${2:?--port needs a value}"; shift 2 ;;
     --api-port) api_port="${2:?--api-port needs a value}"; shift 2 ;;
     --app-id) app_id="${2:?--app-id needs a value}"; shift 2 ;;
+    --look) look="${2:?--look needs a value}"; shift 2 ;;
+    --no-email-confirm) no_confirm=true; shift ;;
     --with-home) with_home=true; shift ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -68,7 +76,8 @@ claimed_ports() {
 state_dir="$("${lib[@]}" init --name "$name" \
   --port "${port:-$(free_port 3000 $(claimed_ports))}" \
   --api-port "${api_port:-$(free_port 54321 $(claimed_ports))}" \
-  ${app_id:+--app-id "$app_id"} \
+  ${app_id:+--app-id "$app_id"} ${look:+--look "$look"} \
+  $([[ "$no_confirm" == true ]] && echo --no-email-confirm) \
   $([[ "$with_home" == true ]] && echo --with-home))"
 env_file="$state_dir/instance.env"
 setting() { sed -n "s/^$1='\(.*\)'$/\1/p" "$env_file"; }
@@ -161,7 +170,8 @@ for function_name in odp-bind odp-managed; do
     }
     process.exit(1)" "$api_port" "$function_name" || fail_closed "The function $function_name did not load."
 done
-docker network disconnect "${project}_warm" "$("${compose[@]}" "${profiles[@]}" ps --quiet functions)"
+docker network disconnect "${project}_warm" "$("${compose[@]}" "${profiles[@]}" ps --quiet functions)" ||
+  fail_closed 'The functions could not be cut off from the outside network.'
 
 echo "Cherry Seed \"$name\" is ready."
 echo "  app: http://localhost:$app_port"

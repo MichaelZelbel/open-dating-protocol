@@ -3,9 +3,9 @@
 //   1. answers https for the home's two names and plain http on loopback for the authority service,
 //   2. makes the space authority account and its admission Space,
 //   3. starts the authority service for this one app,
-//   4. loads three fictional example profiles into the PDS and reads one back,
+//   4. loads three fictional example profiles into the PDS and reads them back,
 //   5. writes /home-data/space.json and marks itself ready.
-// A restart finds the authority and the examples again and changes nothing. `verify` only reads them back.
+// A restart finds the authority and the examples again. `verify` only reads the examples back and creates nothing.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -53,7 +53,9 @@ async function json(url, { body, token, headers, method } = {}) {
   })
   const text = await response.text()
   const data = text ? JSON.parse(text) : undefined
-  assert(response.ok, `${new URL(url).pathname}: HTTP ${response.status} (${data?.error ?? 'unknown'}, ${data?.message ?? ''})`)
+  if (!response.ok) {
+    throw Object.assign(new Error(`${new URL(url).pathname}: HTTP ${response.status} (${data?.error ?? 'unknown'}, ${data?.message ?? ''})`), { status: response.status, code: data?.error })
+  }
   return data
 }
 const xrpc = (method, query = {}) => `${pds}/xrpc/${method}?${new URLSearchParams(query)}`
@@ -124,21 +126,24 @@ async function createAccount(name, password) {
   assert.match(session.did, /^did:plc:[a-z2-7]{24}$/)
   return session
 }
-/** The session of an account made earlier, or a new account. */
+const signIn = (name, password) => rpc('com.atproto.server.createSession', { body: { identifier: `${name}.${pdsHost}`, password } })
+/** The session of an account made earlier; a new account only when the PDS says there is none. */
 async function accountFor(name, password) {
-  const handle = `${name}.${pdsHost}`
   try {
-    return await rpc('com.atproto.server.createSession', { body: { identifier: handle, password } })
-  } catch {
+    return await signIn(name, password)
+  } catch (error) {
+    if (error.status !== 401) throw error
     return createAccount(name, password)
   }
 }
 
+const spaceUri = (session, skey) => `at://${session.did}/space/${SPACE_TYPE}/${skey}`
 async function ensureSpace(session, skey, policy) {
-  const space = `at://${session.did}/space/${SPACE_TYPE}/${skey}`
+  const space = spaceUri(session, skey)
   try {
     await rpc('com.atproto.space.getSpace', { token: session.accessJwt }, { space })
-  } catch {
+  } catch (error) {
+    if (error.status !== 400 && error.status !== 404) throw error
     const created = await rpc('com.atproto.space.createSpace', { token: session.accessJwt, body: { spaceType: SPACE_TYPE, skey, policy } })
     assert.equal(created.space, space)
   }
@@ -180,6 +185,10 @@ async function startAuthority() {
     },
   })
   children.push(child)
+  child.once('exit', (code) => {
+    console.error(`home: the authority service stopped (${code ?? 'signal'})`)
+    stop(1)
+  })
   await waitFor(`${accounts}/health`)
   // The app reads this home's profile directory with a token whose hash the service looks up; it is the
   // same token the app's functions hold, so nothing is handed over after start.
@@ -192,12 +201,13 @@ async function startAuthority() {
   return { authority, space }
 }
 
+const exampleAccounts = () => JSON.parse(fs.readFileSync('/code/demo-profiles.json', 'utf8')).accounts.slice(0, EXAMPLES)
+const examplePassword = (item) => createHash('sha256').update(`${env('CS_SPACE_PASSWORD')}-${item.id}`).digest('hex')
+
 async function seedExamples() {
-  const fixture = JSON.parse(fs.readFileSync('/code/demo-profiles.json', 'utf8'))
   const clientId = `${accounts}/v1/apps/${appId}/client-metadata.json`
-  const seeded = []
-  for (const item of fixture.accounts.slice(0, EXAMPLES)) {
-    const session = await accountFor(`example-${item.id}`, createHash('sha256').update(`${env('CS_SPACE_PASSWORD')}-${item.id}`).digest('hex'))
+  for (const item of exampleAccounts()) {
+    const session = await accountFor(`example-${item.id}`, examplePassword(item))
     const space = await ensureSpace(session, 'profile', {
       $type: 'com.atproto.memberspace.policy', publicRead: true, publicWrite: false, allowedApps: [clientId],
     })
@@ -206,11 +216,20 @@ async function seedExamples() {
     })
     await write(PROFILE, 'self', item.profile)
     await write(LISTING, LISTING_KEY, { $type: LISTING, profile: `${space}/${session.did}/${PROFILE}/self`, ...item.listing })
-    const stored = await rpc('com.atproto.space.getRecord', { token: session.accessJwt }, { space, repo: session.did, collection: PROFILE, rkey: 'self' })
-    assert.equal(stored.value.displayName, item.profile.displayName, 'An example profile was not stored')
-    seeded.push({ did: session.did, handle: session.handle, space, displayName: item.profile.displayName })
   }
-  return seeded
+}
+
+/** Reads every example back from the PDS; creates and changes nothing, and fails when one is missing. */
+async function readExamples() {
+  const found = []
+  for (const item of exampleAccounts()) {
+    const session = await signIn(`example-${item.id}`, examplePassword(item))
+    const space = spaceUri(session, 'profile')
+    const stored = await rpc('com.atproto.space.getRecord', { token: session.accessJwt }, { space, repo: session.did, collection: PROFILE, rkey: 'self' })
+    assert.equal(stored.value.displayName, item.profile.displayName, 'An example profile is not what was stored')
+    found.push({ did: session.did, handle: session.handle, space, displayName: item.profile.displayName })
+  }
+  return found
 }
 
 async function main() {
@@ -218,7 +237,8 @@ async function main() {
   await waitFor('http://plc:3000/_health')
   await waitFor(`${pds}/xrpc/_health`)
   const { authority, space } = await startAuthority()
-  const examples = await seedExamples()
+  await seedExamples()
+  const examples = await readExamples()
   fs.writeFileSync(path.join(dataDir, 'space.json'), JSON.stringify({ spaceUri: space, authorityDid: authority.did, examples }))
   fs.writeFileSync('/tmp/ready', '')
   console.error('The local home is ready.')
@@ -234,7 +254,7 @@ process.on('SIGINT', () => stop())
 try {
   if (process.argv[2] === 'verify') {
     // `node home.mjs verify` (run by check.mjs inside the running home): reads every example back from the PDS.
-    console.log(JSON.stringify(await seedExamples()))
+    console.log(JSON.stringify(await readExamples()))
     process.exit(0)
   }
   await main()

@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { generateInstance, homeSettings, parseEnv, readInstance, renderEnv, signJwt, slugOf, token, validateAppId, validatePort, writeInstance } from './lib.mjs'
+import { generateInstance, homeSettings, parseEnv, readInstance, renderEnv, signJwt, slugOf, token, validateAppId, validateLook, validatePort, writeInstance } from './lib.mjs'
 
 const instance = (withHome) => generateInstance({ name: 'Cherry Seed', slug: 'cherry-seed', appId: 'cherry-seed', appPort: 3000, apiPort: 54321, withHome })
 
@@ -22,6 +22,12 @@ test('app ids and ports follow the authority service and the unprivileged range'
   for (const bad of ['A', 'x', '1abc', 'has space', 'a'.repeat(42)]) assert.throws(() => validateAppId(bad))
   assert.equal(validatePort('3000', '--port'), 3000)
   for (const bad of ['80', '70000', 'x', '3000.5']) assert.throws(() => validatePort(bad, '--port'))
+})
+
+test('the look is one of the presets the app ships', () => {
+  assert.equal(validateLook('harbour'), 'harbour')
+  assert.throws(() => validateLook('neon'), /--look must be one of: .*cherry-seed/)
+  assert.equal(instance(false).CS_LOOK, 'cherry-seed')
 })
 
 test('the anon and service keys verify against the instance JWT secret and carry their role', () => {

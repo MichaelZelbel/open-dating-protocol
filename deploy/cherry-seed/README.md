@@ -13,6 +13,22 @@ bash deploy/cherry-seed/down.sh --name "Cherry Seed" # removes everything of it
 Needs Docker with Compose, `openssl` and Node 22 or newer. Open the app at the address `up.sh` prints
 (`http://localhost:3000` for the first instance).
 
+## Settings
+
+Settings are flags of `up.sh`, fixed when the instance is first made (to change one, `down.sh` and start again):
+
+| Flag | Meaning |
+| --- | --- |
+| `--name NAME` | the instance and the app's displayed name (default "Cherry Seed") |
+| `--app-id ID` | the id the app has at its home (default: the name as a slug) |
+| `--port`, `--api-port` | the app's and the API's loopback ports (default: the first free ones from 3000 and 54321) |
+| `--look ID` | the app's look preset: `cherry-seed` (default), `harbour` or `meadow` |
+| `--with-home` | also start a local home (below) |
+| `--no-email-confirm` | sign-ups are confirmed at once; already the only mode, since no mail server is reachable |
+
+The app has no setting for a purpose, so there is no flag for one. `down.sh --keep-data` removes the containers and
+network but keeps the volumes and the state directory, so `up.sh --name NAME` brings the same data back.
+
 ## A second instance beside the first
 
 ```sh
@@ -36,11 +52,15 @@ node deploy/cherry-seed/check.mjs --name "Cherry Seed"
 `pds.<slug>.odp.test` and `accounts.<slug>.odp.test` over the instance's lab certificate, runs the
 [authority service](../authority-service) for this one app, and loads three fictional example profiles into the
 PDS. The app's functions are given that home as their primary home, so members' profiles live in the home and
-never in the app's database; `check.mjs` reads the examples back from the PDS and looks for them in the database.
+never in the app's database; `check.mjs` reads the examples back from the PDS (without changing them) and looks for them in the database.
 The instance's private network is the only way to those names: they resolve nowhere else, and nothing reaches a
 live home or `accounts.opendatingprotocol.com`. The examples are in the home only; they are not published to the
 app's directory, which members do through their own sign-in. An instance made without `--with-home` stays
 without a home; remove it with `down.sh` first to add one.
+
+`check.mjs` also walks the app's journey through the instance's API with two test accounts (sign-up and sign-in, a
+profile each read back, Browse, like, match, chat) and deletes them. That walk writes the test profiles through the
+app's database functions; the leg through a member's own sign-in at the home (the browser's) is not driven by the check.
 
 ## What is reachable and what is kept
 

@@ -2,6 +2,7 @@
 // Checks one running Cherry Seed instance: `node deploy/cherry-seed/check.mjs [--name NAME]`.
 // Prints only pass or fail lines (names of checks, never a key, token or password); exits 1 on any failure.
 import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -67,6 +68,66 @@ await check('the functions answer', async () => {
     if (code >= 500) return `${name} HTTP ${code}`
   }
 })
+// The walk the contract names, through the instance's own API as the app does it: two test accounts sign up and
+// sign in, each makes a profile and reads it back, the second finds the first in Browse and likes it, the first
+// answers yes, and they exchange a chat message. The accounts are deleted at the end.
+async function api(path, { token, method = 'POST', body, headers } = {}) {
+  const response = await fetch(`${apiBase}${path}`, {
+    method,
+    headers: { ...anon, 'content-type': 'application/json', authorization: `Bearer ${token ?? instance.ANON_KEY}`, ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(20_000),
+  })
+  const text = await response.text()
+  const data = text ? JSON.parse(text) : undefined
+  if (!response.ok) throw new Error(`${path.split('?')[0]}: HTTP ${response.status} ${data?.message ?? data?.msg ?? ''}`.trim())
+  return data
+}
+const rpc = (fn, token, args) => api(`/rest/v1/rpc/${fn}`, { token, body: args ?? {} })
+const marker = randomBytes(4).toString('hex')
+const people = [
+  { name: 'Checka', age: 29, gender: 'Woman', seeks: 'Man' },
+  { name: 'Checkb', age: 31, gender: 'Man', seeks: 'Woman' },
+].map((person) => ({ ...person, email: `${person.name.toLowerCase()}-${marker}@example.test`, password: randomBytes(18).toString('base64url'), headline: `${person.name} ${marker}` }))
+const [first, second] = people
+const toDelete = []
+
+async function signUpAndIn(person) {
+  const user = await api('/auth/v1/signup', { body: { email: person.email, password: person.password, data: { name: person.name, age: person.age, adult: true, consent: true } } })
+  toDelete.push(user.user?.id ?? user.id)
+  const session = await api('/auth/v1/token?grant_type=password', { body: { email: person.email, password: person.password } })
+  person.token = session.access_token
+  const account = await rpc('my_account', person.token)
+  return account.email === person.email ? undefined : 'the account read back is not the one made'
+}
+async function makeProfile(person) {
+  await rpc('finish_wizard', person.token, {
+    p_household: { kind: 'single', me: { genders: [person.gender] }, partners: [] },
+    p_light: { meet: [person.seeks], open_to: ['dating'], where: ['vrchat'], headline: person.headline },
+  })
+  const [light] = await api(`/rest/v1/lights?select=id,headline&headline=eq.${encodeURIComponent(person.headline)}`, { token: person.token, method: 'GET' })
+  person.lightId = light?.id
+  return light?.headline === person.headline ? undefined : 'the profile was not read back'
+}
+async function browseLikeMatchChat() {
+  const found = await api(`/rest/v1/lights?select=id&headline=eq.${encodeURIComponent(first.headline)}`, { token: second.token, method: 'GET' })
+  if (found.length !== 1) return 'the second account does not find the first in Browse'
+  const knock = await rpc('send_knock', second.token, { p_light_id: first.lightId, p_reason: 'Hello from the check, shall we talk?' })
+  const answered = await rpc('answer_knock', first.token, { p_knock_id: knock.id, p_answer: 'yes' })
+  if (answered?.status !== 'door_open' && !(await rpc('list_conversations', first.token)).length) return 'liking back did not open a chat'
+  const [conversation] = await rpc('list_conversations', first.token)
+  await rpc('send_message', first.token, { p_conversation_id: conversation.id, p_text: `Hi, this is ${marker}` })
+  const read = await rpc('read_messages', second.token, { p_conversation_id: conversation.id })
+  return read.messages.some((message) => message.text === `Hi, this is ${marker}`) ? undefined : 'the message did not arrive'
+}
+await check('a test account signs up and signs in', async () => (await signUpAndIn(first)) ?? (await signUpAndIn(second)))
+await check('each account makes a profile and reads it back', async () => (await makeProfile(first)) ?? (await makeProfile(second)))
+await check('the second account finds the first in Browse, likes it, matches and chats', browseLikeMatchChat)
+await check('the test accounts are removed', async () => {
+  for (const id of toDelete.filter(Boolean)) await api(`/auth/v1/admin/users/${id}`, { token: instance.SERVICE_ROLE_KEY, method: 'DELETE' })
+  return toDelete.length === people.length ? undefined : 'a test account was not made'
+})
+
 await check('every migration is applied', () => {
   const files = fs.readdirSync(migrationsDir).filter((file) => file.endsWith('.sql')).length
   const db = projectContainers().find((id) => docker('inspect', '--format', '{{index .Config.Labels "com.docker.compose.service"}}', id) === 'db')

@@ -58,7 +58,7 @@ services:
       GOTRUE_JWT_ISSUER: ${CS_API_URL}
       GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
       GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: "false"
-      # No mail server is reachable from here, so addresses are confirmed on sign-up.
+      # No mail server is reachable from here, so addresses are confirmed on sign-up (`up.sh --no-email-confirm`).
       GOTRUE_MAILER_AUTOCONFIRM: "true"
       GOTRUE_EXTERNAL_PHONE_ENABLED: "false"
     healthcheck:
@@ -324,7 +324,7 @@ services:
       migrate: { condition: service_completed_successfully }
       kong: { condition: service_healthy }
     environment:
-      APP_PRESET: cherry-seed
+      APP_PRESET: ${CS_LOOK:-cherry-seed}
       APP_NAME: ${CS_NAME}
       APP_SUPABASE_URL: ${CS_API_URL}
       APP_SUPABASE_PUBLISHABLE_KEY: ${ANON_KEY}
