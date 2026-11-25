@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: bash deploy/cherry-seed/up.sh [--name NAME] [--port PORT] [--api-port PORT] [--app-id ID] [--with-home]
+Usage: bash deploy/cherry-seed/up.sh [--name NAME] [--port PORT] [--api-port PORT] [--app-id ID]
 
 Starts one Cherry Seed instance in Docker: a trimmed Supabase (db, auth, rest, kong, functions,
 storage), the migrations, and the app. Only two ports are published, both on 127.0.0.1 (loopback):
@@ -13,14 +13,13 @@ Nothing else is reachable from outside and no secret is printed. Ready means the
   --name NAME     the instance and the app's displayed name (default "Cherry Seed"); a second
                   instance needs another name, and usually its own --port and --api-port
   --app-id ID     the id the app has at its home (default: NAME as a lowercase slug)
-  --with-home     also start a local, closed Open Dating home with fictional example profiles
 
 State (secrets, certificate) is kept in ${XDG_STATE_HOME:-~/.local/state}/cherry-seed/<slug>/ until
 down.sh removes it. Stop and remove one instance with: bash deploy/cherry-seed/down.sh --name NAME
 USAGE
 }
 
-name='Cherry Seed' port='' api_port='' app_id='' with_home=false
+name='Cherry Seed' port='' api_port='' app_id=''
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -28,7 +27,7 @@ while [[ $# -gt 0 ]]; do
     --port) port="${2:?--port needs a value}"; shift 2 ;;
     --api-port) api_port="${2:?--api-port needs a value}"; shift 2 ;;
     --app-id) app_id="${2:?--app-id needs a value}"; shift 2 ;;
-    --with-home) with_home=true; shift ;;
+    --with-home) echo 'The local home is not available yet in this version.' >&2; exit 2 ;;
     *) usage >&2; exit 2 ;;
   esac
 done
@@ -66,7 +65,7 @@ claimed_ports() {
 state_dir="$("${lib[@]}" init --name "$name" \
   --port "${port:-$(free_port 3000 $(claimed_ports))}" \
   --api-port "${api_port:-$(free_port 54321 $(claimed_ports))}" \
-  ${app_id:+--app-id "$app_id"} $([[ $with_home == true ]] && echo --with-home))"
+  ${app_id:+--app-id "$app_id"})"
 env_file="$state_dir/instance.env"
 setting() { sed -n "s/^$1='\(.*\)'$/\1/p" "$env_file"; }
 
