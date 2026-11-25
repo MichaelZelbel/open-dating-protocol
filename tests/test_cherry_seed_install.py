@@ -10,7 +10,7 @@ INSTALLER = ROOT / 'deploy' / 'self-host' / 'install-cherry-seed.sh'
 SMTP_PASSWORD = 'Tr0ub4dor-smtp-secret'
 FLAGS = [
     '--dry-run', '--non-interactive', '--name', 'Demo Seed', '--look', 'harbour', '--purpose', 'A test app',
-    '--domain', 'dates.example.org', '--contact-email', 'ops@example.org',
+    '--domain', 'dates.example.org', '--contact-email', 'ops@example.org', '--email-from', 'hello@example.org',
     '--smtp-url', f'smtps://mailer:{SMTP_PASSWORD}@smtp.example.org:465/',
     '--home-pds-host', 'pds.example.org', '--print-recovery-key-once',
 ]
@@ -72,9 +72,24 @@ class CherrySeedInstallerDryRun(unittest.TestCase):
         self.assertIn('--domain', result.stderr)
         self.assertIn('--smtp-url', result.stderr)
 
+    def test_the_sender_is_a_missing_answer_when_not_given(self):
+        for flags in (['--dry-run', '--non-interactive', '--name', 'Demo Seed'], [f for f in FLAGS if f not in ('--email-from', 'hello@example.org')]):
+            result = run(*flags)
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn('--email-from (CHERRY_SEED_EMAIL_FROM)', result.stderr)
+
+    def test_the_plan_names_the_sender_the_home_hosts_components_and_certificates(self):
+        out = run(*FLAGS).stdout
+        self.assertIn('sender of sign-up mail: hello@example.org', out)
+        for component in ('account server at https://pds.example.org', 'Space authority',
+                          'admission service at https://accounts.example.org'):
+            self.assertIn(component, out)
+        for host in ('dates.example.org', 'api.dates.example.org', 'pds.example.org', 'accounts.example.org'):
+            self.assertIn(f'certificate: {host}', out)
+
     def test_environment_variables_give_the_same_answers_as_flags(self):
         result = run('--dry-run', '--non-interactive', '--print-recovery-key-once', env={
-            'CHERRY_SEED_NAME': 'Demo Seed', 'CHERRY_SEED_DOMAIN': 'dates.example.org', 'CHERRY_SEED_CONTACT_EMAIL': 'ops@example.org',
+            'CHERRY_SEED_NAME': 'Demo Seed', 'CHERRY_SEED_DOMAIN': 'dates.example.org', 'CHERRY_SEED_CONTACT_EMAIL': 'ops@example.org', 'CHERRY_SEED_EMAIL_FROM': 'hello@example.org',
             'CHERRY_SEED_SMTP_URL': f'smtps://mailer:{SMTP_PASSWORD}@smtp.example.org:465/', 'CHERRY_SEED_HOME_PDS_HOST': 'pds.example.org'})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn(SMTP_PASSWORD, result.stdout)

@@ -28,7 +28,7 @@ Unattended runs pass the same answers as flags or CHERRY_SEED_* environment vari
   --purpose TEXT        CHERRY_SEED_PURPOSE        what the app is for (kept with your answers; the app has no setting for it yet)
   --domain D            CHERRY_SEED_DOMAIN         the app's domain; the API answers at api.<domain>
   --contact-email E     CHERRY_SEED_CONTACT_EMAIL  operator contact address
-  --email-from E        CHERRY_SEED_EMAIL_FROM     sender of sign-up mail (default no-reply@<domain>)
+  --email-from E        CHERRY_SEED_EMAIL_FROM     sender of sign-up mail (asked for; required with --non-interactive)
   --smtp-url URL        CHERRY_SEED_SMTP_URL       smtps://user:password@host:465/ (URL-encode special characters)
   --home local|existing CHERRY_SEED_HOME           install a home on this server too (default), or use the home
                                                    already installed on this server
@@ -171,7 +171,10 @@ ask CHERRY_SEED_PURPOSE 'What is the app for (one line)' 'An open sample dating 
 ask CHERRY_SEED_DOMAIN "The app's domain (a DNS name you control, e.g. dates.example.org)" '' "$domain_re" \
   'Use a full lower-case domain name.' --domain
 ask CHERRY_SEED_CONTACT_EMAIL 'Operator contact email' '' "$email_re" 'Use an email address.' --contact-email
-ask CHERRY_SEED_EMAIL_FROM 'Sender address for sign-up mail' "no-reply@${CHERRY_SEED_DOMAIN:-example.org}" "$email_re" \
+# The sender is a setting of its own: an unattended run that omits it is told so; a person is offered a suggestion.
+email_from_default=''
+if $interactive; then email_from_default="no-reply@${CHERRY_SEED_DOMAIN:-example.org}"; fi
+ask CHERRY_SEED_EMAIL_FROM 'Sender address for sign-up mail' "$email_from_default" "$email_re" \
   'Use an email address.' --email-from
 if [[ -z "${CHERRY_SEED_SMTP_URL:-}" ]] && $interactive; then
   echo 'Mail account the app sends sign-up mail through (any SMTP provider).'
@@ -260,6 +263,12 @@ if $dry_run; then
   echo 'Dry run: nothing below is done and nothing on this machine changes. Secrets appear as <placeholders>.'
   echo "  app \"$name\" (slug $slug, id $CHERRY_SEED_APP_ID) at https://$CHERRY_SEED_DOMAIN, API at https://api.$CHERRY_SEED_DOMAIN"
   echo "  home: $CHERRY_SEED_HOME ($CHERRY_SEED_HOME_PDS_HOST, $CHERRY_SEED_HOME_ACCOUNTS_HOST)"
+  echo "  sender of sign-up mail: $CHERRY_SEED_EMAIL_FROM"
+  echo "  home components: account server at https://$CHERRY_SEED_HOME_PDS_HOST, Space authority, admission service at https://$CHERRY_SEED_HOME_ACCOUNTS_HOST"
+  echo '  HTTPS certificates (Let'"'"'s Encrypt, requested by Caddy on the first visit), one per host:'
+  for cert_host in "$CHERRY_SEED_DOMAIN" "api.$CHERRY_SEED_DOMAIN" "$CHERRY_SEED_HOME_PDS_HOST" "$CHERRY_SEED_HOME_ACCOUNTS_HOST"; do
+    echo "    certificate: $cert_host"
+  done
 fi
 
 # ---- saved answers ---------------------------------------------------------------------------
