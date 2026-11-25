@@ -251,7 +251,29 @@ const stop = (code = 0) => {
 }
 process.on('SIGTERM', () => stop())
 process.on('SIGINT', () => stop())
+/** Writes a member's profile into the space of their own home account, then reads it back from the PDS. */
+async function memberRoundTrip(member) {
+  const session = { did: member.did, accessJwt: member.accessJwt }
+  assert.equal(member.spaceUri, spaceUri(session, 'profile'), 'The member space is not the profile space')
+  const clientId = `${accounts}/v1/apps/${appId}/client-metadata.json`
+  const space = await ensureSpace(session, 'profile', {
+    $type: 'com.atproto.memberspace.policy', publicRead: true, publicWrite: false, allowedApps: [clientId],
+  })
+  const record = { $type: PROFILE, displayName: member.displayName }
+  await rpc('com.atproto.space.putRecord', {
+    token: session.accessJwt, body: { space, repo: session.did, collection: PROFILE, rkey: 'self', validate: false, record },
+  })
+  const stored = await rpc('com.atproto.space.getRecord', { token: session.accessJwt }, { space, repo: session.did, collection: PROFILE, rkey: 'self' })
+  return { did: session.did, displayName: stored.value.displayName }
+}
+
 try {
+  if (process.argv[2] === 'member') {
+    // `node home.mjs member` (run by check.mjs inside the running home): the member's session arrives on stdin, never on the command line.
+    const input = JSON.parse(fs.readFileSync(0, 'utf8'))
+    console.log(JSON.stringify(await memberRoundTrip(input)))
+    process.exit(0)
+  }
   if (process.argv[2] === 'verify') {
     // `node home.mjs verify` (run by check.mjs inside the running home): reads every example back from the PDS.
     console.log(JSON.stringify(await readExamples()))

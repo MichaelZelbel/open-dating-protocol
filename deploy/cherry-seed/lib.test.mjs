@@ -24,6 +24,16 @@ test('app ids and ports follow the authority service and the unprivileged range'
   for (const bad of ['80', '70000', 'x', '3000.5']) assert.throws(() => validatePort(bad, '--port'))
 })
 
+test('every preset file declares the id its file name gives it (the app keys presets by that id)', () => {
+  const dir = path.join(import.meta.dirname, '..', '..', 'apps', 'cherry-seed', 'src', 'config', 'presets')
+  const files = fs.readdirSync(dir).filter((file) => file.endsWith('.ts'))
+  assert.ok(files.length > 0)
+  for (const file of files) {
+    const id = /^\s*id:\s*"([^"]+)"/m.exec(fs.readFileSync(path.join(dir, file), 'utf8'))?.[1]
+    assert.equal(id, file.slice(0, -3), `${file} declares id ${id}`)
+  }
+})
+
 test('the look is one of the presets the app ships', () => {
   assert.equal(validateLook('harbour'), 'harbour')
   assert.throws(() => validateLook('neon'), /--look must be one of: .*cherry-seed/)

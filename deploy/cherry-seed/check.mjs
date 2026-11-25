@@ -109,6 +109,16 @@ async function makeProfile(person) {
   person.lightId = light?.id
   return light?.headline === person.headline ? undefined : 'the profile was not read back'
 }
+// With a home, the profile lands there: the app's functions open the member's account on the home (the same
+// session the browser gets), the profile is written into the member's own space on the home's PDS, and read back from it.
+async function profileOnHome(person) {
+  const session = await api('/functions/v1/odp-managed', { token: person.token, body: { operation: 'owner-session' } })
+  if (!session?.ok || !session.did || !session.accessJwt) return 'the functions did not open an account on the home'
+  const home = projectContainers().find((id) => docker('inspect', '--format', '{{index .Config.Labels "com.docker.compose.service"}}', id) === 'home')
+  const input = JSON.stringify({ did: session.did, accessJwt: session.accessJwt, spaceUri: session.spaceUri, displayName: person.headline })
+  const out = execFileSync('docker', ['exec', '-i', home, 'node', '/code/home.mjs', 'member'], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] })
+  return JSON.parse(out).displayName === person.headline ? undefined : 'the profile read back from the home is not the one written'
+}
 async function browseLikeMatchChat() {
   const found = await api(`/rest/v1/lights?select=id&headline=eq.${encodeURIComponent(first.headline)}`, { token: second.token, method: 'GET' })
   if (found.length !== 1) return 'the second account does not find the first in Browse'
@@ -122,6 +132,9 @@ async function browseLikeMatchChat() {
 }
 await check('a test account signs up and signs in', async () => (await signUpAndIn(first)) ?? (await signUpAndIn(second)))
 await check('each account makes a profile and reads it back', async () => (await makeProfile(first)) ?? (await makeProfile(second)))
+if (instance.CS_WITH_HOME === 'true') {
+  await check('each account has an account on the home, and its profile is written there and read back from the home', async () => (await profileOnHome(first)) ?? (await profileOnHome(second)))
+}
 await check('the second account finds the first in Browse, likes it, matches and chats', browseLikeMatchChat)
 await check('the test accounts are removed', async () => {
   for (const id of toDelete.filter(Boolean)) await api(`/auth/v1/admin/users/${id}`, { token: instance.SERVICE_ROLE_KEY, method: 'DELETE' })

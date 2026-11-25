@@ -185,6 +185,7 @@ services:
       ODP_APP_JWK: ${CS_APP_JWK:-}
       ODP_FEED_TOKEN: ${CS_FEED_TOKEN:-}
       ODP_WEBHOOK_TOKEN: ${CS_WEBHOOK_TOKEN:-}
+      ODP_MANAGED_ENCRYPTION_KEY: ${CS_MANAGED_KEY:-}
       DENO_CERT: /tls/ca.pem
       DENO_TLS_CA_STORE: mozilla,system
       SSL_CERT_FILE: /tls/ca.pem

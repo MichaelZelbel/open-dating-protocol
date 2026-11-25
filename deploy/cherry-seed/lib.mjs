@@ -88,6 +88,7 @@ export function generateInstance({ name, slug, appId, appPort, apiPort, withHome
       CS_APP_PUBLIC_JWK: JSON.stringify(keys.publicJwk),
       CS_FEED_TOKEN: token(),
       CS_WEBHOOK_TOKEN: token(),
+      CS_MANAGED_KEY: randomBytes(32).toString('base64'),
       CS_PLC_PG_PASSWORD: hex(24),
       CS_PDS_JWT_SECRET: hex(32),
       CS_PDS_ADMIN_PASSWORD: hex(32),
