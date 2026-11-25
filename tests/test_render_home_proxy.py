@@ -27,6 +27,8 @@ class HomeProxyTests(unittest.TestCase):
             self.assertIn('ask http://127.0.0.1:31340/', caddy)
             self.assertIn('reverse_proxy 127.0.0.1:31338', caddy)
             self.assertNotIn('cherishly', caddy.lower())
+            self.assertIn(f'import {directory}/sites/*.caddy', caddy)
+            self.assertTrue((Path(directory) / 'sites').is_dir())
             self.assertIn('ExecStart=/usr/bin/caddy run', service)
 
     def test_home_publishes_prepared_example_did_documents_and_proxies_the_rest(self):

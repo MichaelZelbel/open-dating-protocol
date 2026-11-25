@@ -184,6 +184,10 @@ export function productionSettings(values, { domain, smtpUrl, emailFrom, home })
 }
 
 /** The home's entry for this app: its `supabase-adult` adapter, key, webhook and the origin it signs in from. */
+export function mergePartners(current, entry) {
+  return { ...current, ...entry }
+}
+
 export function partnerEntry(values) {
   return {
     type: 'supabase-adult',
@@ -223,7 +227,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       process.exit(0)
     }
     if (process.argv[2] === 'production') {
-      // `node lib.mjs production <state dir> --domain D --smtp-url URL --email-from E [--home-name N --home-pds-host H
+      // `node lib.mjs production <state dir> --domain D --email-from E [--home-name N --home-pds-host H
       // --home-accounts-host H --space-uri U]` rewrites the addresses, mail and home settings of an instance.
       const [, , , dir, ...rest] = process.argv
       const given = {}
@@ -231,6 +235,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         if (!rest[index]?.startsWith('--') || rest[index + 1] === undefined) throw new Error(`Bad option ${rest[index]}`)
         given[rest[index].slice(2)] = rest[index + 1]
       }
+      // The mail password stays out of the command line, where any local user could read it.
+      given['smtp-url'] = process.env.ODP_SMTP_URL
       const values = readInstance(dir)
       const home = given['space-uri'] ? { name: given['home-name'], pdsHost: given['home-pds-host'], accountsHost: given['home-accounts-host'], spaceUri: given['space-uri'] } : undefined
       const next = { ...values, ...productionSettings(values, { domain: given.domain, smtpUrl: given['smtp-url'], emailFrom: given['email-from'], home }) }
@@ -238,10 +244,14 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       process.exit(0)
     }
     if (process.argv[2] === 'partner') {
-      // `node lib.mjs partner <state dir> <file>` writes this app's entry for the home's partners file (mode 0600).
-      const [, , , dir, file] = process.argv
+      // `node lib.mjs partner <state dir> <file> [current partners file]` writes this app's entry, joined with the
+      // apps in the current file, as the home's partners file (mode 0600).
+      const [, , , dir, file, currentFile] = process.argv
       const values = readInstance(dir)
-      fs.writeFileSync(file, JSON.stringify({ [values.CS_APP_ID]: partnerEntry(values) }, null, 2) + '\n', { mode: 0o600 })
+      const current = currentFile && fs.existsSync(currentFile) ? JSON.parse(fs.readFileSync(currentFile, 'utf8')) : {}
+      const partners = mergePartners(current, { [values.CS_APP_ID]: partnerEntry(values) })
+      fs.writeFileSync(`${file}.new`, JSON.stringify(partners, null, 2) + '\n', { mode: 0o600 })
+      fs.renameSync(`${file}.new`, file)
       process.exit(0)
     }
     if (process.argv[2] !== 'init') throw new Error('Usage: node lib.mjs init --name N --port P --api-port P [--app-id ID] [--with-home] [--look ID] [--no-email-confirm]')

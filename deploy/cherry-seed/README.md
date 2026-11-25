@@ -2,7 +2,7 @@
 
 One command starts a runnable [Cherry Seed](../../apps/cherry-seed) on your machine, in Docker: a trimmed
 Supabase (db, auth, rest, kong, functions, storage), the app's migrations, and the app itself.
-It is for trying and developing Cherry Seed, not a production deployment.
+It is for trying and developing Cherry Seed. A production server is set up by [`install-cherry-seed.sh`](../self-host/README.md#cherry-seed), which reuses this directory; instances it makes keep their state under `/var/lib/cherry-seed/<slug>`, not where `down.sh` looks by default (see the Remove steps there).
 
 ```sh
 bash deploy/cherry-seed/up.sh --name "Cherry Seed"   # starts it; the first run builds images and takes minutes

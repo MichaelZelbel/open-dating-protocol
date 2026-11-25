@@ -317,16 +317,16 @@ run bash "$self_host/install-prerequisites.sh"
 # ---- the instance: secrets and settings ---------------------------------------------------------
 step "Create the instance's secrets in $instance_env if it does not exist (a second run keeps them), then set the public addresses and the mail account."
 lib=(node "$cherry/lib.mjs")
-production_args=(--domain "$CHERRY_SEED_DOMAIN" --smtp-url "$CHERRY_SEED_SMTP_URL" --email-from "$CHERRY_SEED_EMAIL_FROM")
+production_args=(--domain "$CHERRY_SEED_DOMAIN" --email-from "$CHERRY_SEED_EMAIL_FROM")
 if $dry_run; then
   echo "    $ XDG_STATE_HOME=$(dirname "$state_root") node $cherry/lib.mjs init --name '$name' --app-id $CHERRY_SEED_APP_ID --port $CHERRY_SEED_APP_PORT --api-port $CHERRY_SEED_API_PORT --look $CHERRY_SEED_LOOK --with-home"
-  echo "    $ node $cherry/lib.mjs production $state --domain $CHERRY_SEED_DOMAIN --smtp-url '$redacted_smtp' --email-from $CHERRY_SEED_EMAIL_FROM"
+  echo "    $ ODP_SMTP_URL='$redacted_smtp' node $cherry/lib.mjs production $state --domain $CHERRY_SEED_DOMAIN --email-from $CHERRY_SEED_EMAIL_FROM"
   echo "    file $instance_env (mode 600, owner root): database password, JWT secret, API keys, app signing key, feed and webhook tokens: <generated, never printed>"
 else
   install -d -m 0700 "$state_root"
   XDG_STATE_HOME="$(dirname "$state_root")" "${lib[@]}" init --name "$name" --app-id "$CHERRY_SEED_APP_ID" \
     --port "$CHERRY_SEED_APP_PORT" --api-port "$CHERRY_SEED_API_PORT" --look "$CHERRY_SEED_LOOK" --with-home >/dev/null
-  "${lib[@]}" production "$state" "${production_args[@]}"
+  ODP_SMTP_URL="$CHERRY_SEED_SMTP_URL" "${lib[@]}" production "$state" "${production_args[@]}"
 fi
 step "Make the internal TLS files $state/tls (the gateway needs a certificate on its private port; the functions trust the system roots)."
 if $dry_run; then
@@ -356,24 +356,12 @@ $skip_smtp && home_args+=(--skip-smtp-check)
 
 step "Register the app at the home: its entry (the supabase-adult adapter, keys and webhook) joins the apps the home already has, in $partners_file."
 if $dry_run; then
-  echo "    $ node $cherry/lib.mjs partner $state <entry file>   (entry holds the API keys: <generated, never printed>)"
+  echo "    $ node $cherry/lib.mjs partner $state $partners_file $home_data/admission/partners.json   (the entry holds the API keys: <generated, never printed>)"
   echo "    file $partners_file (mode 600, owner root): { \"$CHERRY_SEED_APP_ID\": { \"type\": \"supabase-adult\", \"url\": \"https://api.$CHERRY_SEED_DOMAIN\", \"publicKey\": \"<secret>\", \"serviceKey\": \"<secret>\", ... } } plus every app already at the home"
   echo "    file $feed_token_file (mode 600, owner root): <the app's feed token, from $instance_env>"
 else
-  entry="$(mktemp)"; trap 'rm -f "$entry"' EXIT
-  "${lib[@]}" partner "$state" "$entry"
-  install -d -m 0700 "$home_config"
-  python3 - "$entry" "$home_data/admission/partners.json" "$partners_file" <<'PY'
-import json, os, sys
-entry, current, target = sys.argv[1:]
-partners = json.load(open(current)) if os.path.exists(current) else {}
-partners.update(json.load(open(entry)))
-os.makedirs(os.path.dirname(target), exist_ok=True)
-fd = os.open(target + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, 'w') as handle:
-    json.dump(partners, handle, indent=2); handle.write('\n')
-os.replace(target + '.new', target)
-PY
+  install -d -m 0700 "$home_config" "$(dirname "$partners_file")"
+  "${lib[@]}" partner "$state" "$partners_file" "$home_data/admission/partners.json"
   feed_token="$(sed -n "s/^CS_FEED_TOKEN='\(.*\)'$/\1/p" "$instance_env")"
   if [[ -f "$feed_token_file" ]]; then
     [[ "$(cat "$feed_token_file")" == "$feed_token" ]] || die "The home already holds a different feed token for $CHERRY_SEED_APP_ID ($feed_token_file); choose another --app-id."
@@ -395,12 +383,12 @@ step "Give the app the home's address and admission Space ($home_config/space.js
 home_settings_args=(--home-name "$CHERRY_SEED_HOME_NAME" --home-pds-host "$CHERRY_SEED_HOME_PDS_HOST"
   --home-accounts-host "$CHERRY_SEED_HOME_ACCOUNTS_HOST")
 if $dry_run; then
-  printf '    $ node %q production %q' "$cherry/lib.mjs" "$state"
-  printf ' %q' --domain "$CHERRY_SEED_DOMAIN" --smtp-url "$redacted_smtp" --email-from "$CHERRY_SEED_EMAIL_FROM" "${home_settings_args[@]}" --space-uri '<Space URI from space.json>'
+  printf '    $ ODP_SMTP_URL=%q node %q production %q' "$redacted_smtp" "$cherry/lib.mjs" "$state"
+  printf ' %q' --domain "$CHERRY_SEED_DOMAIN" --email-from "$CHERRY_SEED_EMAIL_FROM" "${home_settings_args[@]}" --space-uri '<Space URI from space.json>'
   printf '\n'
 else
   space_uri="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["spaceUri"])' "$home_config/space.json")"
-  "${lib[@]}" production "$state" "${production_args[@]}" "${home_settings_args[@]}" --space-uri "$space_uri"
+  ODP_SMTP_URL="$CHERRY_SEED_SMTP_URL" "${lib[@]}" production "$state" "${production_args[@]}" "${home_settings_args[@]}" --space-uri "$space_uri"
 fi
 
 # ---- the service ------------------------------------------------------------------------------
@@ -434,34 +422,22 @@ run systemctl restart "$unit"
 
 # ---- HTTPS ------------------------------------------------------------------------------------
 caddyfile="$home_config/Caddyfile"
-begin="# cherry-seed:$slug begin"; end="# cherry-seed:$slug end"
-caddy_block="$begin
-$CHERRY_SEED_DOMAIN {
+site_file="$home_config/sites/$slug.caddy"
+site_text="$CHERRY_SEED_DOMAIN {
   reverse_proxy 127.0.0.1:$CHERRY_SEED_APP_PORT
 }
 
 api.$CHERRY_SEED_DOMAIN {
   reverse_proxy 127.0.0.1:$CHERRY_SEED_API_PORT
-}
-$end"
-step "Put Caddy in front: add these two sites to the home's Caddyfile ($caddyfile) and restart odp-caddy.service. Certificates come from Let's Encrypt on the first visit."
+}"
+step "Put Caddy in front: write these two sites to $site_file (the home's Caddyfile imports every file in that directory, and install-home.sh keeps the import) and restart odp-caddy.service. Certificates come from Let's Encrypt on the first visit."
 if $dry_run; then
-  printf '%s\n' "$caddy_block" | sed 's/^/      | /'
+  put_file "$site_file" 0644 root:root "$site_text"
   echo "    $ caddy validate --config $caddyfile --adapter caddyfile"
   echo '    $ systemctl restart odp-caddy.service'
 else
-  python3 - "$caddyfile" "$begin" "$end" "$caddy_block" <<'PY'
-import sys
-path, begin, end, block = sys.argv[1:]
-text = open(path).read()
-if begin in text and end in text:
-    head, rest = text.split(begin, 1)
-    text = head.rstrip('\n') + '\n' + rest.split(end, 1)[1].lstrip('\n')
-open(path + '.new', 'w').write(text.rstrip('\n') + '\n\n' + block + '\n')
-PY
-  chmod 0644 "$caddyfile.new"
-  "$(command -v caddy)" validate --config "$caddyfile.new" --adapter caddyfile >/dev/null
-  mv "$caddyfile.new" "$caddyfile"
+  put_file "$site_file" 0644 root:root "$site_text"
+  "$(command -v caddy)" validate --config "$caddyfile" --adapter caddyfile >/dev/null
   systemctl restart odp-caddy.service
   systemctl is-active --quiet odp-caddy.service
 fi
