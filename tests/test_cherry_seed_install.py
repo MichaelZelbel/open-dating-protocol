@@ -101,5 +101,52 @@ class CherrySeedInstallerDryRun(unittest.TestCase):
         self.assertIn('Install Cherry Seed', result.stdout)
 
 
+REFUSAL = 'installation already exists'
+
+
+class InstallShExistingInstallCheck(unittest.TestCase):
+    """install.sh's own ordering check, run against a temporary root instead of /etc and /var."""
+
+    def run_install(self, config_files):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            text = (ROOT / 'deploy' / 'self-host' / 'install.sh').read_text()
+            for old, new in (("BASE='/opt", f"BASE='{root}/opt"), ("CONFIG='/etc", f"CONFIG='{root}/etc"),
+                             ("DATA_PARENT='/var/lib", f"DATA_PARENT='{root}/var/lib"),
+                             ("BACKUPS='/var/backups", f"BACKUPS='{root}/var/backups")):
+                text = text.replace(old, new, 1)
+            text = text.replace('[[ "${EUID:-$(id -u)}" -eq 0 ]] ||', 'true ||', 1)  # tests do not run as root
+            script = root / 'install.sh'
+            script.write_text(text)
+            if config_files is not None:
+                config = root / 'etc' / 'open-dating-protocol'
+                config.mkdir(parents=True)
+                for name in config_files:
+                    (config / name).write_text('x\n')
+            stub = root / 'bin'
+            stub.mkdir()
+            (stub / 'docker').write_text('#!/bin/sh\ncase "$1" in info|compose) exit 0;; pull) exit 99;; *) exit 1;; esac\n')  # never touch the real Docker: stop at the pull
+            (stub / 'docker').chmod(0o755)
+            return subprocess.run(['bash', str(script), '--hostname', 'pds.example.org', '--contact', 'a@example.org',
+                                   '--port', '31337'], capture_output=True, text=True, timeout=60,
+                                  env={**os.environ, 'PATH': f"{stub}:{os.environ['PATH']}"})
+
+    def test_a_fresh_root_gets_past_the_existing_install_check(self):
+        result = self.run_install(None)
+        self.assertNotIn(REFUSAL, result.stderr)
+        self.assertIn('Pulling', result.stdout)
+
+    def test_a_config_directory_with_only_a_partner_feed_token_gets_past_it(self):
+        result = self.run_install(['partner-cherry-feed-token'])
+        self.assertNotIn(REFUSAL, result.stderr)
+        self.assertIn('Pulling', result.stdout)
+
+    def test_a_real_earlier_install_is_still_refused(self):
+        result = self.run_install(['partner-cherry-feed-token', 'pds.env'])
+        self.assertIn(REFUSAL, result.stderr)
+        self.assertEqual(result.returncode, 1)
+
+
 if __name__ == '__main__':
     unittest.main()

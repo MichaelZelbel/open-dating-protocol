@@ -67,7 +67,17 @@ else
     echo 'Choose a local port from 1024 to 65535, other than the TLS check port 31340.' >&2
     exit 2
   fi
-if [[ -e "$BASE" || -e "$CONFIG" || -e "$DATA_PARENT" || -e "$BACKUPS" ]]; then
+# A config directory holding only partner feed tokens (install-cherry-seed.sh writes one before the home
+# exists) is not an installation; anything else in it is.
+config_in_use=false
+if [[ -e "$CONFIG" ]]; then
+  if [[ -d "$CONFIG" && ! -L "$CONFIG" ]] && [[ -z "$(find "$CONFIG" -mindepth 1 -maxdepth 1 ! -name 'partner-*-feed-token' -print -quit)" ]]; then
+    :
+  else
+    config_in_use=true
+  fi
+fi
+if [[ -e "$BASE" || "$config_in_use" == true || -e "$DATA_PARENT" || -e "$BACKUPS" ]]; then
   echo 'An Open Dating Protocol PDS installation already exists. This installer will not overwrite it.' >&2
   exit 1
 fi
