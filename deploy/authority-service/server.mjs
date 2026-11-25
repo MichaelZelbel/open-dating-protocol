@@ -40,8 +40,20 @@ if(config.labWriterPds && !(process.env.ODP_ALLOW_LOCAL_PLC==='true' &&
     /^http:\/\/127\.0\.0\.1:\d+$/.test(config.labWriterPds))){
   throw Error('A writer PDS override is only allowed in the isolated local lab')
 }
-const {partners,defaultAppId,webhooks}=loadApps({env:process.env,
-  partnersJson:fs.existsSync(config.partnersFile)?fs.readFileSync(config.partnersFile,'utf8'):undefined})
+const startupPartnersJson=fs.existsSync(config.partnersFile)?fs.readFileSync(config.partnersFile,'utf8'):undefined
+const {partners,defaultAppId,webhooks}=loadApps({env:process.env,partnersJson:startupPartnersJson})
+// Revoking an app means removing it from the partners file; feed tokens must honour that without a restart.
+// Without a file (env-only mode) the startup list is the only source. A file that has become unreadable or
+// invalid refuses every feed request rather than falling back to the startup list.
+function currentPartners() {
+  if(startupPartnersJson===undefined)return partners
+  try {
+    return loadApps({env:process.env,partnersJson:fs.readFileSync(config.partnersFile,'utf8'),warn:()=>{}}).partners
+  } catch(error) {
+    console.error('Partners file cannot be read; refusing feed requests',error.message)
+    throw new ApiError(503,'Partner list unavailable')
+  }
+}
 
 const db = new DatabaseSync(config.db)
 db.exec(`CREATE TABLE IF NOT EXISTS issuances (sub TEXT NOT NULL, issued_at INTEGER NOT NULL);
@@ -305,7 +317,7 @@ function authenticateFeed(request) {
   const hash=createHash('sha256').update(token).digest('hex')
   const client=feedClient.get(hash)
   if(!client)throw new ApiError(403,'Client token rejected')
-  const policy=feedTokenPolicy(partners,client.id,request.headers['x-odp-client'])
+  const policy=feedTokenPolicy(currentPartners(),client.id,request.headers['x-odp-client'])
   if(!policy.allowed)throw new ApiError(403,policy.message)
   return client.id
 }
