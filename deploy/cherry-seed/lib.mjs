@@ -155,9 +155,10 @@ const FEED_PREFIX = 'odp_'
 /**
  * What a server for real people changes in an instance's env file: the public addresses (the app at the
  * domain, the API at api.<domain>), the mail account GoTrue sends sign-up mail through, and, once the home
- * exists, ODP_HOMES with that home as the primary. Everything already in the file (every secret) is kept.
+ * exists, ODP_HOMES with that home as the primary. Addresses are confirmed by mail unless `noEmailConfirm` (the
+ * installer's test switch) confirms them on sign-up. Everything already in the file (every secret) is kept.
  */
-export function productionSettings(values, { domain, smtpUrl, emailFrom, home }) {
+export function productionSettings(values, { domain, smtpUrl, emailFrom, home, noEmailConfirm = false }) {
   const shape = 'ODP_SMTP_URL must be smtps://user:password@host:465/'
   if (!smtpUrl) throw new Error(shape)
   const smtp = new URL(smtpUrl)
@@ -170,6 +171,7 @@ export function productionSettings(values, { domain, smtpUrl, emailFrom, home })
     CS_SMTP_USER: decodeURIComponent(smtp.username),
     CS_SMTP_PASS: decodeURIComponent(smtp.password),
     CS_SMTP_FROM: emailFrom,
+    CS_MAILER_AUTOCONFIRM: noEmailConfirm ? 'true' : 'false',
     CS_FEED_TOKEN: values.CS_FEED_TOKEN.startsWith(FEED_PREFIX) ? values.CS_FEED_TOKEN : FEED_PREFIX + values.CS_FEED_TOKEN,
   }
   if (home) {
@@ -225,11 +227,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       process.exit(0)
     }
     if (process.argv[2] === 'production') {
-      // `ODP_SMTP_URL=smtps://… node lib.mjs production <state dir> --domain D --email-from E [--home-name N --home-pds-host H
-      // --home-accounts-host H --space-uri U]` rewrites the addresses, mail and home settings of an instance.
+      // `ODP_SMTP_URL=smtps://… node lib.mjs production <state dir> --domain D --email-from E [--no-email-confirm] [--home-name N
+      // --home-pds-host H --home-accounts-host H --space-uri U]` rewrites the addresses, mail and home settings of an instance.
       const [, , , dir, ...rest] = process.argv
       const given = {}
       for (let index = 0; index < rest.length; index += 2) {
+        if (rest[index] === '--no-email-confirm') { given['no-email-confirm'] = true; index -= 1; continue }
         if (!rest[index]?.startsWith('--') || rest[index + 1] === undefined) throw new Error(`Bad option ${rest[index]}`)
         given[rest[index].slice(2)] = rest[index + 1]
       }
@@ -237,7 +240,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       if (given['smtp-url'] !== undefined) throw new Error('--smtp-url is not accepted here; set ODP_SMTP_URL')
       const values = readInstance(dir)
       const home = given['space-uri'] ? { name: given['home-name'], pdsHost: given['home-pds-host'], accountsHost: given['home-accounts-host'], spaceUri: given['space-uri'] } : undefined
-      const next = { ...values, ...productionSettings(values, { domain: given.domain, smtpUrl: process.env.ODP_SMTP_URL, emailFrom: given['email-from'], home }) }
+      const next = { ...values, ...productionSettings(values, { domain: given.domain, smtpUrl: process.env.ODP_SMTP_URL, emailFrom: given['email-from'], home, noEmailConfirm: given['no-email-confirm'] === true }) }
       fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv(next), { mode: 0o600 })
       process.exit(0)
     }

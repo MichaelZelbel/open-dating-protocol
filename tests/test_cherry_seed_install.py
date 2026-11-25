@@ -104,6 +104,32 @@ class CherrySeedInstallerDryRun(unittest.TestCase):
 REFUSAL = 'installation already exists'
 
 
+class UnconfirmedSignupSwitch(unittest.TestCase):
+    def switch(self, domain, *extra):
+        flags = [f.replace('dates.example.org', domain) for f in FLAGS]
+        return run(*flags, '--no-email-confirm', *extra)
+
+    def test_a_test_domain_is_accepted_with_a_warning_and_the_setting_reaches_the_instance(self):
+        result = self.switch('dates.example.test')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('WARNING', result.stderr)
+        self.assertIn('without mail', result.stderr)
+        self.assertIn('production', result.stdout)
+        self.assertIn('--no-email-confirm', result.stdout)
+
+    def test_a_real_domain_is_refused_unless_passed_on_purpose(self):
+        refused = self.switch('dates.mysite.org')
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn('--allow-real-domain', refused.stderr)
+        self.assertEqual(self.switch('dates.mysite.org', '--allow-real-domain').returncode, 0)
+
+    def test_without_the_switch_confirmation_stays_required(self):
+        result = run(*FLAGS)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('--no-email-confirm', result.stdout)
+        self.assertNotIn('WARNING', result.stderr)
+
+
 class InstallShExistingInstallCheck(unittest.TestCase):
     """install.sh's own ordering check, run against a temporary root instead of /etc and /var."""
 
