@@ -162,6 +162,8 @@ export type Mandate = {
     chat: boolean;
   };
   knocks_per_day: number;
+  /** true where the limit comes from the member's plan and cannot be set */
+  limit_fixed?: boolean;
 };
 
 // A chat between two profiles, opened when a knock between them is accepted. One per pair.

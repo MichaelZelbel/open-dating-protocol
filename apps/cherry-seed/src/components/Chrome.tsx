@@ -10,9 +10,9 @@ import {
   type Consent,
 } from "@/lib/consent";
 import { signOut } from "@/lib/cherishly/api";
-import { isQuietPath, navLinks } from "@/extensions/registry";
+import { footerLinks, isQuietPath, navLinks } from "@/extensions/registry";
 import { householdOfPerson, profileOf } from "@/protocol/ops";
-import { useDemo, type Me } from "@/state/demo";
+import { useDemo, useFinishSignUp, type Me } from "@/state/demo";
 import type { State } from "@/protocol/types";
 import { HeartMark, MenuIcon, TabIcon } from "./icons";
 
@@ -342,6 +342,11 @@ export function Footer() {
           <Link to="/privacy">Privacy</Link>
           <Link to="/cookies">Cookies</Link>
           <Link to="/terms">Terms</Link>
+          {footerLinks().map((n) => (
+            <Link key={n.to} to={n.to}>
+              {n.label}
+            </Link>
+          ))}
           <button type="button" className="pl-linkbtn" onClick={openConsentSettings}>
             Cookie settings
           </button>
@@ -428,6 +433,7 @@ const TAB_ROUTES = [
 export function Shell({ children }: { children: ReactNode }) {
   const path = useRouterState({ select: (s) => s.location.pathname });
   const { me } = useDemo();
+  useFinishSignUp();
   const tabs =
     Boolean(me) && (path === "/" || TAB_ROUTES.some((p) => path === p || path.startsWith(`${p}/`)));
   return (

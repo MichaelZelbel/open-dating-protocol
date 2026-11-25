@@ -1,7 +1,8 @@
 import { appName } from "@/config/settings";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect } from "react";
-import { SignInForm, SignUpForm } from "@/components/AccountForms";
+import { useEffect, useState } from "react";
+import { ProviderButtons, SignInForm, SignUpForm } from "@/components/AccountForms";
+import { linkErrorOf } from "@/lib/auth-links";
 import { useDemo } from "@/state/demo";
 
 type Search = { next?: string; mode?: "signup" };
@@ -33,6 +34,17 @@ function SignIn() {
   const navigate = useNavigate();
   const { me, ready, reload, notify } = useDemo();
   const target = safeNext(next);
+  const [providerFailed, setProviderFailed] = useState(false);
+
+  // A cancelled or failed provider sign-in comes back here with the error in the address.
+  useEffect(() => {
+    if (!linkErrorOf(window.location.hash, window.location.search)) return;
+    setProviderFailed(true);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("error");
+    url.searchParams.delete("error_description");
+    window.history.replaceState(window.history.state, "", url.pathname + url.search);
+  }, []);
 
   useEffect(() => {
     if (ready && me) void navigate({ href: target, replace: true });
@@ -75,11 +87,19 @@ function SignIn() {
         </Link>
       </div>
       <div className="pl-signin-body" role="tabpanel">
-        {signup ? (
-          <SignUpForm submitLabel="Create my account" />
-        ) : (
-          <SignInForm onDone={done("Welcome back.")} />
-        )}
+        <div>
+          {providerFailed ? (
+            <p className="pl-error" role="alert">
+              That sign-in did not finish, so nothing was changed. Try again, or use your email.
+            </p>
+          ) : null}
+          <ProviderButtons next={target} />
+          {signup ? (
+            <SignUpForm submitLabel="Create my account" />
+          ) : (
+            <SignInForm onDone={done("Welcome back.")} />
+          )}
+        </div>
         <aside className="pl-signin-aside">
           <h2>Before you start</h2>
           <ul className="pl-plain">

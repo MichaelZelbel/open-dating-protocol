@@ -3,6 +3,24 @@ import { LOOK_VARS, type Picture, type Preset } from "./preset";
 
 type Env = Record<string, string | undefined>;
 
+export const SIGNIN_PROVIDERS = ["google", "discord"] as const;
+export type SignInProvider = (typeof SIGNIN_PROVIDERS)[number];
+export const PROVIDER_LABEL: Record<SignInProvider, string> = {
+  google: "Google",
+  discord: "Discord",
+};
+
+/** A comma list to the known providers, in the order given; unknown names and repeats are dropped. */
+export function parseProviders(list: string | undefined): SignInProvider[] {
+  const out: SignInProvider[] = [];
+  for (const raw of (list ?? "").split(",")) {
+    const name = raw.trim().toLowerCase();
+    const known = SIGNIN_PROVIDERS.find((p) => p === name);
+    if (known && !out.includes(known)) out.push(known);
+  }
+  return out;
+}
+
 /** What the server gives the page: everything the browser needs to know about name, look and backend. Public values only. */
 export type Settings = {
   preset: string;
@@ -26,6 +44,8 @@ export type Settings = {
   backendKey: string;
   /** Cloudflare Turnstile site key (public by design). "" turns the robot check off. */
   turnstileSiteKey: string;
+  /** The "Continue with ..." buttons on the sign-in page, in order. Empty shows none. */
+  signInProviders: SignInProvider[];
   /** The environment settings the backend still needs, empty when it is complete. */
   missing: string[];
 };
@@ -74,6 +94,15 @@ export function resolveSettings(
       : ownBackend
         ? (preset.turnstileSiteKey ?? "")
         : "";
+  // Providers are switched on in the backend itself, so the brand default applies only to its own;
+  // a set `APP_SIGNIN_PROVIDERS` (even "") wins.
+  const signInProviders = parseProviders(
+    env["APP_SIGNIN_PROVIDERS"] !== undefined
+      ? env["APP_SIGNIN_PROVIDERS"]
+      : ownBackend
+        ? preset.signInProviders
+        : "",
+  );
   return {
     preset: preset.id,
     name: text(env["APP_NAME"], NAME_MAX) || preset.name,
@@ -92,6 +121,7 @@ export function resolveSettings(
     backendUrl,
     backendKey,
     turnstileSiteKey,
+    signInProviders,
     missing: [
       ...(backendUrl ? [] : ["APP_SUPABASE_URL"]),
       ...(backendKey ? [] : ["APP_SUPABASE_PUBLISHABLE_KEY"]),

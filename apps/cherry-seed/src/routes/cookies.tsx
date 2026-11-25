@@ -57,6 +57,14 @@ const ROWS = [
     kind: "Necessary",
   },
   {
+    name: "cherishly-together-keep",
+    who: "This site (local storage, not a cookie)",
+    purpose:
+      "Holds a Together Test result you chose to keep while signed out, until you are signed in and save it. Never sent before you save it",
+    life: "Until you save or replace it, or clear your browser data",
+    kind: "Necessary",
+  },
+  {
     name: "session-id",
     who: "Lovable (our host)",
     purpose:

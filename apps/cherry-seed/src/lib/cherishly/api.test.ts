@@ -8,9 +8,11 @@ const mocks = vi.hoisted(() => ({
   readOwnerMedia: vi.fn(),
   invoke: vi.fn(),
   authSignUp: vi.fn(),
+  signInWithOtp: vi.fn(),
+  verifyOtp: vi.fn(),
 }));
 
-vi.mock("./client", () => ({ db: () => ({ functions: { invoke: mocks.invoke }, auth: { signUp: mocks.authSignUp } }) }));
+vi.mock("./client", () => ({ db: () => ({ functions: { invoke: mocks.invoke }, auth: { signUp: mocks.authSignUp, signInWithOtp: mocks.signInWithOtp, verifyOtp: mocks.verifyOtp } }) }));
 vi.mock("./rpc", () => ({ call: mocks.call }));
 vi.mock("@/lib/open-dating/auth", () => ({ LAB_ENABLED: true, restoreSpace: mocks.restoreSpace }));
 vi.mock("@/lib/open-dating/bridge", () => ({ validTiming: () => true }));
@@ -18,7 +20,7 @@ vi.mock("@/lib/open-dating/app-id", () => ({ fetchAppId: () => Promise.resolve("
 vi.mock("@/lib/open-dating/owner-media", () => ({ readOwnerMedia: mocks.readOwnerMedia }));
 
 import { TERMS_VERSION } from "@/lib/legal";
-import { loadStreet, signUp } from "./api";
+import { finishSignUp, loadStreet, requestSignInCode, signUp, verifySignInCode } from "./api";
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -209,5 +211,52 @@ describe("signing up", () => {
     } as Parameters<typeof signUp>[0]);
     expect(mocks.authSignUp.mock.calls[0]?.[0].options.data.terms).toBe(TERMS_VERSION);
     expect(TERMS_VERSION).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+});
+
+describe("signing in with a code", () => {
+  it("asks for a code, creating the account for a new address", async () => {
+    mocks.signInWithOtp.mockResolvedValue({ error: null });
+    await requestSignInCode(" Pat@Example.com ", "tok");
+    expect(mocks.signInWithOtp).toHaveBeenCalledWith({
+      email: "pat@example.com",
+      options: { shouldCreateUser: true, captchaToken: "tok" },
+    });
+  });
+
+  it("strips spaces from the code and refuses anything but six digits without asking Supabase", async () => {
+    mocks.verifyOtp.mockResolvedValue({ error: null });
+    expect(await verifySignInCode("pat@example.com", "123 456")).toEqual({ ok: true });
+    expect(mocks.verifyOtp).toHaveBeenCalledWith({
+      email: "pat@example.com",
+      token: "123456",
+      type: "email",
+    });
+    mocks.verifyOtp.mockClear();
+    const bad = await verifySignInCode("pat@example.com", "12345");
+    expect(bad).toMatchObject({ ok: false, error: "The code has 6 digits." });
+    expect(mocks.verifyOtp).not.toHaveBeenCalled();
+  });
+
+  it("says one sentence for a wrong or expired code", async () => {
+    mocks.verifyOtp.mockResolvedValue({
+      error: { status: 403, code: "otp_expired", message: "Token has expired or is invalid" },
+    });
+    expect(await verifySignInCode("pat@example.com", "123456")).toMatchObject({
+      ok: false,
+      error: "That code is wrong or has expired.",
+    });
+  });
+
+  it("finishes sign-up with the terms version and the adult tick implied", async () => {
+    mocks.call.mockResolvedValue({ ok: true });
+    expect(await finishSignUp({ name: " Pat ", age: 30, consent: true })).toEqual({ ok: true });
+    expect(mocks.call).toHaveBeenCalledWith(expect.anything(), "finish_sign_up", {
+      p_name: "Pat",
+      p_age: 30,
+      p_adult: true,
+      p_consent: true,
+      p_terms: TERMS_VERSION,
+    });
   });
 });

@@ -4770,3 +4770,37 @@ video.pl-media-item {
     transition: none;
   }
 }
+
+/* continue with a provider */
+.pl-providers {
+  display: grid;
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+}
+.pl-provider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pl-provider-google {
+  background: #fff;
+  color: #1f1f1f;
+}
+.pl-provider-discord {
+  background: #5865f2;
+  border-color: #5865f2;
+  color: #fff;
+}
+.pl-providers-or {
+  text-align: center;
+  margin: 0;
+}
