@@ -158,8 +158,10 @@ const FEED_PREFIX = 'odp_'
  * exists, ODP_HOMES with that home as the primary. Everything already in the file (every secret) is kept.
  */
 export function productionSettings(values, { domain, smtpUrl, emailFrom, home }) {
+  const shape = 'ODP_SMTP_URL must be smtps://user:password@host:465/'
+  if (!smtpUrl) throw new Error(shape)
   const smtp = new URL(smtpUrl)
-  if (!['smtp:', 'smtps:'].includes(smtp.protocol) || !smtp.hostname) throw new Error('--smtp-url must be smtps://user:password@host:465/')
+  if (!['smtp:', 'smtps:'].includes(smtp.protocol) || !smtp.hostname) throw new Error(shape)
   const settings = {
     CS_APP_URL: `https://${domain}`,
     CS_API_URL: `https://api.${domain}`,
@@ -183,11 +185,12 @@ export function productionSettings(values, { domain, smtpUrl, emailFrom, home })
   return settings
 }
 
-/** The home's entry for this app: its `supabase-adult` adapter, key, webhook and the origin it signs in from. */
+/** The apps the home already has, plus this app's entry (replacing its own earlier one). */
 export function mergePartners(current, entry) {
   return { ...current, ...entry }
 }
 
+/** The home's entry for this app: its `supabase-adult` adapter, key, webhook and the origin it signs in from. */
 export function partnerEntry(values) {
   return {
     type: 'supabase-adult',
@@ -227,7 +230,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       process.exit(0)
     }
     if (process.argv[2] === 'production') {
-      // `node lib.mjs production <state dir> --domain D --email-from E [--home-name N --home-pds-host H
+      // `ODP_SMTP_URL=smtps://… node lib.mjs production <state dir> --domain D --email-from E [--home-name N --home-pds-host H
       // --home-accounts-host H --space-uri U]` rewrites the addresses, mail and home settings of an instance.
       const [, , , dir, ...rest] = process.argv
       const given = {}
@@ -236,10 +239,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         given[rest[index].slice(2)] = rest[index + 1]
       }
       // The mail password stays out of the command line, where any local user could read it.
-      given['smtp-url'] = process.env.ODP_SMTP_URL
+      if (given['smtp-url'] !== undefined) throw new Error('--smtp-url is not accepted here; set ODP_SMTP_URL')
       const values = readInstance(dir)
       const home = given['space-uri'] ? { name: given['home-name'], pdsHost: given['home-pds-host'], accountsHost: given['home-accounts-host'], spaceUri: given['space-uri'] } : undefined
-      const next = { ...values, ...productionSettings(values, { domain: given.domain, smtpUrl: given['smtp-url'], emailFrom: given['email-from'], home }) }
+      const next = { ...values, ...productionSettings(values, { domain: given.domain, smtpUrl: process.env.ODP_SMTP_URL, emailFrom: given['email-from'], home }) }
       fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv(next), { mode: 0o600 })
       process.exit(0)
     }
