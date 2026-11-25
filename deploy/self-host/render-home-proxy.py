@@ -54,7 +54,11 @@ EXAMPLE_DOCS = '/var/lib/open-dating-protocol/examples/did'
 {accounts} {{
   reverse_proxy 127.0.0.1:31342
 }}
+
+# Sites of apps installed beside this home (install-cherry-seed.sh writes one file each).
+import {config}/sites/*.caddy
 ''')
+(config / 'sites').mkdir(mode=0o755, exist_ok=True)
 (config / 'Caddyfile').chmod(0o644)
 (config / 'odp-caddy.service').write_text(f'''[Unit]
 Description=Open Dating Protocol HTTPS and account handle proxy

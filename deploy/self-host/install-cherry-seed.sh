@@ -1,0 +1,469 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+self_host="$source_dir/deploy/self-host"
+cherry="$source_dir/deploy/cherry-seed"
+home_config=/etc/open-dating-protocol
+home_data=/var/lib/open-dating-protocol
+answers_dir=/etc/cherry-seed
+state_root=/var/lib/cherry-seed
+
+usage() {
+  cat <<'EOF'
+Install Cherry Seed, the open sample dating app, on a fresh Ubuntu 24.04 (or Debian 12) server.
+
+  sudo bash deploy/self-host/install-cherry-seed.sh
+
+Run it with no arguments and it asks what it needs: the app's name, look and purpose, its domain, a
+contact email, the mail account for sending, and the home for its members' profiles (install one on this
+server too, or use a home already on this server). It installs Docker, Node, Caddy and the rest through
+install-prerequisites.sh, creates every secret it can (never printing one), runs the app as a service that
+starts on boot, puts Caddy in front with HTTPS, checks that DNS and the mail account work before it starts,
+and ends by printing the address. Keep this checkout where it is: the service runs from it.
+
+Unattended runs pass the same answers as flags or CHERRY_SEED_* environment variables:
+  --name N              CHERRY_SEED_NAME           the app's name (default "Cherry Seed")
+  --look ID             CHERRY_SEED_LOOK           look preset: cherry-seed (default), harbour or meadow
+  --purpose TEXT        CHERRY_SEED_PURPOSE        what the app is for (kept with your answers; the app has no setting for it yet)
+  --domain D            CHERRY_SEED_DOMAIN         the app's domain; the API answers at api.<domain>
+  --contact-email E     CHERRY_SEED_CONTACT_EMAIL  operator contact address
+  --email-from E        CHERRY_SEED_EMAIL_FROM     sender of sign-up mail (asked for; required with --non-interactive)
+  --smtp-url URL        CHERRY_SEED_SMTP_URL       smtps://user:password@host:465/ (URL-encode special characters)
+  --home local|existing CHERRY_SEED_HOME           install a home on this server too (default), or use the home
+                                                   already installed on this server
+  --home-pds-host H     CHERRY_SEED_HOME_PDS_HOST  the home's account server name, e.g. pds.example.org
+  --home-accounts-host H CHERRY_SEED_HOME_ACCOUNTS_HOST   the home's admission service name (default accounts.<rest of pds name>)
+  --home-name N         CHERRY_SEED_HOME_NAME      name members see for the home (default: the app's name)
+  --authority-email E   CHERRY_SEED_AUTHORITY_EMAIL    home authority account email (default: contact)
+  --recovery-did DID | --print-recovery-key-once      the home's recovery key, as install-home.sh asks for it
+  --app-id ID           CHERRY_SEED_APP_ID         the id the app has at its home (default: the name as a slug)
+  --app-port N --api-port N   CHERRY_SEED_APP_PORT / CHERRY_SEED_API_PORT   loopback ports (default 3000 and 54321)
+  --server-ip IP        this server's public address, when it cannot be detected
+  --non-interactive     never ask; fail listing every missing answer
+  --skip-dns-check  --skip-smtp-check    skip one outside check (not advised)
+  --dry-run             print every step, file and command, with secrets as placeholders; change nothing
+
+Answers are saved to /etc/cherry-seed/<name>.env (mode 600); running the command again reuses them, keeps
+every secret and all data, and updates the instance. A home for members of another operator is not
+supported in this release: it needs an age-check endpoint that Cherry Seed does not have yet.
+EOF
+}
+
+umask 022
+die() { printf '%s\n' "$1" >&2; exit "${2:-1}"; }
+
+# ---- arguments: flags beat environment variables beat the saved answers --------------------
+declare -A given=()
+for name in CHERRY_SEED_NAME CHERRY_SEED_LOOK CHERRY_SEED_PURPOSE CHERRY_SEED_DOMAIN CHERRY_SEED_CONTACT_EMAIL \
+  CHERRY_SEED_EMAIL_FROM CHERRY_SEED_SMTP_URL CHERRY_SEED_HOME CHERRY_SEED_HOME_PDS_HOST \
+  CHERRY_SEED_HOME_ACCOUNTS_HOST CHERRY_SEED_HOME_NAME CHERRY_SEED_AUTHORITY_EMAIL CHERRY_SEED_RECOVERY_DID \
+  CHERRY_SEED_APP_ID CHERRY_SEED_APP_PORT CHERRY_SEED_API_PORT CHERRY_SEED_SERVER_IP; do
+  [[ -z "${!name:-}" ]] || given[$name]="${!name}"
+done
+dry_run=false non_interactive=false print_key_once=false skip_dns=false skip_smtp=false
+while (($#)); do
+  flag="$1"
+  value_flag() { [[ -n "$2" ]] || die "Missing value for $flag." 2; given[$1]="$2"; }
+  case "$flag" in
+    --help|-h) usage; exit 0 ;;
+    --name) value_flag CHERRY_SEED_NAME "${2:-}"; shift 2 ;;
+    --look) value_flag CHERRY_SEED_LOOK "${2:-}"; shift 2 ;;
+    --purpose) value_flag CHERRY_SEED_PURPOSE "${2:-}"; shift 2 ;;
+    --domain) value_flag CHERRY_SEED_DOMAIN "${2:-}"; shift 2 ;;
+    --contact-email) value_flag CHERRY_SEED_CONTACT_EMAIL "${2:-}"; shift 2 ;;
+    --email-from) value_flag CHERRY_SEED_EMAIL_FROM "${2:-}"; shift 2 ;;
+    --smtp-url) value_flag CHERRY_SEED_SMTP_URL "${2:-}"; shift 2 ;;
+    --home) value_flag CHERRY_SEED_HOME "${2:-}"; shift 2 ;;
+    --home-pds-host) value_flag CHERRY_SEED_HOME_PDS_HOST "${2:-}"; shift 2 ;;
+    --home-accounts-host) value_flag CHERRY_SEED_HOME_ACCOUNTS_HOST "${2:-}"; shift 2 ;;
+    --home-name) value_flag CHERRY_SEED_HOME_NAME "${2:-}"; shift 2 ;;
+    --authority-email) value_flag CHERRY_SEED_AUTHORITY_EMAIL "${2:-}"; shift 2 ;;
+    --recovery-did) value_flag CHERRY_SEED_RECOVERY_DID "${2:-}"; shift 2 ;;
+    --app-id) value_flag CHERRY_SEED_APP_ID "${2:-}"; shift 2 ;;
+    --app-port) value_flag CHERRY_SEED_APP_PORT "${2:-}"; shift 2 ;;
+    --api-port) value_flag CHERRY_SEED_API_PORT "${2:-}"; shift 2 ;;
+    --server-ip) value_flag CHERRY_SEED_SERVER_IP "${2:-}"; shift 2 ;;
+    --print-recovery-key-once) print_key_once=true; shift ;;
+    --non-interactive|--yes|-y) non_interactive=true; shift ;;
+    --skip-dns-check) skip_dns=true; shift ;;
+    --skip-smtp-check) skip_smtp=true; shift ;;
+    --dry-run) dry_run=true; shift ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+if ! $dry_run; then
+  [[ "${EUID:-$(id -u)}" -eq 0 ]] || { usage >&2; die 'Run this installer with sudo (or add --dry-run to see what it would do).' 2; }
+fi
+[[ "$source_dir" != *[[:space:]]* ]] || die 'Keep this checkout at a path without spaces: the service runs from it.' 2
+
+# ---- helpers that make a dry run change nothing ----------------------------------------------
+step() { printf '==> %s\n' "$*"; }
+# run COMMAND...: executed, or in a dry run only printed.
+run() {
+  if $dry_run; then printf '    $'; printf ' %q' "$@"; printf '\n'; else "$@"; fi
+}
+# put_file PATH MODE OWNER TEXT: written atomically with its mode; a dry run lists it with its text.
+put_file() {
+  local path="$1" mode="$2" owner="$3" text="$4"
+  if $dry_run; then
+    printf '    file %s (mode %s, owner %s):\n' "$path" "$mode" "$owner"
+    printf '%s\n' "$text" | sed 's/^/      | /'
+    return 0
+  fi
+  install -d -m 0755 "$(dirname "$path")"
+  ( umask 077; printf '%s\n' "$text" >"$path.new" )
+  chmod "$mode" "$path.new"; chown "$owner" "$path.new"; mv "$path.new" "$path"
+}
+
+# ---- saved answers ---------------------------------------------------------------------------
+slug_of() {
+  local slug
+  slug="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-30 | sed -E 's/-+$//')"
+  [[ "$slug" =~ ^[a-z][a-z0-9-]*$ ]] || return 1
+  printf '%s' "$slug"
+}
+name="${given[CHERRY_SEED_NAME]:-}"
+if [[ -z "$name" ]] && ! $non_interactive && [[ -t 0 && -t 1 ]]; then
+  read -r -p 'Name of the app [Cherry Seed]: ' name
+fi
+name="${name:-Cherry Seed}"
+slug="$(slug_of "$name")" || die 'The name must start with a letter and contain letters or digits.' 2
+answers="$answers_dir/$slug.env"
+if [[ -f "$answers" ]]; then
+  [[ "$(stat -c %u:%a "$answers")" == 0:600 ]] || die "$answers must be root-owned, mode 600."
+  # The root-owned file of the answers an earlier run saved is an explicit input.
+  # shellcheck disable=SC1090
+  source "$answers"
+  step "Reusing the answers saved in $answers."
+fi
+CHERRY_SEED_NAME="$name"
+for key in "${!given[@]}"; do printf -v "$key" '%s' "${given[$key]}"; done
+
+# ---- questions -------------------------------------------------------------------------------
+interactive=false
+if ! $non_interactive && [[ -t 0 && -t 1 ]]; then interactive=true; fi
+missing=()
+domain_re='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
+email_re='^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
+
+# ask VAR LABEL DEFAULT REGEX HINT FLAG [secret]
+ask() {
+  local var="$1" label="$2" def="$3" re="$4" hint="$5" flag="$6" secret="${7:-}" reply
+  [[ -z "${!var:-}" ]] || return 0
+  if ! $interactive; then
+    if [[ -n "$def" ]]; then printf -v "$var" '%s' "$def"; else missing+=("$flag ($var)"); fi
+    return 0
+  fi
+  while :; do
+    if [[ -n "$secret" ]]; then read -r -s -p "$label: " reply; echo; else
+      read -r -p "$label${def:+ [$def]}: " reply; fi
+    reply="${reply:-$def}"
+    if [[ -n "$reply" && ( -z "$re" || "$reply" =~ $re ) ]]; then printf -v "$var" '%s' "$reply"; return 0; fi
+    echo "  $hint"
+  done
+}
+
+ask CHERRY_SEED_LOOK 'Look preset (cherry-seed, harbour or meadow)' cherry-seed '^(cherry-seed|harbour|meadow)$' \
+  'Choose cherry-seed, harbour or meadow.' --look
+ask CHERRY_SEED_PURPOSE 'What is the app for (one line)' 'An open sample dating app' '^[^[:cntrl:]]{1,200}$' \
+  'Use a short, single-line text.' --purpose
+ask CHERRY_SEED_DOMAIN "The app's domain (a DNS name you control, e.g. dates.example.org)" '' "$domain_re" \
+  'Use a full lower-case domain name.' --domain
+ask CHERRY_SEED_CONTACT_EMAIL 'Operator contact email' '' "$email_re" 'Use an email address.' --contact-email
+# The sender is a setting of its own: an unattended run that omits it is told so; a person is offered a suggestion.
+email_from_default=''
+if $interactive; then email_from_default="no-reply@${CHERRY_SEED_DOMAIN:-example.org}"; fi
+ask CHERRY_SEED_EMAIL_FROM 'Sender address for sign-up mail' "$email_from_default" "$email_re" \
+  'Use an email address.' --email-from
+if [[ -z "${CHERRY_SEED_SMTP_URL:-}" ]] && $interactive; then
+  echo 'Mail account the app sends sign-up mail through (any SMTP provider).'
+  ask _smtp_host 'SMTP server name (e.g. smtp.example.org)' '' '^[A-Za-z0-9.-]+$' 'Enter a host name.' --smtp-url
+  ask _smtp_port 'SMTP port (465 = implicit TLS, 587 = STARTTLS)' 465 '^[0-9]{1,5}$' 'Enter a port number.' --smtp-url
+  ask _smtp_user 'SMTP user name' '' '' 'Enter the user name.' --smtp-url
+  ask _smtp_pass 'SMTP password (not shown)' '' '' 'Enter the password.' --smtp-url secret
+  export _smtp_host _smtp_port _smtp_user _smtp_pass
+  CHERRY_SEED_SMTP_URL="$(python3 - <<'PY'
+import os, urllib.parse
+host, port, user, password = (os.environ[k] for k in ('_smtp_host', '_smtp_port', '_smtp_user', '_smtp_pass'))
+scheme = 'smtps' if port == '465' else 'smtp'
+print(f"{scheme}://{urllib.parse.quote(user, safe='')}:{urllib.parse.quote(password, safe='')}@{host}:{port}/")
+PY
+)"
+  unset _smtp_pass _smtp_host _smtp_port _smtp_user
+fi
+[[ -n "${CHERRY_SEED_SMTP_URL:-}" ]] || missing+=('--smtp-url (CHERRY_SEED_SMTP_URL)')
+if [[ -z "${CHERRY_SEED_HOME:-}" ]] && $interactive; then
+  cat <<'EOF'
+The home keeps your members' profiles.
+  1) Install a home on this server too (recommended)
+  2) Use a home already installed on this server
+EOF
+  read -r -p 'Choose 1 or 2 [1]: ' choice
+  until [[ "${choice:-1}" == 1 || "${choice:-1}" == 2 ]]; do read -r -p 'Please type 1 or 2: ' choice; done
+  if [[ "${choice:-1}" == 2 ]]; then CHERRY_SEED_HOME=existing; else CHERRY_SEED_HOME=local; fi
+fi
+CHERRY_SEED_HOME="${CHERRY_SEED_HOME:-local}"
+[[ "$CHERRY_SEED_HOME" == local || "$CHERRY_SEED_HOME" == existing ]] || die '--home must be local or existing.' 2
+ask CHERRY_SEED_HOME_PDS_HOST "The home's account server name (e.g. pds.example.org)" '' "$domain_re" \
+  'Use a full lower-case domain name.' --home-pds-host
+accounts_default=''
+if [[ "${CHERRY_SEED_HOME_PDS_HOST:-}" == pds.*.* ]]; then accounts_default="accounts.${CHERRY_SEED_HOME_PDS_HOST#pds.}"; fi
+ask CHERRY_SEED_HOME_ACCOUNTS_HOST "The home's invite and admission service name" "$accounts_default" "$domain_re" \
+  'Use a full lower-case domain name, different from the account server.' --home-accounts-host
+CHERRY_SEED_HOME_NAME="${CHERRY_SEED_HOME_NAME:-$name}"
+CHERRY_SEED_AUTHORITY_EMAIL="${CHERRY_SEED_AUTHORITY_EMAIL:-${CHERRY_SEED_CONTACT_EMAIL:-}}"
+CHERRY_SEED_APP_ID="${CHERRY_SEED_APP_ID:-$slug}"
+CHERRY_SEED_APP_PORT="${CHERRY_SEED_APP_PORT:-3000}"
+CHERRY_SEED_API_PORT="${CHERRY_SEED_API_PORT:-54321}"
+
+if ! $interactive && [[ "$CHERRY_SEED_HOME" == local && ! -f "$home_config/authority.env" && -z "${CHERRY_SEED_RECOVERY_DID:-}" ]] && ! $print_key_once; then
+  missing+=('--recovery-did (CHERRY_SEED_RECOVERY_DID) or --print-recovery-key-once, for the new home')
+fi
+if ((${#missing[@]})); then
+  printf 'Missing answers (give them as flags or environment variables, or run without --non-interactive):\n' >&2
+  printf '  %s\n' "${missing[@]}" >&2
+  exit 2
+fi
+
+# ---- validation of what was given -------------------------------------------------------------
+[[ "$CHERRY_SEED_DOMAIN" =~ $domain_re ]] || die 'The domain must be a full lower-case domain name.' 2
+[[ "$CHERRY_SEED_CONTACT_EMAIL" =~ $email_re && "$CHERRY_SEED_EMAIL_FROM" =~ $email_re && "$CHERRY_SEED_AUTHORITY_EMAIL" =~ $email_re ]] ||
+  die 'Contact, sender and authority need to be email addresses.' 2
+[[ "$CHERRY_SEED_SMTP_URL" =~ ^smtps?:// && "$CHERRY_SEED_SMTP_URL" != *\'* ]] ||
+  die "The SMTP address must start with smtp:// or smtps:// and contain no ' (URL-encode it)." 2
+[[ "$CHERRY_SEED_LOOK" =~ ^(cherry-seed|harbour|meadow)$ ]] || die '--look must be cherry-seed, harbour or meadow.' 2
+[[ "$CHERRY_SEED_APP_ID" =~ ^[a-z][a-z0-9-]{1,40}$ ]] || die '--app-id must be 2-41 characters: a lowercase letter, then lowercase letters, digits or -.' 2
+[[ "$CHERRY_SEED_APP_PORT" =~ ^[0-9]{4,5}$ && "$CHERRY_SEED_API_PORT" =~ ^[0-9]{4,5}$ && "$CHERRY_SEED_APP_PORT" != "$CHERRY_SEED_API_PORT" ]] ||
+  die 'The app and API ports must be two different ports from 1024 to 65535.' 2
+[[ "$CHERRY_SEED_HOME_PDS_HOST" =~ $domain_re && "$CHERRY_SEED_HOME_ACCOUNTS_HOST" =~ $domain_re &&
+   "$CHERRY_SEED_HOME_PDS_HOST" != "$CHERRY_SEED_HOME_ACCOUNTS_HOST" ]] ||
+  die "The home's account server and admission service need two different, full domain names." 2
+[[ -z "${CHERRY_SEED_RECOVERY_DID:-}" || "$CHERRY_SEED_RECOVERY_DID" =~ ^did:key:z[A-Za-z0-9]{20,}$ ]] ||
+  die 'Use a real public did:key recovery DID.' 2
+
+# A home run by someone else would need an age-check endpoint the app does not have.
+on_this_server=false
+if [[ -f "$home_config/pds.env" && "$(sed -n 's/^PDS_HOSTNAME=//p' "$home_config/pds.env")" == "$CHERRY_SEED_HOME_PDS_HOST" ]]; then
+  on_this_server=true
+fi
+if [[ "$CHERRY_SEED_HOME" == existing ]] && ! $on_this_server; then
+  die "$CHERRY_SEED_HOME_PDS_HOST is not a home installed on this server. A Cherry Seed instance joining a home run by someone else needs an age-check endpoint, which is not in this release. Choose the home on this server instead: run again with --home local." 2
+fi
+
+state="$state_root/$slug"
+instance_env="$state/instance.env"
+unit="cherry-seed-$slug.service"
+partners_file="$answers_dir/$slug.partners.json"
+feed_token_file="$home_config/partner-$CHERRY_SEED_APP_ID-feed-token"
+redacted_smtp='smtps://<secret>@<smtp host>/'
+
+# ---- what the run will do ---------------------------------------------------------------------
+if $dry_run; then
+  echo 'Dry run: nothing below is done and nothing on this machine changes. Secrets appear as <placeholders>.'
+  echo "  app \"$name\" (slug $slug, id $CHERRY_SEED_APP_ID) at https://$CHERRY_SEED_DOMAIN, API at https://api.$CHERRY_SEED_DOMAIN"
+  echo "  home: $CHERRY_SEED_HOME ($CHERRY_SEED_HOME_PDS_HOST, $CHERRY_SEED_HOME_ACCOUNTS_HOST)"
+  echo "  sender of sign-up mail: $CHERRY_SEED_EMAIL_FROM"
+  echo "  home components: account server at https://$CHERRY_SEED_HOME_PDS_HOST, Space authority, admission service at https://$CHERRY_SEED_HOME_ACCOUNTS_HOST"
+  echo '  HTTPS certificates (Let'"'"'s Encrypt, requested by Caddy on the first visit), one per host:'
+  for cert_host in "$CHERRY_SEED_DOMAIN" "api.$CHERRY_SEED_DOMAIN" "$CHERRY_SEED_HOME_PDS_HOST" "$CHERRY_SEED_HOME_ACCOUNTS_HOST"; do
+    echo "    certificate: $cert_host"
+  done
+fi
+
+# ---- saved answers ---------------------------------------------------------------------------
+step "Save the answers to $answers (readable by root only)."
+saved_text="$(
+  printf '# Written by install-cherry-seed.sh. Root only. Rerun the installer to reuse these answers.\n'
+  for key in NAME LOOK PURPOSE DOMAIN CONTACT_EMAIL EMAIL_FROM SMTP_URL HOME HOME_PDS_HOST HOME_ACCOUNTS_HOST HOME_NAME \
+    AUTHORITY_EMAIL RECOVERY_DID APP_ID APP_PORT API_PORT SERVER_IP; do
+    var="CHERRY_SEED_$key"
+    [[ -z "${!var:-}" ]] && continue
+    if $dry_run && [[ "$key" == SMTP_URL ]]; then printf '%s=%s\n' "$var" "$redacted_smtp"; else printf '%s=%q\n' "$var" "${!var}"; fi
+  done
+)"
+put_file "$answers" 0600 root:root "$saved_text"
+
+# ---- the base tools, then the checks that need nothing else -------------------------------------
+step 'Install the base tools (Python 3, curl, OpenSSL) through install-prerequisites.sh.'
+run bash "$self_host/install-prerequisites.sh" --base-only
+
+dns_and_mail() {
+  local ip="${CHERRY_SEED_SERVER_IP:-}" host problems=0
+  if ! $skip_dns; then
+    [[ -n "$ip" ]] || ip="$(curl --silent --fail --max-time 6 https://api.ipify.org || true)"
+    [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die 'Cannot detect this server'"'"'s public address; give --server-ip.' 2
+    for host in "$CHERRY_SEED_DOMAIN" "api.$CHERRY_SEED_DOMAIN"; do
+      if ! getent ahostsv4 "$host" | awk '{print $1}' | grep -qxF "$ip"; then
+        echo "MISSING: $host must have a DNS A record pointing to $ip." >&2; problems=1
+      fi
+    done
+  fi
+  if ! $skip_smtp; then
+    ODP_SMTP_URL="$CHERRY_SEED_SMTP_URL" python3 "$self_host/home-preflight.py" --pds-host "$CHERRY_SEED_DOMAIN" \
+      --accounts-host "api.$CHERRY_SEED_DOMAIN" --email-from "$CHERRY_SEED_EMAIL_FROM" --partners-file /dev/null \
+      --skip-dns --skip-partners || problems=1
+  fi
+  return "$problems"
+}
+step "Check that $CHERRY_SEED_DOMAIN and api.$CHERRY_SEED_DOMAIN point at this server and that the mail account signs in (before anything is installed)."
+if $dry_run; then
+  echo "    check: DNS A records of $CHERRY_SEED_DOMAIN and api.$CHERRY_SEED_DOMAIN equal this server's address"
+  echo '    check: the SMTP account connects and signs in (no message is sent), using home-preflight.py --skip-dns --skip-partners'
+else
+  until dns_and_mail; do
+    $interactive || die 'Fix the items marked MISSING above, then run this installer again; your answers are saved.'
+    read -r -p 'Fix them, then press Enter to check again (Ctrl-C stops; your answers are saved): ' _
+    resolvectl flush-caches >/dev/null 2>&1 || true
+  done
+fi
+
+# ---- everything this server lacks ---------------------------------------------------------------
+step 'Install Docker, Node, Caddy and the other prerequisites through install-prerequisites.sh.'
+run bash "$self_host/install-prerequisites.sh"
+
+# ---- the instance: secrets and settings ---------------------------------------------------------
+step "Create the instance's secrets in $instance_env if it does not exist (a second run keeps them), then set the public addresses and the mail account."
+lib=(node "$cherry/lib.mjs")
+production_args=(--domain "$CHERRY_SEED_DOMAIN" --email-from "$CHERRY_SEED_EMAIL_FROM")
+if $dry_run; then
+  echo "    $ XDG_STATE_HOME=$(dirname "$state_root") node $cherry/lib.mjs init --name '$name' --app-id $CHERRY_SEED_APP_ID --port $CHERRY_SEED_APP_PORT --api-port $CHERRY_SEED_API_PORT --look $CHERRY_SEED_LOOK --with-home"
+  echo "    $ ODP_SMTP_URL='$redacted_smtp' node $cherry/lib.mjs production $state --domain $CHERRY_SEED_DOMAIN --email-from $CHERRY_SEED_EMAIL_FROM"
+  echo "    file $instance_env (mode 600, owner root): database password, JWT secret, API keys, app signing key, feed and webhook tokens: <generated, never printed>"
+else
+  install -d -m 0700 "$state_root"
+  XDG_STATE_HOME="$(dirname "$state_root")" "${lib[@]}" init --name "$name" --app-id "$CHERRY_SEED_APP_ID" \
+    --port "$CHERRY_SEED_APP_PORT" --api-port "$CHERRY_SEED_API_PORT" --look "$CHERRY_SEED_LOOK" --with-home >/dev/null
+  ODP_SMTP_URL="$CHERRY_SEED_SMTP_URL" "${lib[@]}" production "$state" "${production_args[@]}"
+fi
+step "Make the internal TLS files $state/tls (the gateway needs a certificate on its private port; the functions trust the system roots)."
+if $dry_run; then
+  echo '    $ openssl req -x509 ... (self-signed certificate for the private gateway port) and copy of the system CA bundle'
+else
+  if [[ ! -s "$state/tls/cert.pem" ]]; then
+    install -d -m 0700 "$state/tls"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=supabase.test \
+      -addext 'subjectAltName=DNS:supabase.test' -keyout "$state/tls/key.pem" -out "$state/tls/cert.pem" >/dev/null 2>&1
+    # The gateway runs as another user in its container; the directory is 0700.
+    chmod 644 "$state/tls/key.pem" "$state/tls/cert.pem"
+  fi
+  install -m 0644 /etc/ssl/certs/ca-certificates.crt "$state/tls/ca.pem"
+fi
+
+# ---- the home ---------------------------------------------------------------------------------
+home_args=(--pds-host "$CHERRY_SEED_HOME_PDS_HOST" --accounts-host "$CHERRY_SEED_HOME_ACCOUNTS_HOST"
+  --home-name "$CHERRY_SEED_HOME_NAME" --contact-email "$CHERRY_SEED_CONTACT_EMAIL" --email-from "$CHERRY_SEED_EMAIL_FROM"
+  --authority-email "$CHERRY_SEED_AUTHORITY_EMAIL" --partners-file "$partners_file" --skip-partner-check)
+[[ -f "$home_config/admission.env" ]] || home_args+=(--home-app-id "$CHERRY_SEED_APP_ID")
+[[ -z "${CHERRY_SEED_RECOVERY_DID:-}" ]] || home_args+=(--recovery-did "$CHERRY_SEED_RECOVERY_DID")
+[[ -z "${CHERRY_SEED_SERVER_IP:-}" ]] || home_args+=(--server-ip "$CHERRY_SEED_SERVER_IP")
+$print_key_once && home_args+=(--print-recovery-key-once)
+$non_interactive && home_args+=(--non-interactive)
+$skip_dns && home_args+=(--skip-dns-check)
+$skip_smtp && home_args+=(--skip-smtp-check)
+
+step "Register the app at the home: its entry (the supabase-adult adapter, keys and webhook) joins the apps the home already has, in $partners_file."
+if $dry_run; then
+  echo "    $ node $cherry/lib.mjs partner $state $partners_file $home_data/admission/partners.json   (the entry holds the API keys: <generated, never printed>)"
+  echo "    file $partners_file (mode 600, owner root): { \"$CHERRY_SEED_APP_ID\": { \"type\": \"supabase-adult\", \"url\": \"https://api.$CHERRY_SEED_DOMAIN\", \"publicKey\": \"<secret>\", \"serviceKey\": \"<secret>\", ... } } plus every app already at the home"
+  echo "    file $feed_token_file (mode 600, owner root): <the app's feed token, from $instance_env>"
+else
+  install -d -m 0700 "$home_config" "$(dirname "$partners_file")"
+  "${lib[@]}" partner "$state" "$partners_file" "$home_data/admission/partners.json"
+  feed_token="$(sed -n "s/^CS_FEED_TOKEN='\(.*\)'$/\1/p" "$instance_env")"
+  if [[ -f "$feed_token_file" ]]; then
+    [[ "$(cat "$feed_token_file")" == "$feed_token" ]] || die "The home already holds a different feed token for $CHERRY_SEED_APP_ID ($feed_token_file); choose another --app-id."
+  else
+    ( umask 077; printf '%s\n' "$feed_token" >"$feed_token_file" )
+  fi
+fi
+unset feed_token
+
+if [[ "$CHERRY_SEED_HOME" == local ]]; then step 'Install the home on this server through install-home.sh.'
+else step "Update the home already on this server through install-home.sh (it keeps its secrets and data)."; fi
+if $dry_run; then
+  printf '    $ ODP_SMTP_URL=%q bash %q' '<secret>' "$self_host/install-home.sh"; printf ' %q' "${home_args[@]}"; printf '\n'
+else
+  ODP_SMTP_URL="$CHERRY_SEED_SMTP_URL" bash "$self_host/install-home.sh" "${home_args[@]}"
+fi
+
+step "Give the app the home's address and admission Space ($home_config/space.json)."
+home_settings_args=(--home-name "$CHERRY_SEED_HOME_NAME" --home-pds-host "$CHERRY_SEED_HOME_PDS_HOST"
+  --home-accounts-host "$CHERRY_SEED_HOME_ACCOUNTS_HOST")
+if $dry_run; then
+  printf '    $ ODP_SMTP_URL=%q node %q production %q' "$redacted_smtp" "$cherry/lib.mjs" "$state"
+  printf ' %q' --domain "$CHERRY_SEED_DOMAIN" --email-from "$CHERRY_SEED_EMAIL_FROM" "${home_settings_args[@]}" --space-uri '<Space URI from space.json>'
+  printf '\n'
+else
+  space_uri="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["spaceUri"])' "$home_config/space.json")"
+  ODP_SMTP_URL="$CHERRY_SEED_SMTP_URL" "${lib[@]}" production "$state" "${production_args[@]}" "${home_settings_args[@]}" --space-uri "$space_uri"
+fi
+
+# ---- the service ------------------------------------------------------------------------------
+image_tag="$(git -C "$source_dir" rev-parse --short=12 HEAD:apps/cherry-seed 2>/dev/null || echo local)"
+compose_args="--progress quiet --project-name cherry-seed-$slug --file $cherry/compose.yaml --file $cherry/compose.production.yaml --env-file $instance_env"
+step "Build the images (the first run takes minutes) and write $unit so the instance starts on boot."
+run env CS_STATE_DIR="$state" CS_APP_IMAGE_TAG="$image_tag" docker compose $compose_args build
+unit_text="[Unit]
+Description=Cherry Seed ($name)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=$cherry
+Environment=CS_STATE_DIR=$state
+Environment=CS_APP_IMAGE_TAG=$image_tag
+ExecStart=/usr/bin/docker compose $compose_args up --detach --wait --wait-timeout 600
+ExecStop=/usr/bin/docker compose $compose_args stop
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target"
+put_file "/etc/systemd/system/$unit" 0644 root:root "$unit_text"
+run systemctl daemon-reload
+run systemctl enable "$unit"
+step 'Start (or update) the instance; its data lives in Docker volumes and stays.'
+run systemctl restart "$unit"
+
+# ---- HTTPS ------------------------------------------------------------------------------------
+caddyfile="$home_config/Caddyfile"
+site_file="$home_config/sites/$slug.caddy"
+site_text="$CHERRY_SEED_DOMAIN {
+  reverse_proxy 127.0.0.1:$CHERRY_SEED_APP_PORT
+}
+
+api.$CHERRY_SEED_DOMAIN {
+  reverse_proxy 127.0.0.1:$CHERRY_SEED_API_PORT
+}"
+step "Put Caddy in front: write these two sites to $site_file (the home's Caddyfile imports every file in that directory, and install-home.sh keeps the import) and restart odp-caddy.service. Certificates come from Let's Encrypt on the first visit."
+if $dry_run; then
+  put_file "$site_file" 0644 root:root "$site_text"
+  echo "    $ caddy validate --config $caddyfile --adapter caddyfile"
+  echo '    $ systemctl restart odp-caddy.service'
+else
+  put_file "$site_file" 0644 root:root "$site_text"
+  "$(command -v caddy)" validate --config "$caddyfile" --adapter caddyfile >/dev/null
+  systemctl restart odp-caddy.service
+  systemctl is-active --quiet odp-caddy.service
+fi
+
+# ---- the end of the run -----------------------------------------------------------------------
+if $dry_run; then
+  echo
+  echo 'Dry run finished: nothing was changed.'
+  exit 0
+fi
+echo
+echo "Cherry Seed \"$name\" is installed."
+if curl --silent --fail --max-time 30 "https://$CHERRY_SEED_DOMAIN" >/dev/null 2>&1; then
+  echo "  https://$CHERRY_SEED_DOMAIN answers with a valid certificate"
+else
+  echo "  https://$CHERRY_SEED_DOMAIN does not answer yet. Caddy requests the certificate on the first visit; this needs the"
+  echo '  DNS records to point here and ports 80 and 443 open to the internet.'
+fi
+echo
+echo "Next step: open https://$CHERRY_SEED_DOMAIN and sign up."
+echo "Secrets are in $instance_env and $answers (root only); data is in the Docker volumes of project cherry-seed-$slug."

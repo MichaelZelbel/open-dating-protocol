@@ -149,6 +149,56 @@ export function writeInstance(dir, values) {
   return file
 }
 
+/** The feed token the home registers for an app has the `odp_` form its admission service checks. */
+const FEED_PREFIX = 'odp_'
+
+/**
+ * What a server for real people changes in an instance's env file: the public addresses (the app at the
+ * domain, the API at api.<domain>), the mail account GoTrue sends sign-up mail through, and, once the home
+ * exists, ODP_HOMES with that home as the primary. Everything already in the file (every secret) is kept.
+ */
+export function productionSettings(values, { domain, smtpUrl, emailFrom, home }) {
+  const shape = 'ODP_SMTP_URL must be smtps://user:password@host:465/'
+  if (!smtpUrl) throw new Error(shape)
+  const smtp = new URL(smtpUrl)
+  if (!['smtp:', 'smtps:'].includes(smtp.protocol) || !smtp.hostname) throw new Error(shape)
+  const settings = {
+    CS_APP_URL: `https://${domain}`,
+    CS_API_URL: `https://api.${domain}`,
+    CS_SMTP_HOST: smtp.hostname,
+    CS_SMTP_PORT: smtp.port || (smtp.protocol === 'smtps:' ? '465' : '587'),
+    CS_SMTP_USER: decodeURIComponent(smtp.username),
+    CS_SMTP_PASS: decodeURIComponent(smtp.password),
+    CS_SMTP_FROM: emailFrom,
+    CS_FEED_TOKEN: values.CS_FEED_TOKEN.startsWith(FEED_PREFIX) ? values.CS_FEED_TOKEN : FEED_PREFIX + values.CS_FEED_TOKEN,
+  }
+  if (home) {
+    settings.CS_HOMES = JSON.stringify({
+      primary: 'home',
+      defaultBackup: null,
+      homes: [{
+        id: 'home', name: home.name, pdsUrl: `https://${home.pdsHost}`, handleDomain: home.pdsHost, backup: false,
+        accountsUrl: `https://${home.accountsHost}`, spaceUri: home.spaceUri, appJwk: JSON.parse(values.CS_APP_JWK),
+      }],
+    })
+  }
+  return settings
+}
+
+/** The home's entry for this app: its `supabase-adult` adapter, key, webhook and the origin it signs in from. */
+export function partnerEntry(values) {
+  return {
+    type: 'supabase-adult',
+    name: values.CS_NAME,
+    origin: values.CS_APP_URL,
+    url: values.CS_API_URL,
+    publicKey: values.ANON_KEY,
+    serviceKey: values.SERVICE_ROLE_KEY,
+    profilePublicJwk: JSON.parse(values.CS_APP_PUBLIC_JWK),
+    webhook: { url: `${values.CS_API_URL}/functions/v1/odp-bind`, token: values.CS_WEBHOOK_TOKEN },
+  }
+}
+
 function options(argv) {
   const known = new Set(['name', 'app-id', 'port', 'api-port', 'with-home', 'look', 'no-email-confirm'])
   const flags = new Set(['with-home', 'no-email-confirm'])
@@ -172,6 +222,35 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const [, , , dir, spaceUri] = process.argv
       const values = readInstance(dir)
       fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv({ ...values, ...homeSettings(values, spaceUri) }), { mode: 0o600 })
+      process.exit(0)
+    }
+    if (process.argv[2] === 'production') {
+      // `ODP_SMTP_URL=smtps://… node lib.mjs production <state dir> --domain D --email-from E [--home-name N --home-pds-host H
+      // --home-accounts-host H --space-uri U]` rewrites the addresses, mail and home settings of an instance.
+      const [, , , dir, ...rest] = process.argv
+      const given = {}
+      for (let index = 0; index < rest.length; index += 2) {
+        if (!rest[index]?.startsWith('--') || rest[index + 1] === undefined) throw new Error(`Bad option ${rest[index]}`)
+        given[rest[index].slice(2)] = rest[index + 1]
+      }
+      // The mail password stays out of the command line, where any local user could read it.
+      if (given['smtp-url'] !== undefined) throw new Error('--smtp-url is not accepted here; set ODP_SMTP_URL')
+      const values = readInstance(dir)
+      const home = given['space-uri'] ? { name: given['home-name'], pdsHost: given['home-pds-host'], accountsHost: given['home-accounts-host'], spaceUri: given['space-uri'] } : undefined
+      const next = { ...values, ...productionSettings(values, { domain: given.domain, smtpUrl: process.env.ODP_SMTP_URL, emailFrom: given['email-from'], home }) }
+      fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv(next), { mode: 0o600 })
+      process.exit(0)
+    }
+    if (process.argv[2] === 'partner') {
+      // `node lib.mjs partner <state dir> <file> [current partners file]` writes this app's entry, joined with the
+      // apps in the current file, as the home's partners file (mode 0600).
+      const [, , , dir, file, currentFile] = process.argv
+      const values = readInstance(dir)
+      const current = currentFile && fs.existsSync(currentFile) ? JSON.parse(fs.readFileSync(currentFile, 'utf8')) : {}
+      // The apps the home already has, plus this app's entry (replacing its own earlier one).
+      const partners = { ...current, [values.CS_APP_ID]: partnerEntry(values) }
+      fs.writeFileSync(`${file}.new`, JSON.stringify(partners, null, 2) + '\n', { mode: 0o600 })
+      fs.renameSync(`${file}.new`, file)
       process.exit(0)
     }
     if (process.argv[2] !== 'init') throw new Error('Usage: node lib.mjs init --name N --port P --api-port P [--app-id ID] [--with-home] [--look ID] [--no-email-confirm]')

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { generateInstance, homeSettings, parseEnv, readInstance, renderEnv, signJwt, slugOf, token, validateAppId, validateLook, validatePort, writeInstance } from './lib.mjs'
+import { generateInstance, homeSettings, parseEnv, partnerEntry, productionSettings, readInstance, renderEnv, signJwt, slugOf, token, validateAppId, validateLook, validatePort, writeInstance } from './lib.mjs'
 
 const instance = (withHome) => generateInstance({ name: 'Cherry Seed', slug: 'cherry-seed', appId: 'cherry-seed', appPort: 3000, apiPort: 54321, withHome })
 
@@ -77,4 +78,65 @@ test('the env file round-trips, is private, and is never replaced', () => {
   assert.deepEqual(parseEnv(renderEnv({ A: 'x=y z' })), { A: 'x=y z' })
   assert.throws(() => renderEnv({ A: "it's" }), /cannot be written/)
   fs.rmSync(path.dirname(dir), { recursive: true })
+})
+
+test('a production instance gets public addresses, mail and a home, and keeps every secret', () => {
+  const values = instance(true)
+  const settings = productionSettings(values, {
+    domain: 'dates.example.org', smtpUrl: 'smtps://mailer%40example.org:p%40ss@smtp.example.org:465/', emailFrom: 'no-reply@example.org',
+    home: { name: 'Home', pdsHost: 'pds.example.org', accountsHost: 'accounts.example.org', spaceUri: 'at://did:plc:x/space/y/main' },
+  })
+  assert.equal(settings.CS_APP_URL, 'https://dates.example.org')
+  assert.equal(settings.CS_API_URL, 'https://api.dates.example.org')
+  assert.deepEqual([settings.CS_SMTP_HOST, settings.CS_SMTP_PORT, settings.CS_SMTP_USER, settings.CS_SMTP_PASS], ['smtp.example.org', '465', 'mailer@example.org', 'p@ss'])
+  assert.match(settings.CS_FEED_TOKEN, /^odp_[A-Za-z0-9_-]{40,}$/)
+  assert.equal(JSON.parse(settings.CS_HOMES).homes[0].accountsUrl, 'https://accounts.example.org')
+  assert.equal(Object.keys(settings).some((key) => ['JWT_SECRET', 'POSTGRES_PASSWORD', 'SERVICE_ROLE_KEY', 'CS_APP_JWK'].includes(key)), false)
+  const again = productionSettings({ ...values, ...settings }, { domain: 'dates.example.org', smtpUrl: 'smtps://u:p@h:465/', emailFrom: 'a@example.org' })
+  assert.equal(again.CS_FEED_TOKEN, settings.CS_FEED_TOKEN)
+  assert.throws(() => productionSettings(values, { domain: 'd.example.org', smtpUrl: 'http://x/', emailFrom: 'a@b.co' }), /ODP_SMTP_URL/)
+})
+
+test("the home's entry for the app uses the supabase adapter with the app's public addresses", () => {
+  const values = { ...instance(true), ...productionSettings(instance(true), { domain: 'dates.example.org', smtpUrl: 'smtps://u:p@h:465/', emailFrom: 'a@example.org' }) }
+  const entry = partnerEntry(values)
+  assert.equal(entry.type, 'supabase-adult')
+  assert.equal(entry.url, 'https://api.dates.example.org')
+  assert.equal(entry.origin, 'https://dates.example.org')
+  assert.equal(entry.webhook.url, 'https://api.dates.example.org/functions/v1/odp-bind')
+})
+
+const cli = (args, env = {}) => spawnSync(process.execPath, [path.join(import.meta.dirname, 'lib.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, ODP_SMTP_URL: '', ...env } })
+
+function withState(run) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lib-'))
+  try {
+    writeInstance(tmp, instance(true))
+    run(tmp)
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+test('partner keeps the apps already in the home file and writes it private', () => {
+  withState((dir) => {
+    const current = path.join(dir, 'current.json')
+    const out = path.join(dir, 'partners.json')
+    fs.writeFileSync(current, JSON.stringify({ other: { type: 'x' } }))
+    const result = cli(['partner', dir, out, current])
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(out, 'utf8'))).sort(), ['cherry-seed', 'other'])
+    assert.equal(fs.statSync(out).mode & 0o777, 0o600)
+  })
+})
+
+test('production takes the mail account from ODP_SMTP_URL and refuses it on the command line', () => {
+  withState((dir) => {
+    const args = ['production', dir, '--domain', 'd.example.org', '--email-from', 'a@example.org']
+    const ok = cli(args, { ODP_SMTP_URL: 'smtps://u:p%40ss@mail.example.org:465/' })
+    assert.equal(ok.status, 0, ok.stderr)
+    assert.equal(readInstance(dir).CS_SMTP_PASS, 'p@ss')
+    assert.match(cli([...args, '--smtp-url', 'smtps://u:p@h/']).stderr, /ODP_SMTP_URL/)
+    assert.match(cli(args).stderr, /ODP_SMTP_URL/)
+  })
 })
