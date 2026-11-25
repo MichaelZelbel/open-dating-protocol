@@ -100,6 +100,15 @@ function chooseDefaultApp(partners, homeAppId) {
   return Object.hasOwn(partners, legacyAppId) ? legacyAppId : null
 }
 
+// The partners file's text. A file that is absent is the legacy single-app environment mode only when
+// no path was set; a path the operator set that points at nothing stops the service, so an app taken
+// out of the file is never brought back by the environment.
+export function readPartnersFile({ file, explicit, fs }) {
+  if (fs.existsSync(file)) return fs.readFileSync(file, 'utf8')
+  if (explicit) throw Error('The partners file is not there')
+  return undefined
+}
+
 export function loadApps({ env, partnersJson, warn = console.error }) {
   let partners
   if (partnersJson === undefined) partners = singleAppFromEnv(env)

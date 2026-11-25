@@ -25,9 +25,10 @@ const { P256Keypair } = await import(pathToFileURL(requirePds.resolve('@atproto/
 const env = (name) => process.env[name] || assert.fail(`${name} is not set`)
 const slug = env('CS_SLUG')
 const appId = env('CS_APP_ID')
-const pdsHost = `pds.${slug}.odp.test`
+const pdsHost = `pds.${slug}.localhost`
+const handleDomain = `pds.${slug}.odp.test`
 const pds = `https://${pdsHost}`
-const accounts = `https://accounts.${slug}.odp.test`
+const accounts = `https://accounts.${slug}.localhost`
 const dataDir = '/home-data'
 const ADMISSION_PORT = 31401
 const PDS_LOOPBACK_PORT = 31411
@@ -119,14 +120,14 @@ function installAuthoritySource(target) {
 async function createAccount(name, password) {
   const { code } = await rpc('com.atproto.server.createInviteCode', { headers: adminHeaders(), body: { useCount: 1 } })
   const recovery = await P256Keypair.create()
-  const handle = `${name}.${pdsHost}`
+  const handle = `${name}.${handleDomain}`
   const session = await rpc('com.atproto.server.createAccount', {
     body: { handle, email: `${name}@example.test`, password, inviteCode: code, recoveryKey: recovery.did() },
   })
   assert.match(session.did, /^did:plc:[a-z2-7]{24}$/)
   return session
 }
-const signIn = (name, password) => rpc('com.atproto.server.createSession', { body: { identifier: `${name}.${pdsHost}`, password } })
+const signIn = (name, password) => rpc('com.atproto.server.createSession', { body: { identifier: `${name}.${handleDomain}`, password } })
 /** The session of an account made earlier; a new account only when the PDS says there is none. */
 async function accountFor(name, password) {
   try {

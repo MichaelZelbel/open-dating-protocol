@@ -8,7 +8,8 @@ Usage: bash deploy/cherry-seed/up.sh [--with-home] [--name NAME] [--port PORT] [
 
 Starts one Cherry Seed instance in Docker: a trimmed Supabase (db, auth, rest, kong, functions,
 storage), the migrations, and the app. Only two ports are published, both on 127.0.0.1 (loopback):
-the app (--port, default the first free one from 3000) and the API (--api-port, from 54321).
+the app (--port, default the first free one from 3000) and the API (--api-port, from 54321); with
+--with-home a third, 127.0.0.1:443, lets a browser reach the home.
 Nothing else is reachable from outside and no secret is printed. Ready means the app answers.
 
   --name NAME     the instance and the app's displayed name (default "Cherry Seed"); a second
@@ -111,9 +112,16 @@ for published in "$api_port" "$app_port"; do
   fi
 done
 
+# free_port cannot test 443 (listening needs privilege), so ask whether anything answers there.
+if [[ "$(setting CS_WITH_HOME)" == true ]] &&
+  node -e "require('node:net').connect(443, '127.0.0.1').once('connect', () => process.exit(0)).once('error', () => process.exit(1))"; then
+  echo 'Port 443 is taken; another home or a local web server uses it (only one instance with --with-home can run at a time).' >&2
+  exit 1
+fi
+
 if [[ ! -s "$state_dir/tls/cert.pem" ]]; then
   mkdir -p "$state_dir/tls"
-  sans="DNS:supabase.test,DNS:accounts.$slug.odp.test,DNS:pds.$slug.odp.test,DNS:$(setting CS_APP_ID).odp.test"
+  sans="DNS:supabase.test,DNS:accounts.$slug.odp.test,DNS:pds.$slug.odp.test,DNS:accounts.$slug.localhost,DNS:pds.$slug.localhost,DNS:$(setting CS_APP_ID).odp.test"
   # The functions' TLS client refuses a certificate that is both CA and server, so a one-use CA signs the
   # server certificate; ca.pem is what the containers trust, and the CA key is deleted at once.
   tls="$state_dir/tls"
@@ -150,6 +158,8 @@ if [[ "$(setting CS_WITH_HOME)" == true ]]; then
     fail_closed 'The home did not become ready.'
   space_uri="$("${compose[@]}" "${profiles[@]}" exec -T home cat /home-data/space.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).spaceUri')"
   "${lib[@]}" home-settings "$state_dir" "$space_uri"
+  # home-settings changed what the functions are configured with; recreate them now, not during the final wait.
+  "${compose[@]}" "${profiles[@]}" up --no-start >/dev/null
 fi
 
 echo "Starting \"$name\"..."

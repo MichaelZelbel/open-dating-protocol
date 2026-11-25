@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { test } from 'node:test'
-import { feedTokenPolicy, loadApps, notifyWebhooks, originPolicy } from './apps-config.mjs'
+import { feedTokenPolicy, loadApps, notifyWebhooks, originPolicy, readPartnersFile } from './apps-config.mjs'
 
 const quiet = () => {}
 const file = partners => JSON.stringify(partners)
@@ -121,4 +121,19 @@ test('a feed token serves only its own app, and only while that app is in the pa
   assert.equal(feedTokenPolicy(afterRemoval, 'alpha', undefined).allowed, false)
   assert.equal(feedTokenPolicy(afterRemoval, 'beta', undefined).allowed, true)
   assert.equal(feedTokenPolicy(partners, 'constructor', undefined).allowed, false)
+})
+
+test('an explicit partners path that is missing stops the service; an unset one keeps the environment mode', () => {
+  const fakeFs = (text) => ({ existsSync: () => text !== undefined, readFileSync: () => text })
+  assert.throws(() => readPartnersFile({ file: '/secret/place.json', explicit: true, fs: fakeFs() }), (error) => error.message === 'The partners file is not there')
+  assert.equal(readPartnersFile({ file: '/x', explicit: false, fs: fakeFs() }), undefined)
+  assert.equal(readPartnersFile({ file: '/x', explicit: true, fs: fakeFs('{}') }), '{}')
+})
+
+test('the environment does not bring back an app the partners file no longer lists', () => {
+  const env = { ODP_APP_ID: 'alpha', ODP_APP_ORIGIN: 'https://alpha.example.net', ODP_APP_SUPABASE_URL: 'https://db.example.net', ODP_APP_SUPABASE_PUBLIC_KEY: 'pk', ODP_APP_SUPABASE_SERVICE_KEY: 'sk' }
+  const { partners } = loadApps({ env, partnersJson: file({ beta: two().beta }), warn: quiet })
+  assert.deepEqual(Object.keys(partners), ['beta'])
+  assert.equal(feedTokenPolicy(partners, 'alpha', undefined).allowed, false)
+  assert.deepEqual(Object.keys(loadApps({ env, partnersJson: undefined }).partners), ['alpha'])
 })

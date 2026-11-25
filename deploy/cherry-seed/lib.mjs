@@ -126,15 +126,17 @@ export function readInstance(dir) {
  * (the closed network's private names) and ODP_HOMES with this one home as the primary and no backup.
  */
 export function homeSettings(values, spaceUri) {
-  const host = `pds.${values.CS_SLUG}.odp.test`
+  // Service names end in .localhost so a browser resolves them to loopback; atproto refuses that
+  // ending for handles, which keep the .odp.test domain.
+  const pdsHost = `pds.${values.CS_SLUG}.localhost`
   return {
     CS_LAB_MODE: 'true',
     CS_HOMES: JSON.stringify({
       primary: 'local',
       defaultBackup: null,
       homes: [{
-        id: 'local', name: 'Local home', pdsUrl: `https://${host}`, handleDomain: host, backup: false,
-        accountsUrl: `https://accounts.${values.CS_SLUG}.odp.test`, spaceUri, appJwk: JSON.parse(values.CS_APP_JWK),
+        id: 'local', name: 'Local home', pdsUrl: `https://${pdsHost}`, handleDomain: `pds.${values.CS_SLUG}.odp.test`, backup: false,
+        accountsUrl: `https://accounts.${values.CS_SLUG}.localhost`, spaceUri, appJwk: JSON.parse(values.CS_APP_JWK),
       }],
     }),
   }
