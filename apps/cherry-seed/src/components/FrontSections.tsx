@@ -198,19 +198,24 @@ export function WhoIsHere() {
 
 // ---- 5. A couple is one profile ---------------------------------------------------------------
 
-function useDemoKnock(): { knock: Knock; theirs: Household } {
+// Cherry Seed ships no example profiles, so the sample match is absent and the section is skipped.
+function useDemoKnock(): { knock: Knock; theirs: Household } | null {
   return useMemo(() => {
     const s = createDemoState(new Date(0));
-    const base = s.knocks.find((k) => k.id === "kn_in_mara") as Knock;
+    const base = s.knocks.find((k) => k.id === "kn_in_mara");
+    const theirs = s.households.find((h) => h.id === "hh_sam_alex");
+    if (!base || !theirs) return null;
     return {
       knock: { ...base, status: "door_open", answered_by: "p_alex", answered_via: "person" },
-      theirs: s.households.find((h) => h.id === "hh_sam_alex") as Household,
+      theirs,
     };
   }, []);
 }
 
 export function Couples() {
-  const { knock, theirs } = useDemoKnock();
+  const demo = useDemoKnock();
+  if (!demo) return null;
+  const { knock, theirs } = demo;
   return (
     <section className="pl-couples" aria-labelledby="couples-h">
       <div className="pl-wrap pl-couples-grid">
