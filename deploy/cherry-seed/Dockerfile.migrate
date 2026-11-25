@@ -1,0 +1,7 @@
+# Runs apps/cherry-seed/scripts/migrate-local.mjs; the build context is the repository root.
+FROM node:22-slim
+WORKDIR /migrate
+RUN npm install --no-save --no-audit --no-fund pg@8.23.1
+COPY apps/cherry-seed/scripts ./scripts
+COPY apps/cherry-seed/db ./db
+CMD ["node", "scripts/migrate-local.mjs"]

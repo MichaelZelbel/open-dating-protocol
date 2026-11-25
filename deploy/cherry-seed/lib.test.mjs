@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict'
+import { createHmac } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { generateInstance, parseEnv, readInstance, renderEnv, signJwt, slugOf, token, validateAppId, validatePort, writeInstance } from './lib.mjs'
+
+const instance = (withHome) => generateInstance({ name: 'Cherry Seed', slug: 'cherry-seed', appId: 'cherry-seed', appPort: 3000, apiPort: 54321, withHome })
+
+test('a name becomes a slug the project, hosts and state directory can use', () => {
+  assert.equal(slugOf('Cherry Seed'), 'cherry-seed')
+  assert.equal(slugOf('  My  Second_Seed!! '), 'my-second-seed')
+  assert.equal(slugOf('a'.repeat(50)).length, 30)
+  assert.equal(slugOf('../x/..'), 'x')
+  assert.throws(() => slugOf('9 lives'), /--name/)
+  assert.throws(() => slugOf('../..'), /--name/)
+})
+
+test('app ids and ports follow the authority service and the unprivileged range', () => {
+  assert.equal(validateAppId('second-seed'), 'second-seed')
+  for (const bad of ['A', 'x', '1abc', 'has space', 'a'.repeat(42)]) assert.throws(() => validateAppId(bad))
+  assert.equal(validatePort('3000', '--port'), 3000)
+  for (const bad of ['80', '70000', 'x', '3000.5']) assert.throws(() => validatePort(bad, '--port'))
+})
+
+test('the anon and service keys verify against the instance JWT secret and carry their role', () => {
+  const values = instance(false)
+  for (const [key, role] of [['ANON_KEY', 'anon'], ['SERVICE_ROLE_KEY', 'service_role']]) {
+    const [head, body, signature] = values[key].split('.')
+    assert.equal(createHmac('sha256', values.JWT_SECRET).update(`${head}.${body}`).digest('base64url'), signature)
+    assert.equal(JSON.parse(Buffer.from(body, 'base64url')).role, role)
+  }
+  assert.ok(values.JWT_SECRET.length >= 32)
+  assert.notEqual(signJwt('anon', 'a'.repeat(32), 1), signJwt('anon', 'b'.repeat(32), 1))
+})
+
+test('home settings exist only with a home, and the tokens fit what the functions validate', () => {
+  assert.equal(instance(false).CS_FEED_TOKEN, undefined)
+  const values = instance(true)
+  for (const name of ['CS_FEED_TOKEN', 'CS_WEBHOOK_TOKEN']) assert.match(values[name], /^[A-Za-z0-9._~-]{32,}$/)
+  const jwk = JSON.parse(values.CS_APP_JWK)
+  assert.deepEqual([jwk.kty, jwk.crv, typeof jwk.d, typeof jwk.kid], ['EC', 'P-256', 'string', 'string'])
+  assert.equal(JSON.parse(values.CS_APP_PUBLIC_JWK).d, undefined)
+  assert.notEqual(token(), token())
+})
+
+test('the env file round-trips, is private, and is never replaced', () => {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lib-')), 'state')
+  const values = instance(true)
+  writeInstance(dir, values)
+  assert.deepEqual(readInstance(dir), values)
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700)
+  assert.equal(fs.statSync(path.join(dir, 'instance.env')).mode & 0o777, 0o600)
+  assert.throws(() => writeInstance(dir, values), /EEXIST/)
+  assert.deepEqual(parseEnv(renderEnv({ A: 'x=y z' })), { A: 'x=y z' })
+  assert.throws(() => renderEnv({ A: "it's" }), /cannot be written/)
+  fs.rmSync(path.dirname(dir), { recursive: true })
+})

@@ -1,0 +1,247 @@
+# One Cherry Seed instance: a trimmed Supabase self-host (db, auth, rest, kong, functions, storage), a
+# one-shot migrator and the app. Trimmed from supabase/supabase docker/docker-compose.yml at commit
+# 4466cc4e456aabd487699e0873b415f7a076478f (Apache-2.0), the last one with Kong as the gateway:
+#   kong/kong:3.9.1, supabase/gotrue:v2.189.0, postgrest/postgrest:v14.12, supabase/storage-api:v1.60.4,
+#   supabase/edge-runtime:v1.74.0, supabase/postgres:17.6.1.136
+# Every image is pinned by digest. Start it with up.sh, which makes the env file and the certificate this
+# file reads; the project name (cherry-seed-<slug>) keeps volumes, networks and aliases apart per instance.
+#
+# `internal` has no route out: every service lives there, so none can reach a live server. Only kong and
+# app also join `edge`, which exists to publish their two ports on 127.0.0.1. `warm` gives functions
+# network access just long enough for up.sh to let it download its modules; up.sh then disconnects it.
+
+services:
+  db:
+    image: supabase/postgres@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00
+    command: [postgres, -c, config_file=/etc/postgresql/postgresql.conf, -c, log_min_messages=fatal]
+    environment:
+      POSTGRES_HOST: /var/run/postgresql
+      PGPORT: "5432"
+      POSTGRES_PORT: "5432"
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Run deploy/cherry-seed/up.sh}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: postgres
+      POSTGRES_DB: postgres
+      JWT_SECRET: ${JWT_SECRET:?Run deploy/cherry-seed/up.sh}
+      JWT_EXP: "3600"
+    volumes:
+      - ./db/webhooks.sql:/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql:ro
+      - ./db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro
+      - ./db/jwt.sql:/docker-entrypoint-initdb.d/init-scripts/99-jwt.sql:ro
+      - db-data:/var/lib/postgresql/data
+      - db-config:/etc/postgresql-custom
+    healthcheck:
+      test: [CMD, pg_isready, -U, postgres, -h, localhost]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [internal]
+
+  auth:
+    image: supabase/gotrue@sha256:385184459f57569c54c25209f51f3b2be99ddd7c4ce9e3555b5d3eea8447b7cf
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: "9999"
+      API_EXTERNAL_URL: ${CS_API_URL}
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      GOTRUE_SITE_URL: ${CS_APP_URL}
+      GOTRUE_URI_ALLOW_LIST: ${CS_APP_URL}
+      GOTRUE_DISABLE_SIGNUP: "false"
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: "3600"
+      GOTRUE_JWT_SECRET: ${JWT_SECRET}
+      GOTRUE_JWT_ISSUER: ${CS_API_URL}
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: "false"
+      # No mail server is reachable from here, so addresses are confirmed on sign-up.
+      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_EXTERNAL_PHONE_ENABLED: "false"
+    healthcheck:
+      test: [CMD, wget, --no-verbose, --tries=1, --spider, "http://localhost:9999/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [internal]
+
+  rest:
+    image: postgrest/postgrest@sha256:54000f24847d01a2c2302e0041cf0618b875c57fb48507d743cfa9aaa50bf43c
+    depends_on:
+      db: { condition: service_healthy }
+    command: [postgrest]
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@db:5432/postgres
+      PGRST_DB_SCHEMAS: public,storage
+      PGRST_DB_MAX_ROWS: "1000"
+      PGRST_DB_EXTRA_SEARCH_PATH: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_ADMIN_SERVER_PORT: "3001"
+      PGRST_ADMIN_SERVER_HOST: localhost
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+      PGRST_APP_SETTINGS_JWT_SECRET: ${JWT_SECRET}
+      PGRST_APP_SETTINGS_JWT_EXP: "3600"
+    healthcheck:
+      test: [CMD, postgrest, --ready]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [internal]
+
+  storage:
+    image: supabase/storage-api@sha256:c8eb9858eafec891a97c27125470aaad54703c3f4eb4d55ca7f1bf6c6411febf
+    depends_on:
+      db: { condition: service_healthy }
+      rest: { condition: service_healthy }
+    environment:
+      ANON_KEY: ${ANON_KEY}
+      SERVICE_KEY: ${SERVICE_ROLE_KEY}
+      POSTGREST_URL: http://rest:3000
+      AUTH_JWT_SECRET: ${JWT_SECRET}
+      DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      STORAGE_PUBLIC_URL: ${CS_API_URL}
+      REQUEST_ALLOW_X_FORWARDED_PATH: "true"
+      FILE_SIZE_LIMIT: "52428800"
+      STORAGE_BACKEND: file
+      GLOBAL_S3_BUCKET: stub
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      TENANT_ID: stub
+      REGION: stub
+      ENABLE_IMAGE_TRANSFORMATION: "false"
+    volumes:
+      - storage-data:/var/lib/storage
+    healthcheck:
+      test: [CMD, wget, --no-verbose, --tries=1, --spider, "http://127.0.0.1:5000/status"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [internal]
+
+  kong:
+    image: kong/kong@sha256:6addf50e6bd8d578314cb9ce4f2d2d1e3781d2edecef59f707e00c6e05d384f5
+    entrypoint: [/bin/sh, /home/kong/kong-entrypoint.sh]
+    depends_on:
+      auth: { condition: service_healthy }
+      rest: { condition: service_healthy }
+      storage: { condition: service_healthy }
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /usr/local/kong/kong.yml
+      KONG_ROUTER_FLAVOR: expressions
+      KONG_DNS_ORDER: LAST,A,CNAME
+      KONG_DNS_NOT_FOUND_TTL: "1"
+      KONG_DNS_VALID_TTL: "5"
+      KONG_PLUGINS: request-transformer,cors,key-auth,acl,request-termination,post-function
+      KONG_NGINX_PROXY_PROXY_BUFFER_SIZE: 160k
+      KONG_NGINX_PROXY_PROXY_BUFFERS: 64 160k
+      # The gateway listens on the same number inside as on the host, so the address the browser uses
+      # (CS_API_URL) is also the address the app's server and the functions reach through the alias below.
+      KONG_PROXY_LISTEN: 0.0.0.0:${CS_API_PORT}, 0.0.0.0:8443 ssl
+      KONG_SSL_CERT: /home/kong/tls/cert.pem
+      KONG_SSL_CERT_KEY: /home/kong/tls/key.pem
+      SUPABASE_ANON_KEY: ${ANON_KEY}
+      SUPABASE_SERVICE_KEY: ${SERVICE_ROLE_KEY}
+    ports:
+      - 127.0.0.1:${CS_API_PORT}:${CS_API_PORT}/tcp
+    volumes:
+      - ./kong.yml:/home/kong/kong.yml:ro
+      - ./kong-entrypoint.sh:/home/kong/kong-entrypoint.sh:ro
+      - type: bind
+        source: ${CS_STATE_DIR:?Run deploy/cherry-seed/up.sh}/tls
+        target: /home/kong/tls
+        read_only: true
+        bind: { create_host_path: false }
+    healthcheck:
+      test: [CMD, kong, health]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      internal:
+        aliases: ["api.${CS_SLUG}.localhost", supabase.test]
+      edge: {}
+
+  functions:
+    image: supabase/edge-runtime@sha256:2781daf92394db91f7e94129cc3d04ec474ad16a8fe64b3fbeef6e7d557ab120
+    command: [start, --main-service, /home/deno/functions/main]
+    depends_on:
+      kong: { condition: service_healthy }
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+      SUPABASE_URL: ${CS_FUNCTIONS_SUPABASE_URL:-http://kong:${CS_API_PORT}}
+      SUPABASE_ANON_KEY: ${ANON_KEY}
+      SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      SUPABASE_DB_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/postgres
+      VERIFY_JWT: "false"
+    volumes:
+      - ./functions-main:/home/deno/functions/main:ro
+      - ../../apps/cherry-seed/supabase/functions/odp-bind:/home/deno/functions/odp-bind:ro
+      - ../../apps/cherry-seed/supabase/functions/odp-managed:/home/deno/functions/odp-managed:ro
+      - ../../apps/cherry-seed/supabase/functions/_shared:/home/deno/functions/_shared:ro
+      - deno-cache:/root/.cache/deno
+      - type: bind
+        source: ${CS_STATE_DIR}/tls/cert.pem
+        target: /tls/cert.pem
+        read_only: true
+    healthcheck:
+      test: [CMD-SHELL, "timeout 1 bash -c '</dev/tcp/127.0.0.1/9000'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [internal, warm]
+
+  migrate:
+    build:
+      context: ../..
+      dockerfile: deploy/cherry-seed/Dockerfile.migrate
+      additional_contexts:
+        - node:22-slim=docker-image://node@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+    image: cherry-seed-migrate:${CS_APP_IMAGE_TAG:-local}
+    restart: "no"
+    depends_on:
+      db: { condition: service_healthy }
+      auth: { condition: service_healthy }
+      storage: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      API_PUBLIC_URL: ${CS_API_URL}
+      STORAGE_PUBLIC_URL: ${CS_API_URL}/storage/v1
+    networks: [internal]
+
+  app:
+    build:
+      context: ../../apps/cherry-seed
+      additional_contexts:
+        - oven/bun:1=docker-image://oven/bun@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
+        - node:22-slim=docker-image://node@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+    image: cherry-seed-app:${CS_APP_IMAGE_TAG:-local}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      kong: { condition: service_healthy }
+    environment:
+      APP_PRESET: cherry-seed
+      APP_NAME: ${CS_NAME}
+      APP_SUPABASE_URL: ${CS_API_URL}
+      APP_SUPABASE_PUBLISHABLE_KEY: ${ANON_KEY}
+      APP_TURNSTILE_SITE_KEY: ""
+    ports:
+      - 127.0.0.1:${CS_APP_PORT}:3000/tcp
+    networks:
+      internal: {}
+      edge: {}
+
+networks:
+  internal:
+    internal: true
+  edge: {}
+  warm: {}
+
+volumes:
+  db-data:
+  db-config:
+  storage-data:
+  deno-cache:
