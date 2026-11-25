@@ -115,7 +115,10 @@ class UnconfirmedSignupSwitch(unittest.TestCase):
         self.assertIn('WARNING', result.stderr)
         self.assertIn('without mail', result.stderr)
         self.assertIn('production', result.stdout)
-        self.assertIn('--no-email-confirm', result.stdout)
+        # productionSettings rewrites the setting on every call, so both `lib.mjs production` calls must carry the switch
+        calls = [l for l in result.stdout.splitlines() if 'lib.mjs production' in l]
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all('--no-email-confirm' in l for l in calls), calls)
 
     def test_a_real_domain_is_refused_unless_passed_on_purpose(self):
         refused = self.switch('dates.mysite.org')
