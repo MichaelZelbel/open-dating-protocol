@@ -9,7 +9,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { DatabaseSync } from 'node:sqlite'
 import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
@@ -17,6 +16,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
+import { registerFeedClient } from './feed-client.mjs'
 
 const pdsPackage = fs.realpathSync('/app/services/pds/node_modules/@atproto/pds')
 const requirePds = createRequire(path.join(pdsPackage, 'package.json'))
@@ -39,6 +39,7 @@ const PROFILE = 'com.opendatingprotocol.profile'
 const LISTING = 'com.opendatingprotocol.listing'
 const LISTING_KEY = '3lnkwkpgsaa2x'
 const EXAMPLES = 3
+const SPACE_FILE = path.join(dataDir, 'space.json')
 const listeners = []
 const children = []
 
@@ -193,11 +194,9 @@ async function startAuthority() {
   })
   await waitFor(`${accounts}/health`)
   // The app reads this home's profile directory with a token whose hash the service looks up; it is the
-  // same token the app's functions hold, so nothing is handed over after start.
-  const db = new DatabaseSync(path.join(dataDir, 'admission.sqlite'))
-  db.prepare('INSERT OR IGNORE INTO feed_clients (id, token_hash) VALUES (?, ?)')
-    .run(appId, createHash('sha256').update(env('CS_FEED_TOKEN')).digest('hex'))
-  db.close()
+  // same token the app's functions hold, so nothing is handed over after start. space.json is written last, so
+  // its presence means an earlier start finished.
+  registerFeedClient({ dbFile: path.join(dataDir, 'admission.sqlite'), appId, token: env('CS_FEED_TOKEN'), firstStart: !fs.existsSync(SPACE_FILE) })
   const registry = await json(`${accounts}/v1/apps`)
   assert.deepEqual(registry.apps.map((app) => app.clientId), [`${accounts}/v1/apps/${appId}/client-metadata.json`])
   return { authority, space }
@@ -241,7 +240,7 @@ async function main() {
   const { authority, space } = await startAuthority()
   await seedExamples()
   const examples = await readExamples()
-  fs.writeFileSync(path.join(dataDir, 'space.json'), JSON.stringify({ spaceUri: space, authorityDid: authority.did, examples }))
+  fs.writeFileSync(SPACE_FILE, JSON.stringify({ spaceUri: space, authorityDid: authority.did, examples }))
   fs.writeFileSync('/tmp/ready', '')
   console.error('The local home is ready.')
 }

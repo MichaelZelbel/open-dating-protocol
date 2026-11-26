@@ -139,6 +139,20 @@ test('partner keeps the apps already in the home file and writes it private', ()
   })
 })
 
+test('partner never brings back an app the home no longer lists', () => {
+  withState((dir) => {
+    const installed = path.join(dir, 'installed.json')
+    const out = path.join(dir, 'partners.json')
+    fs.writeFileSync(installed, JSON.stringify({ kept: { type: 'x' }, removed: { type: 'x' } }))
+    assert.equal(cli(['partner', dir, out, installed]).status, 0)
+    const written = JSON.parse(fs.readFileSync(out, 'utf8'))
+    delete written.removed
+    fs.writeFileSync(installed, JSON.stringify(written))
+    assert.equal(cli(['partner', dir, out, installed]).status, 0)
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(out, 'utf8'))).sort(), ['cherry-seed', 'kept'])
+  })
+})
+
 test('production takes the mail account from ODP_SMTP_URL and refuses it on the command line', () => {
   withState((dir) => {
     const args = ['production', dir, '--domain', 'd.example.org', '--email-from', 'a@example.org']
