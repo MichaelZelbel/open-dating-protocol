@@ -40,8 +40,20 @@ if(config.labWriterPds && !(process.env.ODP_ALLOW_LOCAL_PLC==='true' &&
     /^http:\/\/127\.0\.0\.1:\d+$/.test(config.labWriterPds))){
   throw Error('A writer PDS override is only allowed in the isolated local lab')
 }
-const {partners,defaultAppId,webhooks}=loadApps({env:process.env,
-  partnersJson:readPartnersFile({file:config.partnersFile,explicit:Boolean(process.env.ODP_PARTNERS_FILE),fs})})
+function readApps(warn){
+  return loadApps({env:process.env,warn,
+    partnersJson:readPartnersFile({file:config.partnersFile,explicit:Boolean(process.env.ODP_PARTNERS_FILE),fs})})
+}
+const {partners,defaultAppId,webhooks}=readApps(console.error)
+// An app taken out of the partners file must lose its feed access without a restart. An unreadable file
+// refuses feed requests rather than serving from the list loaded at startup.
+function currentPartners(){
+  try{return readApps(()=>{}).partners}
+  catch(error){
+    console.error('Partners file could not be read',error.message)
+    throw new ApiError(503,'The list of dating clients could not be read')
+  }
+}
 
 const db = new DatabaseSync(config.db)
 db.exec(`CREATE TABLE IF NOT EXISTS issuances (sub TEXT NOT NULL, issued_at INTEGER NOT NULL);
@@ -305,7 +317,7 @@ function authenticateFeed(request) {
   const hash=createHash('sha256').update(token).digest('hex')
   const client=feedClient.get(hash)
   if(!client)throw new ApiError(403,'Client token rejected')
-  const policy=feedTokenPolicy(partners,client.id,request.headers['x-odp-client'])
+  const policy=feedTokenPolicy(currentPartners(),client.id,request.headers['x-odp-client'])
   if(!policy.allowed)throw new ApiError(403,policy.message)
   return client.id
 }
