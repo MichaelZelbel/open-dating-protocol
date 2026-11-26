@@ -24,11 +24,11 @@ The lab runs the real Spaces servers, the real Open Dating Protocol directory se
 
 ## Opening an instance in a browser
 
-`demo/run.sh` is a check, not a place to visit: it publishes no port and removes everything when it ends, so nothing of it can be opened afterwards. To use an instance in a browser, start one that stays up and has its own local home:
+By default `demo/run.sh` is a check: it publishes no port and removes everything when it ends. To look at the apps yourself, keep it running:
 
 ```bash
-bash deploy/cherry-seed/up.sh --with-home --name "Cherry Seed"   # prints the app and api addresses; the home port is CS_HOME_PORT in instance.env
-bash deploy/cherry-seed/down.sh --name "Cherry Seed"             # stops and removes it
+bash demo/run.sh --keep   # runs the whole demo, then leaves it up and prints one address per app
+bash demo/run.sh --stop   # removes every container, network, volume and temporary file of the kept demo
 ```
 
-The app answers on `http://localhost:3000` (or the next free port) and the home on `https://pds.<slug>.localhost:<home port>`; `deploy/cherry-seed/README.md` explains trusting the instance's lab certificate and the addresses. The app's page and the Cherry Seed export under `apps/cherry-seed/` are unchanged by this: a landing-page error and a refused origin on the sign-up step are known and wait on the owner's decision in issue #57.
+Each app's page is published on loopback only (the app joins an ordinary `edge` network for this; Docker publishes nothing from internal networks) (`http://127.0.0.1:3000`, or the next free port for each of the three apps); the homes still publish no port, so the apps' sign-up against a home cannot be completed from a browser this way. For one instance with its own browser-reachable home, use `bash deploy/cherry-seed/up.sh --with-home --name "Cherry Seed"` and `down.sh` (see `deploy/cherry-seed/README.md`). A landing-page error and a refused origin on the sign-up step are known and wait on the owner's decision in issue #57.

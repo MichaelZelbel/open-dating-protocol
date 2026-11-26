@@ -10,6 +10,7 @@ import net from 'node:net'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
+import { registerFeedClient } from '../cherry-seed/feed-client.mjs'
 
 const here = path.dirname(new URL(import.meta.url).pathname)
 const sha = (text) => createHash('sha256').update(text).digest('hex')
@@ -26,6 +27,7 @@ function copyService(dir) {
   stub('space', 'const no = () => { throw Error("not reached") }\nexport const createSpaceSigHeaders = no, isP256DidKey = () => true, parseSpaceToken = no, verifySpaceToken = no, spaceHostAud = no')
 }
 
+// Without a partners file the service runs as the lab home does: one app, described by ODP_APP_* settings.
 async function startService(dir, partnersFile, db) {
   const port = await freePort()
   const child = spawn('node', [path.join(dir, 'server.mjs')], {
@@ -33,7 +35,11 @@ async function startService(dir, partnersFile, db) {
     env: {
       PATH: process.env.PATH, ODP_ADMISSION_PORT: String(port), ODP_PDS_URL: 'http://127.0.0.1:9', ODP_SPACE_URI: 'at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/space/x/main',
       ODP_SPACE_AUTHORITY_DID: 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa', ODP_SPACE_AUTHORITY_PASSWORD: 'p', PDS_ADMIN_PASSWORD: 'p',
-      ODP_ADMISSION_DB: db, ODP_PARTNERS_FILE: partnersFile, ODP_HOME_APP_ID: 'alpha',
+      ODP_ADMISSION_DB: db, ODP_HOME_APP_ID: 'alpha',
+      ...(partnersFile ? { ODP_PARTNERS_FILE: partnersFile } : {
+        ODP_APP_ID: 'alpha', ODP_APP_ORIGIN: 'https://alpha.example.test', ODP_APP_SUPABASE_URL: 'https://supabase.example.test',
+        ODP_APP_SUPABASE_PUBLIC_KEY: 'public', ODP_APP_SUPABASE_SERVICE_KEY: 'service',
+      }),
     },
   })
   let stderr = ''
@@ -79,4 +85,36 @@ test('an app taken out of the partners file gets no read credential, before and 
       assert.ok(ok.status !== 401 && ok.status !== 403, `alpha ${ok.status}`)
     } finally { child.kill() }
   }
+})
+
+test('a feed token deleted at the lab home gets a 403 after a restart', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odp-home-revoked-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  copyService(path.join(dir, 'svc'))
+  const db = path.join(dir, 'admission.sqlite')
+  const markerFile = path.join(dir, 'space.json')
+  // The service owns the feed_clients schema: start it once so it creates the table, then register.
+  const first = await startService(path.join(dir, 'svc'), undefined, db)
+  first.child.kill()
+  registerFeedClient({ dbFile: db, appId: 'alpha', token: 'token-alpha', markerFile })
+  const call = (port, route, body) => fetch(`http://127.0.0.1:${port}${route}`, {
+    method: 'POST', headers: { authorization: 'Bearer token-alpha', 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })
+  const credential = ['/v1/space/credential', { credentialKey: 'did:key:zDnaeXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX' }]
+  const space = ['/v1/intimate-space', { ownerDid: 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb' }]
+  let running = await startService(path.join(dir, 'svc'), undefined, db)
+  try {
+    const before = await call(running.port, ...credential)
+    assert.ok(before.status !== 401 && before.status !== 403, `before ${before.status}`)
+  } finally { running.child.kill() }
+
+  const edit = new DatabaseSync(db)
+  edit.prepare('DELETE FROM feed_clients WHERE id = ?').run('alpha')
+  edit.close()
+  fs.writeFileSync(markerFile, '{}')
+  registerFeedClient({ dbFile: db, appId: 'alpha', token: 'token-alpha', markerFile })
+  running = await startService(path.join(dir, 'svc'), undefined, db)
+  try {
+    for (const route of [credential, space]) assert.equal((await call(running.port, ...route)).status, 403, route[0])
+  } finally { running.child.kill() }
 })
