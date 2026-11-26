@@ -93,9 +93,9 @@ test('a feed token deleted at the lab home gets a 403 after a restart', async (t
   copyService(path.join(dir, 'svc'))
   const db = path.join(dir, 'admission.sqlite')
   const markerFile = path.join(dir, 'space.json')
-  const conn = new DatabaseSync(db)
-  conn.exec('CREATE TABLE feed_clients (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL)')
-  conn.close()
+  // The service owns the feed_clients schema: start it once so it creates the table, then register.
+  const first = await startService(path.join(dir, 'svc'), undefined, db)
+  first.child.kill()
   registerFeedClient({ dbFile: db, appId: 'alpha', token: 'token-alpha', markerFile })
   const call = (port, route, body) => fetch(`http://127.0.0.1:${port}${route}`, {
     method: 'POST', headers: { authorization: 'Bearer token-alpha', 'content-type': 'application/json' }, body: JSON.stringify(body),

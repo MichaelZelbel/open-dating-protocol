@@ -7,10 +7,18 @@ run_user="$(id -u):$(id -g)"
 docker_security="$(docker info --format '{{join .SecurityOptions " "}}' 2>/dev/null || true)"
 if [[ "$docker_security" == *rootless* ]]; then run_user=0:0; fi
 
-if [[ $# -ne 0 ]]; then
-  echo 'Usage: bash demo/run.sh' >&2
+keep=false stop=false
+case "${1:-}" in
+  '') ;;
+  --keep) keep=true ;;
+  --stop) stop=true ;;
+  *) keep=bad ;;
+esac
+if [[ $# -gt 1 || "$keep" == bad ]]; then
+  echo 'Usage: bash demo/run.sh [--keep | --stop]' >&2
   exit 2
 fi
+keep_marker="${TMPDIR:-/tmp}/odp-demo-keep-$(id -u).env"
 
 for tool in docker openssl node git; do
   command -v "$tool" >/dev/null || { echo "The two-home demo requires $tool." >&2; exit 1; }
@@ -20,17 +28,29 @@ docker compose version >/dev/null
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd -- "$root/.." && pwd)"
 seed="$repo/deploy/cherry-seed"
-work="$(mktemp -d "${TMPDIR:-/tmp}/odp-two-homes.XXXXXXXX")"
+if [[ "$stop" == true ]]; then
+  [[ -e "$keep_marker" ]] || { echo 'No kept demo to stop.' >&2; exit 1; }
+  # shellcheck disable=SC1090
+  source "$keep_marker"
+  # The teardown only needs the names; compose still wants every setting the files mark as required.
+  for v in ODP_DEMO_PG_PASSWORD ODP_DEMO_JWT_A ODP_DEMO_JWT_B ODP_DEMO_ADMIN_A ODP_DEMO_ADMIN_B ODP_DEMO_PLC_A ODP_DEMO_PLC_B; do export "$v=unused"; done
+  keep_file="$root/instance.keep.yaml"
+  rm -f -- "$keep_marker"
+else
+  work="$(mktemp -d "${TMPDIR:-/tmp}/odp-two-homes.XXXXXXXX")"
+fi
 export ODP_DEMO_TLS_DIR="$work/tls" ODP_DEMO_STATE_DIR="$work/state" ODP_DEMO_HANDSHAKE_DIR="$work/handshake"
-mkdir -m 755 "$ODP_DEMO_TLS_DIR" "$ODP_DEMO_HANDSHAKE_DIR"
-mkdir -m 700 "$ODP_DEMO_STATE_DIR"
-chmod 755 "$work"
+if [[ "$stop" != true ]]; then
+  mkdir -m 755 "$ODP_DEMO_TLS_DIR" "$ODP_DEMO_HANDSHAKE_DIR"
+  mkdir -m 700 "$ODP_DEMO_STATE_DIR"
+  chmod 755 "$work"
+fi
 # A cache of the functions' Deno modules, not state: it is filled before the lab network exists, so nothing is
 # downloaded while the demo runs.
 export ODP_DEMO_DENO_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/odp-demo/deno"
 mkdir -p "$ODP_DEMO_DENO_CACHE"
 
-project="odp-two-homes-$(openssl rand -hex 6)"
+[[ "$stop" == true ]] || project="odp-two-homes-$(openssl rand -hex 6)"
 export ODP_DEMO_LAB_NETWORK="${project}_default"
 compose=(docker compose --progress quiet --project-name "$project" --file "$root/compose.yaml")
 
@@ -39,12 +59,13 @@ instances=("Cherry Seed:cherry-seed:cherry-seed" "City Walks:city-walks:harbour"
 instance_field() { local IFS=:; local -a parts=($1); echo "${parts[$2]}"; }
 slug_of() { instance_field "$1" 1; }
 instance_project() { echo "$project-$(slug_of "$1")"; }
+export ODP_DEMO_KEEP_PORT="${ODP_DEMO_KEEP_PORT:-0}"
 export XDG_STATE_HOME="$ODP_DEMO_STATE_DIR"
 instance_compose() {
   local slug; slug="$(slug_of "$1")"
   export CS_STATE_DIR="$ODP_DEMO_STATE_DIR/cherry-seed/$slug"
   docker compose --progress quiet --project-name "$(instance_project "$1")" --file "$seed/compose.yaml" \
-    --file "$root/instance.override.yaml" --env-file "$CS_STATE_DIR/instance.env" "${@:2}"
+    --file "$root/instance.override.yaml" ${keep_file:+--file "$keep_file"} --env-file "$CS_STATE_DIR/instance.env" "${@:2}"
 }
 export CS_FUNCTIONS_SUPABASE_URL=https://supabase.test:8443
 export CS_APP_IMAGE_TAG
@@ -53,6 +74,7 @@ CS_APP_IMAGE_TAG="$(git -C "$repo" rev-parse --short=12 HEAD:apps/cherry-seed 2>
 cleanup() {
   local code=$?
   trap - EXIT
+  if [[ "$keep" == kept ]]; then exit "$code"; fi
   docker rm --force "$project-warm" >/dev/null 2>&1 || true
   for instance in "${instances[@]}"; do
     if [[ -e "$ODP_DEMO_STATE_DIR/cherry-seed/$(slug_of "$instance")/instance.env" ]]; then
@@ -70,6 +92,7 @@ cleanup() {
   exit "$code"
 }
 
+if [[ "$stop" == true ]]; then trap cleanup EXIT; exit 0; fi
 export ODP_DEMO_PG_PASSWORD="$(openssl rand -hex 24)"
 export ODP_DEMO_JWT_A="$(openssl rand -hex 32)" ODP_DEMO_JWT_B="$(openssl rand -hex 32)"
 export ODP_DEMO_ADMIN_A="$(openssl rand -hex 32)" ODP_DEMO_ADMIN_B="$(openssl rand -hex 32)"
@@ -188,5 +211,21 @@ for instance in "${instances[@]}"; do
     fi
   done
 done
+if [[ "$keep" == true ]]; then
+  # Keep-running mode: publish each app's page on loopback and leave everything up.
+  keep_file="$root/instance.keep.yaml"
+  n=3000
+  for instance in "${instances[@]}"; do
+    while (echo >"/dev/tcp/127.0.0.1/$n") 2>/dev/null; do n=$((n + 1)); done
+    ODP_DEMO_KEEP_PORT=$n instance_compose "$instance" up --detach --wait --wait-timeout 600 --no-deps app >/dev/null
+    echo "$(instance_field "$instance" 0): http://127.0.0.1:$n"
+    n=$((n + 1))
+  done
+  printf 'project=%q\nwork=%q\n' "$project" "$work" > "$keep_marker"
+  keep=kept
+  echo 'The demo is left running; the apps answer on the loopback addresses above (the homes publish no port).'
+  echo 'Remove everything with: bash demo/run.sh --stop'
+  exit 0
+fi
 echo 'Every instance ran on networks without outbound access and published no port.'
-echo 'Nothing is left running to open in a browser. To open an instance, run: bash deploy/cherry-seed/up.sh --with-home --name "Cherry Seed" (stop it with down.sh); see demo/README.md.'
+echo 'Nothing is left running. To open the apps in a browser, run: bash demo/run.sh --keep (remove them with: bash demo/run.sh --stop).'

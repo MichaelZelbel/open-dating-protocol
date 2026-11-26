@@ -1,0 +1,10 @@
+# Laid over instance.override.yaml only by `bash demo/run.sh --keep`: publishes the app's page on loopback
+# (127.0.0.1) so a browser on this machine can open it. Docker publishes no port from a container whose networks
+# are all internal, so the app also joins `edge`, the ordinary network the Cherry Seed compose file keeps for
+# this. The app gains no other reachable service. The default run never uses this file.
+services:
+  app:
+    ports:
+      - 127.0.0.1:${ODP_DEMO_KEEP_PORT:?Run demo/run.sh --keep}:3000/tcp
+    networks:
+      edge: {}
