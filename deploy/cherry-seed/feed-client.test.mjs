@@ -16,11 +16,13 @@ test('a feed token deleted from the home stays deleted across a restart', () => 
     const db = new DatabaseSync(dbFile)
     db.exec('CREATE TABLE feed_clients (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL)')
     const lookup = () => db.prepare('SELECT id FROM feed_clients WHERE token_hash=?').get(hash('t'))
-    const args = { dbFile, appId: 'app', token: 't' }
-    registerFeedClient({ ...args, firstStart: true })
+    const markerFile = path.join(dir, 'space.json')
+    const args = { dbFile, appId: 'app', token: 't', markerFile }
+    registerFeedClient(args)
     assert.equal(lookup().id, 'app')
     db.prepare('DELETE FROM feed_clients WHERE id=?').run('app')
-    registerFeedClient({ ...args, firstStart: false })
+    fs.writeFileSync(markerFile, '{}')
+    registerFeedClient(args)
     assert.equal(lookup(), undefined)
     db.close()
   } finally {

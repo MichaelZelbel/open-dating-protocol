@@ -194,9 +194,8 @@ async function startAuthority() {
   })
   await waitFor(`${accounts}/health`)
   // The app reads this home's profile directory with a token whose hash the service looks up; it is the
-  // same token the app's functions hold, so nothing is handed over after start. space.json is written last, so
-  // its presence means an earlier start finished.
-  registerFeedClient({ dbFile: path.join(dataDir, 'admission.sqlite'), appId, token: env('CS_FEED_TOKEN'), firstStart: !fs.existsSync(SPACE_FILE) })
+  // same token the app's functions hold, so nothing is handed over after start. space.json is written last.
+  registerFeedClient({ dbFile: path.join(dataDir, 'admission.sqlite'), appId, token: env('CS_FEED_TOKEN'), markerFile: SPACE_FILE })
   const registry = await json(`${accounts}/v1/apps`)
   assert.deepEqual(registry.apps.map((app) => app.clientId), [`${accounts}/v1/apps/${appId}/client-metadata.json`])
   return { authority, space }

@@ -27,7 +27,7 @@ The lab runs the real Spaces servers, the real Open Dating Protocol directory se
 `demo/run.sh` is a check, not a place to visit: it publishes no port and removes everything when it ends, so nothing of it can be opened afterwards. To use an instance in a browser, start one that stays up and has its own local home:
 
 ```bash
-bash deploy/cherry-seed/up.sh --with-home --name "Cherry Seed"   # prints its addresses
+bash deploy/cherry-seed/up.sh --with-home --name "Cherry Seed"   # prints the app and api addresses; the home port is CS_HOME_PORT in instance.env
 bash deploy/cherry-seed/down.sh --name "Cherry Seed"             # stops and removes it
 ```
 
