@@ -189,3 +189,4 @@ for instance in "${instances[@]}"; do
   done
 done
 echo 'Every instance ran on networks without outbound access and published no port.'
+echo 'Nothing is left running to open in a browser. To open an instance, run: bash deploy/cherry-seed/up.sh --with-home --name "Cherry Seed" (stop it with down.sh); see demo/README.md.'
