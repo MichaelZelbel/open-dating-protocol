@@ -118,3 +118,31 @@ test('a feed token deleted at the lab home gets a 403 after a restart', async (t
     for (const route of [credential, space]) assert.equal((await call(running.port, ...route)).status, 403, route[0])
   } finally { running.child.kill() }
 })
+
+test('an app taken out of the partners file is refused at once, without a restart', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odp-live-revoked-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  copyService(path.join(dir, 'svc'))
+  const db = path.join(dir, 'admission.sqlite')
+  const partnersFile = path.join(dir, 'partners.json')
+  fs.writeFileSync(partnersFile, JSON.stringify({ alpha: partner('alpha'), beta: partner('beta') }))
+  const conn = new DatabaseSync(db)
+  conn.exec('CREATE TABLE feed_clients (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL)')
+  for (const id of ['alpha', 'beta']) conn.prepare('INSERT INTO feed_clients VALUES (?,?)').run(id, sha(`token-${id}`))
+  conn.close()
+  const { port, child } = await startService(path.join(dir, 'svc'), partnersFile, db)
+  t.after(() => child.kill())
+  const call = (token, route, body) => fetch(`http://127.0.0.1:${port}${route}`, {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }).then((r) => r.status)
+  const credential = ['/v1/space/credential', { credentialKey: 'did:key:zDnaeXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX' }]
+  const space = ['/v1/intimate-space', { ownerDid: 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb' }]
+  assert.ok(![401, 403].includes(await call('token-beta', ...credential)))
+
+  fs.writeFileSync(partnersFile, JSON.stringify({ alpha: partner('alpha') }))
+  for (const route of [credential, space]) assert.equal(await call('token-beta', ...route), 403, route[0])
+  assert.ok(![401, 403].includes(await call('token-alpha', ...credential)))
+
+  fs.writeFileSync(partnersFile, '{not json')
+  for (const route of [credential, space]) assert.equal(await call('token-alpha', ...route), 503, route[0])
+})
