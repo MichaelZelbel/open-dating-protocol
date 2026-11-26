@@ -21,3 +21,14 @@ One member signs up in each app. The app opens the member's account and profile 
 The demo checks that all three apps read all three profiles, listings, and photos with their own signed credentials, and that every app's Browse lists the other apps' profiles. It also checks that a read credential cannot write, and that a separate authenticated owner session edits the Cherry Seed member's profile; after the edit all three apps read the new version and the other two apps' databases hold it. When the owner withdraws access from World Hangouts, its directory link disappears, the home refuses to give that app a new read credential and its Browse drops the profile.
 
 The lab runs the real Spaces servers, the real Open Dating Protocol directory service and the real apps' servers. Each home asks the app's own backend whether the signed-in member is an adult who consented. This exercise does not deploy public dating apps or prove a browser sign-in flow, email confirmation, disaster recovery, or expiry of a read credential issued before revocation.
+
+## Opening an instance in a browser
+
+`demo/run.sh` is a check, not a place to visit: it publishes no port and removes everything when it ends, so nothing of it can be opened afterwards. To use an instance in a browser, start one that stays up and has its own local home:
+
+```bash
+bash deploy/cherry-seed/up.sh --with-home --name "Cherry Seed"   # prints the app and api addresses; the home port is CS_HOME_PORT in instance.env
+bash deploy/cherry-seed/down.sh --name "Cherry Seed"             # stops and removes it
+```
+
+The app answers on `http://localhost:3000` (or the next free port) and the home on `https://pds.<slug>.localhost:<home port>`; `deploy/cherry-seed/README.md` explains trusting the instance's lab certificate and the addresses. The app's page and the Cherry Seed export under `apps/cherry-seed/` are unchanged by this: a landing-page error and a refused origin on the sign-up step are known and wait on the owner's decision in issue #57.
