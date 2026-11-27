@@ -72,6 +72,8 @@ made for this instance whose key is deleted at once). Each instance gets its own
 home port, an unprivileged one, so rootless Docker works. An instance
 made before this change keeps its old certificate and names: remove it with `down.sh` and start it again.
 
+The home's PDS is the stock pinned image plus one patch (`deploy/pds-patched/`): it fetches an app's client metadata on every credential request, so an app removed from the partners file is refused at once rather than when the PDS's one-hour cache expires. `up.sh` builds it as `odp-pds-lab:<12 hex digits of the sha256 of its Dockerfile and patch>`, the tag written in `compose.yaml`. When the base digest moves, re-check `patch-pds.mjs`.
+
 ## What is reachable and what is kept
 
 - Only two ports are published, both on `127.0.0.1`: the app and the API; with `--with-home` also `127.0.0.1:<home port>`
@@ -93,7 +95,7 @@ The browser and the app's server use one API address, `http://api.<slug>.localho
 
 ## Pinned versions
 
-Every image is pinned by digest and nothing uses `latest`. The Supabase files are trimmed from
+Every image is pinned by digest or built here from pinned sources, and nothing uses `latest`. The Supabase files are trimmed from
 [supabase/supabase](https://github.com/supabase/supabase) `docker/` at commit
 `4466cc4e456aabd487699e0873b415f7a076478f` (Apache-2.0), the last one that used Kong as the gateway
 (Supabase's current default is Envoy): `db/*.sql` and `functions-main/index.ts` are copied unmodified,
@@ -102,4 +104,4 @@ unchanged, with its two base images replaced by digests through Compose `additio
 
 To bump: choose a Supabase commit, copy the same files, update the image tags in the header of
 `compose.yaml`, resolve each with `docker buildx imagetools inspect <tag> --format '{{.Manifest.Digest}}'`,
-write the digests into `compose.yaml`, and run the three commands above.
+write the digests into `compose.yaml`, and run the three commands above. The PDS base digest lives in `deploy/pds-patched/Dockerfile`; bump it there, re-check `patch-pds.mjs`, then write the new tag printed by `deploy/pds-patched/build.sh` into the `&pds-image` line of `compose.yaml`.

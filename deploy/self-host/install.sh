@@ -6,7 +6,6 @@ CONFIG='/etc/open-dating-protocol'
 DATA='/var/lib/open-dating-protocol/pds'
 DATA_PARENT='/var/lib/open-dating-protocol'
 BACKUPS='/var/backups/open-dating-protocol'
-IMAGE='ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741'
 SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 hostname=''
 contact=''
@@ -104,8 +103,8 @@ then
   exit 1
 fi
 
-echo 'Pulling the pinned Spaces alpha PDS image.'
-docker pull "$IMAGE" >/dev/null
+echo 'Building the patched Spaces alpha PDS image.'
+IMAGE="$(bash "$SOURCE/../pds-patched/build.sh")"
 initializing='true'
 install -d -m 0755 "$BASE"
 install -d -m 0700 "$CONFIG" "$BACKUPS"

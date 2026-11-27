@@ -1,5 +1,5 @@
 x-pds: &pds
-  image: ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741
+  image: odp-pds-lab:a51ac0e6e2eb
   environment: &pds-environment
     PDS_PORT: "3000"
     PDS_DEV_MODE: "true"
@@ -69,7 +69,7 @@ services:
       - *cert
 
   scenario:
-    image: ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741
+    image: odp-pds-lab:a51ac0e6e2eb
     entrypoint: [node, /code/demo/two-homes.mjs]
     environment:
       NODE_EXTRA_CA_CERTS: /demo-tls/ca.pem

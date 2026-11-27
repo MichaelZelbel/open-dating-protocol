@@ -2,7 +2,7 @@ name: open-dating-protocol-pds
 services:
   pds:
     container_name: odp-pds
-    image: ${PDS_IMAGE:?Set a reviewed image digest}
+    image: ${PDS_IMAGE:?Set the locally built image tag}
     env_file:
       - ${PDS_ENV_FILE:?Set the private PDS environment file}
     volumes:

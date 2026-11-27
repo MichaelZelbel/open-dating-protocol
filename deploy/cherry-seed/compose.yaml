@@ -239,7 +239,7 @@ services:
 
   pds:
     profiles: [home]
-    image: &pds-image ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741
+    image: &pds-image odp-pds-lab:a51ac0e6e2eb
     depends_on:
       plc: { condition: service_started }
     environment:
