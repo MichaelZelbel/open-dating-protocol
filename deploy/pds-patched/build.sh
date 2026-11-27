@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the patched PDS image and prints its tag. The tag is the first 12 hex digits of the sha256 of the
 # Dockerfile followed by patch-pds.mjs, so a tag names exactly its inputs and an existing tag needs no rebuild.
-# The tag is written literally in deploy/cherry-seed/compose.yaml and deploy/self-host/install.sh;
-# tests/test_patched_pds.py fails when either differs from this one.
+# The tag is written literally in deploy/cherry-seed/compose.yaml;
+# tests/test_patched_pds.py fails when it differs from this one.
 set -Eeuo pipefail
 
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
