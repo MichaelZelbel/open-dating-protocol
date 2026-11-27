@@ -37,7 +37,8 @@ instance_field() { local IFS=:; local -a parts=($1); echo "${parts[$2]}"; }
 slug_of() { instance_field "$1" 1; }
 
 # Removes everything of the lab and of the kept demo by Compose project label: containers with their unnamed volumes,
-# then networks and named volumes. Prints what is left behind and fails when anything is.
+# then networks and named volumes. A removal that finds its target already gone is not an error; what is still there
+# afterwards is what fails, and is printed.
 remove_projects() {
   local code=0 name ids
   local -a names=("$project" "$project-home")
@@ -45,13 +46,13 @@ remove_projects() {
   docker rm --force "$project-warm" >/dev/null 2>&1 || true
   for name in "${names[@]}"; do
     ids="$(docker ps --all --quiet --filter "label=com.docker.compose.project=$name")"
-    [[ -z "$ids" ]] || docker rm --force --volumes $ids >/dev/null || code=1
+    [[ -z "$ids" ]] || docker rm --force --volumes $ids >/dev/null || true
   done
   for name in "${names[@]}"; do
     ids="$(docker network ls --quiet --filter "label=com.docker.compose.project=$name")"
-    [[ -z "$ids" ]] || docker network rm $ids >/dev/null || code=1
+    [[ -z "$ids" ]] || docker network rm $ids >/dev/null || true
     ids="$(docker volume ls --quiet --filter "label=com.docker.compose.project=$name")"
-    [[ -z "$ids" ]] || docker volume rm $ids >/dev/null || code=1
+    [[ -z "$ids" ]] || docker volume rm $ids >/dev/null || true
     ids="$(docker ps --all --quiet --filter "label=com.docker.compose.project=$name"
       docker network ls --quiet --filter "label=com.docker.compose.project=$name"
       docker volume ls --quiet --filter "label=com.docker.compose.project=$name")"
@@ -190,7 +191,11 @@ for function_name in odp-bind odp-managed; do
 done
 docker rm --force "$project-warm" >/dev/null
 
-"${compose[@]}" up --detach pg plc pds-a pds-b
+# Services come up one wave at a time. `up` creates every container of a wave at once and starts each when what it
+# depends on is healthy, so a container waiting for a slow dependency sits created for seconds; anything else that
+# prunes stopped containers on this Docker host (another run's cleanup) then removes it from under `--wait`.
+"${compose[@]}" up --detach --wait pg
+"${compose[@]}" up --detach plc pds-a pds-b
 check_internal() {
   [[ "$(docker network inspect --format '{{.Internal}}' "$1")" == true ]] || {
     echo 'The demo requires an internal network without outbound access.' >&2
@@ -208,7 +213,14 @@ on_instances() {
   for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
   [[ "$failed" == 0 ]] || { echo "An instance did not start ($*)." >&2; exit 1; }
 }
-on_instances up --detach --wait --wait-timeout 600 kong
+# The same waves for an instance: its database, then what needs the database, then the gateway.
+start_gateways() {
+  on_instances up --detach --wait --wait-timeout 600 db
+  on_instances up --detach --wait --wait-timeout 600 auth rest
+  on_instances up --detach --wait --wait-timeout 600 storage
+  on_instances up --detach --wait --wait-timeout 600 kong
+}
+start_gateways
 on_instances run --rm --no-deps migrate
 for instance in "${instances[@]}"; do check_internal "$(instance_project "$instance")_internal"; done
 
@@ -291,14 +303,16 @@ if [[ "$keep" == true ]]; then
   kept_home=(docker compose --progress quiet --project-name "$project-home" --file "$root/kept-home.yaml")
   # The gateways first: the shared home joins each instance's internal network, which exists once its gateway does.
   instance_files=(--file "$root/kept-instance.yaml")
-  on_instances up --detach --wait --wait-timeout 600 kong
+  start_gateways
   for index in 1 2 3; do
     network="$(instance_project "${instances[index - 1]}")_internal"
     check_internal "$network"
     export "KEPT_INSTANCE_NETWORK_$index=$network"
   done
   echo 'Starting the shared home...'
-  "${kept_home[@]}" up --detach --wait --wait-timeout 900 || fail_kept 'The shared home did not become ready.'
+  "${kept_home[@]}" up --detach --wait pg || fail_kept 'The shared home did not start.'
+  "${kept_home[@]}" up --detach --wait --wait-timeout 900 home || fail_kept 'The shared home did not become ready.'
+  "${kept_home[@]}" up --detach --wait home-edge || fail_kept 'The shared home is not reachable from a browser.'
   home_state="$("${kept_home[@]}" exec -T home cat /home-data/space.json)"
   space_uri="$(node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).spaceUri' <<< "$home_state")"
   sample_sql="$(node "$root/kept-home.mjs" sample-sql "pds.$kept_home_slug.odp.test" <<< "$home_state")"
