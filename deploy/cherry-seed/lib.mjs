@@ -144,9 +144,6 @@ export function sharedHomeSettings(values, { slug, port, spaceUri }) {
   }
 }
 
-export const homeSettings = (values, spaceUri) =>
-  sharedHomeSettings(values, { slug: values.CS_SLUG, port: values.CS_HOME_PORT ?? '9443', spaceUri })
-
 /** Creates the 0700 state directory and the 0600 env file; never replaces an existing env file. */
 export function writeInstance(dir, values) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -230,7 +227,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       // `node lib.mjs home-settings <state dir> <space uri>` adds the home's settings to the env file.
       const [, , , dir, spaceUri] = process.argv
       const values = readInstance(dir)
-      fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv({ ...values, ...homeSettings(values, spaceUri) }), { mode: 0o600 })
+      fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv({ ...values, ...sharedHomeSettings(values, { slug: values.CS_SLUG, port: values.CS_HOME_PORT ?? '9443', spaceUri }) }), { mode: 0o600 })
       process.exit(0)
     }
     if (process.argv[2] === 'production') {
