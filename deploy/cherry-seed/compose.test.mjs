@@ -4,8 +4,8 @@ import test from 'node:test'
 
 const lines = fs.readFileSync(new URL('./compose.yaml', import.meta.url), 'utf8').split('\n').filter((line) => !line.trim().startsWith('#'))
 // Built here, from pinned sources: the app and migrator from their Dockerfiles (base images by digest), the
-// lab PLC from a pinned did-method-plc commit by up.sh.
-const BUILT = /^(cherry-seed-(app|migrate):\$\{CS_APP_IMAGE_TAG:-local\}|odp-plc-lab:[0-9a-f]{7})$/
+// lab PLC from a pinned did-method-plc commit and the lab PDS from the pinned stock image plus a patch, both by up.sh.
+const BUILT = /^(cherry-seed-(app|migrate):\$\{CS_APP_IMAGE_TAG:-local\}|odp-plc-lab:[0-9a-f]{7}|odp-pds-lab:[0-9a-f]{12})$/
 
 test('every image is pinned by digest, or built here from pinned sources', () => {
   const images = lines.flatMap((line) => /^\s*image:\s*(?:&\S+\s+)?([^\s*]\S*)/.exec(line)?.slice(1) ?? [])

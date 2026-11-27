@@ -72,6 +72,8 @@ made for this instance whose key is deleted at once). Each instance gets its own
 home port, an unprivileged one, so rootless Docker works. An instance
 made before this change keeps its old certificate and names: remove it with `down.sh` and start it again.
 
+The home's PDS is the stock pinned image plus one patch (`deploy/pds-patched/`): it fetches an app's client metadata on every credential request, so an app removed from the partners file is refused at once rather than when the PDS's one-hour cache expires. `up.sh` builds it as `odp-pds-lab:<12 hex digits of the sha256 of its Dockerfile and patch>`, the tag written in `compose.yaml`. When the base digest moves, re-check `patch-pds.mjs`.
+
 ## What is reachable and what is kept
 
 - Only two ports are published, both on `127.0.0.1`: the app and the API; with `--with-home` also `127.0.0.1:<home port>`

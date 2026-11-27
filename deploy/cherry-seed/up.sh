@@ -140,6 +140,9 @@ if [[ "$(setting CS_WITH_HOME)" == true ]] && ! docker image inspect odp-plc-lab
   docker build --quiet --tag odp-plc-lab:29f1a70 --file packages/server/Dockerfile \
     'https://github.com/did-method-plc/did-method-plc.git#29f1a70ee9f6f80a25946cac103b2f745e371334' >/dev/null
 fi
+if [[ "$(setting CS_WITH_HOME)" == true ]]; then
+  bash "$repo/deploy/pds-patched/build.sh" >/dev/null
+fi
 "${compose[@]}" "${profiles[@]}" build >/dev/null
 "${compose[@]}" "${profiles[@]}" up --no-start >/dev/null
 [[ "$(docker network inspect --format '{{.Internal}}' "${project}_internal")" == true ]] ||
