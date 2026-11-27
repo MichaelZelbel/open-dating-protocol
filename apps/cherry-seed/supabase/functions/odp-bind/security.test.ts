@@ -25,6 +25,8 @@ Deno.test("lab mode relaxes the private-address checks only on a closed lab, nev
   try {
     Deno.env.delete("ODP_LAB_MODE");
     assertThrows(() => safeRemoteBase("https://pds-b.odp.test"));
+    assertThrows(() => safeRemoteBase("https://pds.demo.localhost:9443"));
+    assertThrows(() => safeRemoteBase("https://pds.example.com:9443"));
     assertEquals(plcDirectory(), "https://plc.directory");
     Deno.env.set("ODP_LAB_MODE", "true");
     Deno.env.set("SUPABASE_URL", "https://supabase.test");
@@ -32,6 +34,9 @@ Deno.test("lab mode relaxes the private-address checks only on a closed lab, nev
     assertEquals(labMode(), true);
     assertEquals(safeRemoteBase("https://pds-b.odp.test").origin, "https://pds-b.odp.test");
     assertThrows(() => safeRemoteBase("http://pds-b.odp.test"));
+    // The lab home's own address carries its published port.
+    assertEquals(safeRemoteBase("https://pds.demo.localhost:9443").origin, "https://pds.demo.localhost:9443");
+    assertThrows(() => safeRemoteBase("https://pds.demo.localhost:9443/x"));
     assertEquals(plcDirectory(), "http://plc:3000");
     await assertPublicDns("pds-b.odp.test", () => Promise.resolve(["10.0.0.5"]));
     for (const url of ["https://abcdefgh.supabase.co", "https://db.example.com", "", "not a url"]) {

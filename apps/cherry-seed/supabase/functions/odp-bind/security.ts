@@ -7,7 +7,9 @@ export function safeRemoteBase(value: string): URL {
   const url = new URL(value);
   const host = url.hostname.toLowerCase();
   if (labMode()) {
-    if (url.protocol !== "https:" || url.port && url.port !== "443" || url.username || url.password ||
+    // The lab home answers on an unprivileged published port (e.g. pds.<slug>.localhost:9443), so a
+    // port is allowed here and only here; production above still accepts 443 alone.
+    if (url.protocol !== "https:" || url.username || url.password ||
         url.search || url.hash || url.pathname !== "/" || /[^a-z0-9.-]/.test(host)) throw new Error("Unsafe AT host endpoint");
     return url;
   }
