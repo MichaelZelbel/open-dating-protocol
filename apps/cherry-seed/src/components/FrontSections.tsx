@@ -198,19 +198,24 @@ export function WhoIsHere() {
 
 // ---- 5. A couple is one profile ---------------------------------------------------------------
 
-function useDemoKnock(): { knock: Knock; theirs: Household } {
+/** The example knock the section shows, or null: an app that ships no example profiles has none. */
+function useDemoKnock(): { knock: Knock; theirs: Household } | null {
   return useMemo(() => {
     const s = createDemoState(new Date(0));
-    const base = s.knocks.find((k) => k.id === "kn_in_mara") as Knock;
+    const base = s.knocks.find((k) => k.id === "kn_in_mara");
+    const theirs = s.households.find((h) => h.id === "hh_sam_alex");
+    if (!base || !theirs) return null;
     return {
       knock: { ...base, status: "door_open", answered_by: "p_alex", answered_via: "person" },
-      theirs: s.households.find((h) => h.id === "hh_sam_alex") as Household,
+      theirs,
     };
   }, []);
 }
 
 export function Couples() {
-  const { knock, theirs } = useDemoKnock();
+  const example = useDemoKnock();
+  if (!example) return null;
+  const { knock, theirs } = example;
   return (
     <section className="pl-couples" aria-labelledby="couples-h">
       <div className="pl-wrap pl-couples-grid">
