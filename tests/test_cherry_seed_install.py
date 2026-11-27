@@ -155,7 +155,7 @@ class InstallShExistingInstallCheck(unittest.TestCase):
                     (config / name).write_text('x\n')
             stub = root / 'bin'
             stub.mkdir()
-            (stub / 'docker').write_text('#!/bin/sh\ncase "$1" in info|compose) exit 0;; pull) exit 99;; *) exit 1;; esac\n')  # never touch the real Docker: stop at the pull
+            (stub / 'docker').write_text('#!/bin/sh\ncase "$1" in info|compose) exit 0;; build) exit 99;; *) exit 1;; esac\n')  # never touch the real Docker: stop at the image build, which now replaces the pull
             (stub / 'docker').chmod(0o755)
             return subprocess.run(['bash', str(script), '--hostname', 'pds.example.org', '--contact', 'a@example.org',
                                    '--port', '31337'], capture_output=True, text=True, timeout=60,
@@ -164,12 +164,12 @@ class InstallShExistingInstallCheck(unittest.TestCase):
     def test_a_fresh_root_gets_past_the_existing_install_check(self):
         result = self.run_install(None)
         self.assertNotIn(REFUSAL, result.stderr)
-        self.assertIn('Pulling', result.stdout)
+        self.assertIn('Building the patched', result.stdout)
 
     def test_a_config_directory_with_only_a_partner_feed_token_gets_past_it(self):
         result = self.run_install(['partner-cherry-feed-token'])
         self.assertNotIn(REFUSAL, result.stderr)
-        self.assertIn('Pulling', result.stdout)
+        self.assertIn('Building the patched', result.stdout)
 
     def test_a_real_earlier_install_is_still_refused(self):
         result = self.run_install(['partner-cherry-feed-token', 'pds.env'])

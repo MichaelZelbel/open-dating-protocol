@@ -121,6 +121,8 @@ while IFS= read -r image; do
   if [[ "$image" == odp-plc-lab:29f1a70 ]]; then
     docker build --quiet --tag "$image" --file packages/server/Dockerfile \
       'https://github.com/did-method-plc/did-method-plc.git#29f1a70ee9f6f80a25946cac103b2f745e371334' >/dev/null
+  elif [[ "$image" == odp-pds-lab:* ]]; then
+    bash "$root/../deploy/pds-patched/build.sh" >/dev/null
   else
     docker pull "$image" >/dev/null
   fi
