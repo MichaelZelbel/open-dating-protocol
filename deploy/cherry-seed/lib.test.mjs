@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { generateInstance, homeSettings, parseEnv, partnerEntry, productionSettings, readInstance, renderEnv, signJwt, slugOf, token, validateAppId, validateLook, validatePort, writeInstance } from './lib.mjs'
+import { generateInstance, homeSettings, sharedHomeSettings, parseEnv, partnerEntry, productionSettings, readInstance, renderEnv, signJwt, slugOf, token, validateAppId, validateLook, validatePort, writeInstance } from './lib.mjs'
 
 const instance = (withHome) => generateInstance({ name: 'Cherry Seed', slug: 'cherry-seed', appId: 'cherry-seed', appPort: 3000, apiPort: 54321, withHome })
 
@@ -69,6 +69,18 @@ test('home settings exist only with a home, and the tokens fit what the function
   assert.equal(settings.CS_LAB_MODE, 'true')
 })
 
+test('apps sharing one home point at that home, with their own key', () => {
+  const values = instance(true)
+  const space = 'at://did:plc:abcdefghijklmnopqrstuvwx/space/com.opendatingprotocol.datingSpace/main'
+  const shared = sharedHomeSettings(values, { slug: 'kept-home', port: '9444', spaceUri: space })
+  const home = JSON.parse(shared.CS_HOMES).homes[0]
+  assert.equal(home.pdsUrl, 'https://pds.kept-home.localhost:9444')
+  assert.equal(home.accountsUrl, 'https://accounts.kept-home.localhost:9444')
+  assert.equal(home.handleDomain, 'pds.kept-home.odp.test')
+  assert.deepEqual(home.appJwk, JSON.parse(values.CS_APP_JWK))
+  assert.deepEqual(homeSettings(values, space), sharedHomeSettings(values, { slug: values.CS_SLUG, port: '9443', spaceUri: space }))
+})
+
 test('the env file round-trips, is private, and is never replaced', () => {
   const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lib-')), 'state')
   const values = instance(true)
@@ -113,6 +125,12 @@ test("the home's entry for the app uses the supabase adapter with the app's publ
   assert.equal(entry.url, 'https://api.dates.example.org')
   assert.equal(entry.origin, 'https://dates.example.org')
   assert.equal(entry.webhook.url, 'https://api.dates.example.org/functions/v1/odp-bind')
+})
+
+test("the home's entry can name the app by the address the home reaches it at", () => {
+  const entry = partnerEntry(instance(true), 'https://supabase-cherry-seed.odp.test:8443')
+  assert.equal(entry.url, 'https://supabase-cherry-seed.odp.test:8443')
+  assert.equal(entry.webhook.url, 'https://supabase-cherry-seed.odp.test:8443/functions/v1/odp-bind')
 })
 
 const cli = (args, env = {}) => spawnSync(process.execPath, [path.join(import.meta.dirname, 'lib.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, ODP_SMTP_URL: '', ...env } })
