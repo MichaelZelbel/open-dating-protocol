@@ -19,7 +19,9 @@ Deno.test("the production origin stays accepted, any other origin is refused, an
   assertEquals(acceptedOrigin(PRODUCTION, PRODUCTION, own), PRODUCTION);
   assertEquals(acceptedOrigin("https://example.org", PRODUCTION, own), null);
   assertEquals(acceptedOrigin(null, PRODUCTION, own), null);
-  assertEquals(ownAppOrigins(undefined), []);
+  const before = Deno.env.get("ODP_APP_ORIGIN");
+  Deno.env.delete("ODP_APP_ORIGIN");
+  try { assertEquals(ownAppOrigins(), []); } finally { if (before !== undefined) Deno.env.set("ODP_APP_ORIGIN", before); }
   assertEquals(acceptedOrigin("http://localhost:3000", PRODUCTION, []), null);
 });
 

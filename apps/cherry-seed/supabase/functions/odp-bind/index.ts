@@ -9,7 +9,7 @@ import { normalizeMeet } from "./listing.ts";
 import { CLIENT_URI, expectedCreator, sampleSource } from "./samples.ts";
 import { appIdentity, ownerSpaceGrant, ownerSpaceUri, SpaceRequestError, withHome, type ProfileReadIdentity } from "../_shared/owner-spaces.ts";
 import { homeById, homeConfig } from "../_shared/homes.ts";
-import { acceptedOrigin } from "../_shared/origins.ts";
+import { acceptedOrigin, PRODUCTION_ORIGIN } from "../_shared/origins.ts";
 import { feedToken as feedTokenSecret, profileHomesSecret, webhookToken } from "../_shared/settings.ts";
 import {
   allowSampleRead, buildManifest, MAX_IMAGES, MAX_VIDEOS, MediaRefusal, NOT_A_SAMPLE, pickSampleBlob, readMediaPath,
@@ -17,7 +17,7 @@ import {
   type SampleRow,
 } from "./sample-media.ts";
 
-const ORIGIN = "https://cherishly.love";
+const ORIGIN = PRODUCTION_ORIGIN;
 /** The home the server itself reads from: the primary home (the public home when `ODP_HOMES` is unset). */
 const primaryHome = () => homeConfig().primary.endpoints;
 const PROFILE = "com.opendatingprotocol.profile";
@@ -983,7 +983,7 @@ async function serveSampleMedia(
 /** Answers the browser from the origin it asked from when that origin is the app's own; the public reader's `*` stays. */
 export async function handle(request: Request): Promise<Response> {
   const response = await handleRequest(request);
-  const origin = acceptedOrigin(request.headers.get("origin"), ORIGIN);
+  const origin = acceptedOrigin(request.headers.get("origin"));
   if (origin && response.headers.get("access-control-allow-origin") === ORIGIN) {
     const headers = new Headers(response.headers);
     headers.set("access-control-allow-origin", origin);
@@ -1087,7 +1087,7 @@ async function handleRequest(request: Request): Promise<Response> {
       return answer(503, { error: "Space index refresh failed" });
     }
   }
-  if (!acceptedOrigin(request.headers.get("origin"), ORIGIN)) return answer(403, { error: "Wrong origin" });
+  if (!acceptedOrigin(request.headers.get("origin"))) return answer(403, { error: "Wrong origin" });
   const bearer = /^Bearer\s+(.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
   if (!bearer) return answer(401, { error: "Sign in to Cherishly first" });
   try {

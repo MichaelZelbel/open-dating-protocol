@@ -1,5 +1,8 @@
 import { setting } from "./settings.ts";
 
+/** The one production origin; every function imports it so none can drift from the others. */
+export const PRODUCTION_ORIGIN = "https://cherishly.love";
+
 const LOOPBACK = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 
 /**
@@ -16,6 +19,6 @@ export function ownAppOrigins(configured: string | undefined = setting("ODP_APP_
 }
 
 /** The request's origin when it is the production origin or one of the app's own; otherwise null. */
-export function acceptedOrigin(requestOrigin: string | null, production: string, own: string[] = ownAppOrigins()): string | null {
+export function acceptedOrigin(requestOrigin: string | null, production: string = PRODUCTION_ORIGIN, own: string[] = ownAppOrigins()): string | null {
   return requestOrigin !== null && (requestOrigin === production || own.includes(requestOrigin)) ? requestOrigin : null;
 }
