@@ -32,8 +32,9 @@ project="cherry-seed-$slug"
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/cherry-seed/$slug"
 
 # Everything Compose made for the instance carries its project label, so removal needs no copy of Compose's settings.
+# --volumes also removes the anonymous volumes the images declare, which carry no label.
 containers="$(docker ps -aq --filter "label=com.docker.compose.project=$project")"
-[[ -z "$containers" ]] || docker rm --force $containers >/dev/null
+[[ -z "$containers" ]] || docker rm --force --volumes $containers >/dev/null
 networks="$(docker network ls -q --filter "label=com.docker.compose.project=$project")"
 # A network may already be gone by the time Docker removes it.
 [[ -z "$networks" ]] || docker network rm --force $networks >/dev/null

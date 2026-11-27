@@ -48,3 +48,28 @@ esac
                 self.assertEqual(state.exists(), network_in_use)
                 if network_in_use:
                     self.assertIn('network has active endpoints', result.stderr)
+
+    def test_container_removal_takes_anonymous_volumes(self):
+        for keep_data in (False, True):
+            with self.subTest(keep_data=keep_data), tempfile.TemporaryDirectory() as temp:
+                scratch = Path(temp)
+                docker = scratch / 'docker'
+                docker.write_text('''#!/usr/bin/env bash
+set -eu
+case "$1 $2" in
+  'ps -aq')
+    if [[ ! -e "$XDG_STATE_HOME/removed" ]]; then echo container-id; fi
+    ;;
+  'rm --force') echo "$*" > "$XDG_STATE_HOME/rm-args"; touch "$XDG_STATE_HOME/removed" ;;
+  'network ls'|'volume ls') ;;
+  *) exit 2 ;;
+esac
+''', encoding='utf-8')
+                docker.chmod(0o755)
+                result = subprocess.run(
+                    ['bash', str(DOWN), '--name', 'Teardown Test', *(['--keep-data'] if keep_data else [])],
+                    env={**os.environ, 'PATH': f"{scratch}:{os.environ['PATH']}", 'XDG_STATE_HOME': temp},
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('--volumes', (scratch / 'rm-args').read_text().split())
