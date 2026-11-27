@@ -58,6 +58,10 @@ live home or `accounts.opendatingprotocol.com`. Members' handles end in `.pds.<s
 app's directory, which members do through their own sign-in. An instance made without `--with-home` stays
 without a home; remove it with `down.sh` first to add one.
 
+`home.mjs` has a lab-only mode for the kept demo (`demo/run.sh --keep`, see `demo/README.md`): with `CS_PARTNERS_FILE` the
+home serves every app in that file, and with `CS_SAMPLE_HOST` it loads the ten fictional samples as `did:web` accounts
+under that host instead of the three example profiles. `up.sh` sets neither.
+
 `check.mjs` also walks the app's journey through the instance's API with two test accounts (sign-up and sign-in, a
 profile each read back, Browse, like, match, chat) and deletes them. That walk writes the test profiles through the
 app's database functions; the leg through a member's own sign-in at the home (the browser's) is not driven by the check.
