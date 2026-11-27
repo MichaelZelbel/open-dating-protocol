@@ -38,10 +38,9 @@ def run_patch(directory, text):
 
 
 class PatchedPdsIsPinned(unittest.TestCase):
-    def test_tag_names_its_build_inputs_everywhere_it_is_used(self):
-        for path in ('deploy/cherry-seed/compose.yaml', 'deploy/self-host/install.sh'):
-            tags = set(re.findall(TAG_PATTERN, (ROOT / path).read_text()))
-            self.assertEqual(tags, {content_tag()}, f'{path} must use the tag build.sh derives; bump it with the patch')
+    def test_compose_tag_names_its_build_inputs(self):
+        tags = set(re.findall(TAG_PATTERN, (ROOT / 'deploy/cherry-seed/compose.yaml').read_text()))
+        self.assertEqual(tags, {content_tag()}, 'compose.yaml must use the tag build.sh derives; bump it with the patch')
 
     def test_no_stock_pds_image_is_left_in_the_lab_compose_or_installer(self):
         for path in ('deploy/cherry-seed/compose.yaml', 'deploy/self-host/install.sh'):

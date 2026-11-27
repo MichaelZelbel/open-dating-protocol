@@ -104,4 +104,4 @@ unchanged, with its two base images replaced by digests through Compose `additio
 
 To bump: choose a Supabase commit, copy the same files, update the image tags in the header of
 `compose.yaml`, resolve each with `docker buildx imagetools inspect <tag> --format '{{.Manifest.Digest}}'`,
-write the digests into `compose.yaml`, and run the three commands above. The PDS base digest lives in `deploy/pds-patched/Dockerfile`; bump it there, re-check `patch-pds.mjs`, then write the new tag printed by `deploy/pds-patched/build.sh` into the `&pds-image` line of `compose.yaml` and into `IMAGE` in `deploy/self-host/install.sh`.
+write the digests into `compose.yaml`, and run the three commands above. The PDS base digest lives in `deploy/pds-patched/Dockerfile`; bump it there, re-check `patch-pds.mjs`, then write the new tag printed by `deploy/pds-patched/build.sh` into the `&pds-image` line of `compose.yaml`.

@@ -6,7 +6,6 @@ CONFIG='/etc/open-dating-protocol'
 DATA='/var/lib/open-dating-protocol/pds'
 DATA_PARENT='/var/lib/open-dating-protocol'
 BACKUPS='/var/backups/open-dating-protocol'
-IMAGE='odp-pds-lab:a51ac0e6e2eb'
 SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 hostname=''
 contact=''
@@ -105,7 +104,7 @@ then
 fi
 
 echo 'Building the patched Spaces alpha PDS image.'
-[[ "$(bash "$SOURCE/../pds-patched/build.sh")" == "$IMAGE" ]] || { echo 'The patched PDS image tag does not match this installer.' >&2; exit 1; }
+IMAGE="$(bash "$SOURCE/../pds-patched/build.sh")"
 initializing='true'
 install -d -m 0755 "$BASE"
 install -d -m 0700 "$CONFIG" "$BACKUPS"
