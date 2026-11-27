@@ -95,7 +95,7 @@ The browser and the app's server use one API address, `http://api.<slug>.localho
 
 ## Pinned versions
 
-Every image is pinned by digest and nothing uses `latest`. The Supabase files are trimmed from
+Every image is pinned by digest or built here from pinned sources, and nothing uses `latest`. The Supabase files are trimmed from
 [supabase/supabase](https://github.com/supabase/supabase) `docker/` at commit
 `4466cc4e456aabd487699e0873b415f7a076478f` (Apache-2.0), the last one that used Kong as the gateway
 (Supabase's current default is Envoy): `db/*.sql` and `functions-main/index.ts` are copied unmodified,
@@ -104,4 +104,4 @@ unchanged, with its two base images replaced by digests through Compose `additio
 
 To bump: choose a Supabase commit, copy the same files, update the image tags in the header of
 `compose.yaml`, resolve each with `docker buildx imagetools inspect <tag> --format '{{.Manifest.Digest}}'`,
-write the digests into `compose.yaml`, and run the three commands above.
+write the digests into `compose.yaml`, and run the three commands above. The PDS base digest lives in `deploy/pds-patched/Dockerfile`; bump it there and re-check `patch-pds.mjs`.
