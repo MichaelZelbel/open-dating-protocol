@@ -15,6 +15,7 @@ import {
 } from "./backup-adapter.ts";
 import { isStandbyClient, recoveryKeypair } from "./standby.ts";
 import { plcDirectory } from "../_shared/lab.ts";
+import { acceptedOrigin, PRODUCTION_ORIGIN } from "../_shared/origins.ts";
 import { IntimateRequestError, ownerIntimateSettings, retireIntimateSettings, viewIntimateTags } from "./intimate-settings.ts";
 
 const cors = {
@@ -684,7 +685,7 @@ async function handleOnce(request: Request): Promise<Response> {
   const permittedStagingOrigin = stagingOrigin && /^https:\/\/[a-z0-9.-]+(?::\d+)?$/.test(stagingOrigin) ? stagingOrigin : null;
   const origin = request.headers.get("origin");
   const allowedOrigin = origin && permittedStagingOrigin && origin === permittedStagingOrigin
-    ? origin : "https://cherishly.love";
+    ? origin : acceptedOrigin(origin) ?? PRODUCTION_ORIGIN;
   const headers = { ...cors, "access-control-allow-origin": allowedOrigin };
   const answer = (status: number, value: unknown) => new Response(JSON.stringify(value), { status, headers });
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });

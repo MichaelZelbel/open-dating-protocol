@@ -35,7 +35,8 @@ state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/cherry-seed/$slug"
 containers="$(docker ps -aq --filter "label=com.docker.compose.project=$project")"
 [[ -z "$containers" ]] || docker rm --force $containers >/dev/null
 networks="$(docker network ls -q --filter "label=com.docker.compose.project=$project")"
-[[ -z "$networks" ]] || docker network rm $networks >/dev/null
+# A network may already be gone by the time Docker removes it.
+[[ -z "$networks" ]] || docker network rm --force $networks >/dev/null
 if [[ "$keep_data" != true ]]; then
   volumes="$(docker volume ls -q --filter "label=com.docker.compose.project=$project")"
   [[ -z "$volumes" ]] || docker volume rm $volumes >/dev/null

@@ -178,6 +178,7 @@ services:
       SUPABASE_DB_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/postgres
       VERIFY_JWT: "false"
       ODP_APP_ID: ${CS_APP_ID}
+      ODP_APP_ORIGIN: ${CS_APP_URL}
       ODP_PLC_URL: http://plc:3000
       # Empty unless the instance has a home (--with-home): then the app keeps its members' profiles there.
       ODP_LAB_MODE: ${CS_LAB_MODE:-}
