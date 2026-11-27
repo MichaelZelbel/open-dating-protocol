@@ -27,8 +27,8 @@ The lab runs the real Spaces servers, the real Open Dating Protocol directory se
 By default `demo/run.sh` is a check: it publishes no port and removes everything when it ends. To look at the apps yourself, keep it running:
 
 ```bash
-bash demo/run.sh --keep   # runs the whole demo, then leaves it up and prints one address per app
+bash demo/run.sh --keep   # runs the whole demo, removes the lab, then starts three standalone instances and prints their addresses
 bash demo/run.sh --stop   # removes every container, network, volume and temporary file of the kept demo
 ```
 
-Each app's page is published on loopback only (the app joins an ordinary `edge` network for this; Docker publishes nothing from internal networks) (`http://127.0.0.1:3000`, or the next free port for each of the three apps); the homes still publish no port, so the apps' sign-up against a home cannot be completed from a browser this way. For one instance with its own browser-reachable home, use `bash deploy/cherry-seed/up.sh --with-home --name "Cherry Seed"` and `down.sh` (see `deploy/cherry-seed/README.md`). The landing page no longer fails when the app ships no example profiles, and the app's own loopback address (`localhost` or `127.0.0.1`, same port) is accepted as the sign-up step's origin.
+The scripted check runs first, unchanged. Its lab homes live only as long as the check, so `--keep` then starts Cherry Seed, City Walks and World Hangouts the way `bash deploy/cherry-seed/up.sh --with-home` starts one: each has its own home, app address (`http://localhost:<port>`), API and home address, on free loopback ports it prints. Trust each instance's printed `ca.pem` once in the browser, and sign-up, publishing and withdrawing work per app (see `deploy/cherry-seed/README.md`, "Browsing the home"). The three instances do not share a home, so Browse in each shows only its own home's example profiles; the scripted check is what proves discovery across apps. `--keep` refuses to start when an instance of one of the three names already exists, because `down.sh` removes by name.
