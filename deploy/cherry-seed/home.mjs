@@ -6,6 +6,10 @@
 //   4. loads three fictional example profiles into the PDS and reads them back,
 //   5. writes /home-data/space.json and marks itself ready.
 // A restart finds the authority and the examples again. `verify` only reads the examples back and creates nothing.
+//
+// The kept demo's shared home (lab only) sets CS_PARTNERS_FILE: the authority then serves every app in that file,
+// each with the feed token CS_FEED_TOKENS_FILE holds for it, and CS_SAMPLE_HOST makes step 4 load the ten
+// fictional samples (deploy/authority-service/examples.mjs) as did:web accounts under that host instead.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -39,6 +43,10 @@ const PROFILE = 'com.opendatingprotocol.profile'
 const LISTING = 'com.opendatingprotocol.listing'
 const LISTING_KEY = '3lnkwkpgsaa2x'
 const EXAMPLES = 3
+const partnersFile = process.env.CS_PARTNERS_FILE
+const sampleHost = process.env.CS_SAMPLE_HOST
+const SAMPLE_CONFIG_DIR = '/tmp/examples-config'
+const readJsonFile = (file) => JSON.parse(fs.readFileSync(file, 'utf8'))
 const SPACE_FILE = path.join(dataDir, 'space.json')
 const listeners = []
 const children = []
@@ -109,6 +117,18 @@ async function startRouting() {
   // The authority service only talks to a PDS and a directory on its own loopback.
   await listen(http.createServer((req, res) => forward(req, res, 'pds', 3000)), PDS_LOOPBACK_PORT, '127.0.0.1')
   await listen(http.createServer((req, res) => forward(req, res, 'plc', 3000)), PLC_LOOPBACK_PORT, '127.0.0.1')
+  if (sampleHost) {
+    // did:web has no port, so the samples' identity documents are served on 443 under the sample host.
+    await listen(https.createServer(tls, (request, response) => {
+      const host = request.headers.host
+      const document = path.join(dataDir, 'examples', 'did', String(host), 'did.json')
+      if (request.url !== '/.well-known/did.json' || !/^demo-[0-9]{2}\./.test(host) || !fs.existsSync(document)) {
+        response.writeHead(404).end()
+        return
+      }
+      response.writeHead(200, { 'content-type': 'application/json' }).end(fs.readFileSync(document))
+    }), 443, '0.0.0.0')
+  }
 }
 
 function installAuthoritySource(target) {
@@ -178,13 +198,15 @@ async function startAuthority() {
       ODP_PLC_URL: `http://127.0.0.1:${PLC_LOOPBACK_PORT}`,
       ODP_APP_ID: appId,
       ODP_APP_NAME: env('CS_NAME'),
-      ODP_APP_ORIGIN: `https://${appId}.odp.test`,
-      ODP_APP_SUPABASE_URL: env('CS_SUPABASE_URL'),
-      ODP_APP_SUPABASE_PUBLIC_KEY: env('ANON_KEY'),
-      ODP_APP_SUPABASE_SERVICE_KEY: env('SERVICE_ROLE_KEY'),
-      ODP_APP_PUBLIC_JWK: env('CS_APP_PUBLIC_JWK'),
-      ODP_APP_WEBHOOK_URL: `${env('CS_SUPABASE_URL')}/functions/v1/odp-bind`,
-      ODP_APP_WEBHOOK_TOKEN: env('CS_WEBHOOK_TOKEN'),
+      ...(partnersFile ? { ODP_PARTNERS_FILE: partnersFile } : {
+        ODP_APP_ORIGIN: `https://${appId}.odp.test`,
+        ODP_APP_SUPABASE_URL: env('CS_SUPABASE_URL'),
+        ODP_APP_SUPABASE_PUBLIC_KEY: env('ANON_KEY'),
+        ODP_APP_SUPABASE_SERVICE_KEY: env('SERVICE_ROLE_KEY'),
+        ODP_APP_PUBLIC_JWK: env('CS_APP_PUBLIC_JWK'),
+        ODP_APP_WEBHOOK_URL: `${env('CS_SUPABASE_URL')}/functions/v1/odp-bind`,
+        ODP_APP_WEBHOOK_TOKEN: env('CS_WEBHOOK_TOKEN'),
+      }),
     },
   })
   children.push(child)
@@ -195,9 +217,12 @@ async function startAuthority() {
   await waitFor(`${accounts}/health`)
   // The app reads this home's profile directory with a token whose hash the service looks up; it is the
   // same token the app's functions hold, so nothing is handed over after start. space.json is written last.
-  registerFeedClient({ dbFile: path.join(dataDir, 'admission.sqlite'), appId, token: env('CS_FEED_TOKEN'), markerFile: SPACE_FILE })
+  const feedTokens = partnersFile ? readJsonFile(env('CS_FEED_TOKENS_FILE')) : { [appId]: env('CS_FEED_TOKEN') }
+  for (const [id, feedToken] of Object.entries(feedTokens)) {
+    registerFeedClient({ dbFile: path.join(dataDir, 'admission.sqlite'), appId: id, token: feedToken, markerFile: SPACE_FILE })
+  }
   const registry = await json(`${accounts}/v1/apps`)
-  assert.deepEqual(registry.apps.map((app) => app.clientId), [`${accounts}/v1/apps/${appId}/client-metadata.json`])
+  assert.deepEqual(registry.apps.map((app) => app.clientId).sort(), Object.keys(feedTokens).map((id) => `${accounts}/v1/apps/${id}/client-metadata.json`).sort())
   return { authority, space }
 }
 
@@ -219,6 +244,25 @@ async function seedExamples() {
   }
 }
 
+/**
+ * Loads the ten fictional samples as did:web accounts under the sample host with the example loader the production
+ * homes use, which reads this home's configuration as files; here they are the values the home already holds.
+ */
+async function loadSamples(authority, space) {
+  fs.mkdirSync(SAMPLE_CONFIG_DIR, { recursive: true })
+  const write = (name, text) => fs.writeFileSync(path.join(SAMPLE_CONFIG_DIR, name), text)
+  write('pds.env', `PDS_HOSTNAME=${sampleHost}\nPDS_ADMIN_PASSWORD=${env('PDS_ADMIN_PASSWORD')}\n`)
+  write('authority.env', `ODP_SPACE_AUTHORITY_PASSWORD=${env('CS_SPACE_PASSWORD')}\n`)
+  write('admission.env', `ODP_PDS_URL=http://127.0.0.1:${PDS_LOOPBACK_PORT}\n`)
+  write('space.json', JSON.stringify({ spaceUri: space, authorityDid: authority.did, authorityHandle: authority.handle }))
+  const examples = await import(pathToFileURL('/tmp/authority-service/examples.mjs').href)
+  const home = examples.loadHome({ configDir: SAMPLE_CONFIG_DIR, dataDir, fixtureDir: '/code/fixtures' })
+  // The PDS names itself with the port a browser uses, and the loader checks the documents against what the PDS recommends.
+  home.publicPds = pds
+  await examples.load(home)
+  return examples.EXAMPLE_IDS.map((id) => ({ ordinal: Number(id), did: examples.exampleDid(id, sampleHost), listingKey: examples.listingKey(id) }))
+}
+
 /** Reads every example back from the PDS; creates and changes nothing, and fails when one is missing. */
 async function readExamples() {
   const found = []
@@ -237,9 +281,14 @@ async function main() {
   await waitFor('http://plc:3000/_health')
   await waitFor(`${pds}/xrpc/_health`)
   const { authority, space } = await startAuthority()
-  await seedExamples()
-  const examples = await readExamples()
-  fs.writeFileSync(SPACE_FILE, JSON.stringify({ spaceUri: space, authorityDid: authority.did, examples }))
+  let examples = []
+  let samples
+  if (sampleHost) samples = await loadSamples(authority, space)
+  else {
+    await seedExamples()
+    examples = await readExamples()
+  }
+  fs.writeFileSync(SPACE_FILE, JSON.stringify({ spaceUri: space, authorityDid: authority.did, examples, samples }))
   fs.writeFileSync('/tmp/ready', '')
   console.error('The local home is ready.')
 }

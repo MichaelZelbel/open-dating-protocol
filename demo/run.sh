@@ -19,6 +19,8 @@ if [[ $# -gt 1 || "$keep" == bad ]]; then
   exit 2
 fi
 keep_marker="${TMPDIR:-/tmp}/odp-demo-keep-$(id -u).env"
+# Ports another Cherry Seed instance of this person has claimed; a kept instance never takes one of them.
+user_state="${XDG_STATE_HOME:-$HOME/.local/state}"
 
 for tool in docker openssl node git; do
   command -v "$tool" >/dev/null || { echo "The two-home demo requires $tool." >&2; exit 1; }
@@ -34,29 +36,42 @@ instances=("Cherry Seed:cherry-seed:cherry-seed" "City Walks:city-walks:harbour"
 instance_field() { local IFS=:; local -a parts=($1); echo "${parts[$2]}"; }
 slug_of() { instance_field "$1" 1; }
 
+# Removes everything of the lab and of the kept demo by Compose project label: containers with their unnamed volumes,
+# then networks and named volumes. Prints what is left behind and fails when anything is.
+remove_projects() {
+  local code=0 name ids
+  local -a names=("$project" "$project-home")
+  for instance in "${instances[@]}"; do names+=("$project-$(slug_of "$instance")"); done
+  docker rm --force "$project-warm" >/dev/null 2>&1 || true
+  for name in "${names[@]}"; do
+    ids="$(docker ps --all --quiet --filter "label=com.docker.compose.project=$name")"
+    [[ -z "$ids" ]] || docker rm --force --volumes $ids >/dev/null || code=1
+  done
+  for name in "${names[@]}"; do
+    ids="$(docker network ls --quiet --filter "label=com.docker.compose.project=$name")"
+    [[ -z "$ids" ]] || docker network rm $ids >/dev/null || code=1
+    ids="$(docker volume ls --quiet --filter "label=com.docker.compose.project=$name")"
+    [[ -z "$ids" ]] || docker volume rm $ids >/dev/null || code=1
+    ids="$(docker ps --all --quiet --filter "label=com.docker.compose.project=$name"
+      docker network ls --quiet --filter "label=com.docker.compose.project=$name"
+      docker volume ls --quiet --filter "label=com.docker.compose.project=$name")"
+    [[ -z "$ids" ]] || { echo "Something of $name is left behind." >&2; code=1; }
+  done
+  return "$code"
+}
+
 if [[ "$stop" == true ]]; then
   [[ -e "$keep_marker" ]] || { echo 'No kept demo to stop.' >&2; exit 1; }
   # shellcheck disable=SC1090
   source "$keep_marker"
-  failed=0
-  for instance in "${instances[@]}"; do
-    XDG_STATE_HOME="$work/keep-state" bash "$seed/down.sh" --name "$(instance_field "$instance" 0)" || failed=1
-  done
-  [[ "$failed" == 0 ]] || { echo 'A kept instance could not be removed; run --stop again.' >&2; exit 1; }
+  remove_projects || { echo 'The kept demo could not be removed completely; run --stop again.' >&2; exit 1; }
   [[ "$work" == "${TMPDIR:-/tmp}"/odp-two-homes.* ]] && rm -rf -- "$work"
   rm -f -- "$keep_marker"
   exit 0
 fi
 
 if [[ "$keep" == true ]]; then
-  # up.sh and down.sh name their Compose project after the app, so a person's own instance of the same name would be removed.
   [[ ! -e "$keep_marker" ]] || { echo 'A kept demo is already running; remove it first with: bash demo/run.sh --stop' >&2; exit 1; }
-  for instance in "${instances[@]}"; do
-    if [[ -n "$(docker ps --all --quiet --filter "label=com.docker.compose.project=cherry-seed-$(slug_of "$instance")")" ]]; then
-      echo "An instance named \"$(instance_field "$instance" 0)\" already exists; --keep would replace it. Remove it with: bash deploy/cherry-seed/down.sh --name \"$(instance_field "$instance" 0)\"" >&2
-      exit 1
-    fi
-  done
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/odp-two-homes.XXXXXXXX")"
@@ -75,39 +90,24 @@ compose=(docker compose --progress quiet --project-name "$project" --file "$root
 
 instance_project() { echo "$project-$(slug_of "$1")"; }
 export XDG_STATE_HOME="$ODP_DEMO_STATE_DIR"
+# The kept demo swaps the lab's override for its own (kept-instance.yaml).
+instance_files=(--file "$root/instance.override.yaml")
 instance_compose() {
   local slug; slug="$(slug_of "$1")"
   export CS_STATE_DIR="$ODP_DEMO_STATE_DIR/cherry-seed/$slug"
   docker compose --progress quiet --project-name "$(instance_project "$1")" --file "$seed/compose.yaml" \
-    --file "$root/instance.override.yaml" --env-file "$CS_STATE_DIR/instance.env" "${@:2}"
+    "${instance_files[@]}" --env-file "$CS_STATE_DIR/instance.env" "${@:2}"
 }
 export CS_FUNCTIONS_SUPABASE_URL=https://supabase.test:8443
 export CS_APP_IMAGE_TAG
 CS_APP_IMAGE_TAG="$(git -C "$repo" rev-parse --short=12 HEAD:apps/cherry-seed 2>/dev/null || echo local)"
 
-teardown_lab() {
-  local code=0
-  docker rm --force "$project-warm" >/dev/null 2>&1 || true
-  for instance in "${instances[@]}"; do
-    if [[ -e "$ODP_DEMO_STATE_DIR/cherry-seed/$(slug_of "$instance")/instance.env" ]]; then
-      instance_compose "$instance" down --volumes --remove-orphans >/dev/null || code=1
-    fi
-  done
-  "${compose[@]}" down --volumes --remove-orphans >/dev/null || code=1
-  for name in "$project" "$project"-*; do
-    left="$(docker ps --all --quiet --filter "label=com.docker.compose.project=$name"
-      docker network ls --quiet --filter "label=com.docker.compose.project=$name"
-      docker volume ls --quiet --filter "label=com.docker.compose.project=$name")"
-    [[ -z "$left" ]] || { echo "Something of $name is left behind." >&2; code=1; }
-  done
-  return "$code"
-}
-
 cleanup() {
   local code=$?
   trap - EXIT
-  if [[ "$keep" == kept ]]; then exit "$code"; fi
-  teardown_lab || code=1
+  if [[ "$keep" == kept && "$code" == 0 ]]; then exit 0; fi
+  remove_projects || code=1
+  [[ "$keep" == kept ]] && rm -f -- "$keep_marker"
   [[ "$work" == "${TMPDIR:-/tmp}/odp-two-homes."* ]] && rm -rf -- "$work"
   exit "$code"
 }
@@ -120,15 +120,20 @@ trap cleanup EXIT
 
 # One short-lived lab certificate authority signs the one certificate every lab name uses. Everything trusts only this
 # authority, whose key is deleted at once. The setting that allows local requests is confined to the internal networks.
+kept_home_slug=kept
 sans='DNS:supabase.test,DNS:accounts-a.odp.test,DNS:accounts-b.odp.test,DNS:pds-a.odp.test,DNS:pds-b.odp.test'
+sans+=",DNS:pds.$kept_home_slug.localhost,DNS:accounts.$kept_home_slug.localhost,DNS:pds.$kept_home_slug.odp.test,DNS:*.pds.$kept_home_slug.odp.test"
+# The kept demo stays up for days; the scripted lab lives for one run.
+cert_days=1
+[[ "$keep" == true ]] && cert_days=30
 for instance in "${instances[@]}"; do
   sans+=",DNS:supabase-$(slug_of "$instance").odp.test,DNS:$(slug_of "$instance").odp.test"
 done
 tls="$ODP_DEMO_TLS_DIR"
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=odp-demo-lab-ca \
-  -keyout "$tls/ca-key.pem" -out "$tls/ca.pem" >/dev/null 2>&1
+openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=odp-demo-lab-ca \
+  -days "$cert_days" -keyout "$tls/ca-key.pem" -out "$tls/ca.pem" >/dev/null 2>&1
 openssl req -newkey rsa:2048 -nodes -subj /CN=supabase.test -keyout "$tls/key.pem" -out "$tls/server.csr" >/dev/null 2>&1
-openssl x509 -req -in "$tls/server.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca-key.pem" -CAcreateserial -days 1 \
+openssl x509 -req -in "$tls/server.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca-key.pem" -CAcreateserial -days "$cert_days" \
   -extfile <(printf 'subjectAltName=%s\nbasicConstraints=CA:FALSE\n' "$sans") -out "$tls/cert.pem" >/dev/null 2>&1
 rm -- "$tls/ca-key.pem" "$tls/server.csr" "$tls/ca.srl"
 chmod 644 "$tls/ca.pem" "$tls/cert.pem"
@@ -233,31 +238,88 @@ for instance in "${instances[@]}"; do
   done
 done
 if [[ "$keep" == true ]]; then
-  # The scripted lab's homes live and die with the scenario, so the kept demo is three standalone instances, each with
-  # its own home, started the way a person starts one.
-  teardown_lab || exit 1
-  keep_state="$work/keep-state"
-  mkdir -m 700 "$keep_state"
-  printf 'work=%q\n' "$work" > "$keep_marker"
+  # The scripted lab's homes live and die with the scenario, so the kept demo starts its own: one home the three
+  # instances share, on a lab network of its own, under names that never collide with a person's own instances.
+  remove_projects || exit 1
+  rm -rf -- "$ODP_DEMO_STATE_DIR/cherry-seed"
+  printf 'work=%q\nproject=%q\n' "$work" "$project" > "$keep_marker"
   keep=kept
-  stop_kept() {
-    for instance in "${instances[@]}"; do
-      XDG_STATE_HOME="$keep_state" bash "$seed/down.sh" --name "$(instance_field "$instance" 0)" >/dev/null 2>&1 || true
-    done
+  fail_kept() {
+    echo "$1" >&2
+    if [[ -n "${kept_home+x}" ]]; then "${kept_home[@]}" logs --tail 40 home pds >&2 || true; fi
+    remove_projects >/dev/null 2>&1 || true
     rm -rf -- "$work" "$keep_marker"
+    exit 1
   }
+  free_port() {
+    node --input-type=module -e "
+      import net from 'node:net'
+      const taken = new Set(process.argv.slice(2))
+      for (let port = Number(process.argv[1]); port < 65536; port += 1) {
+        if (taken.has(String(port))) continue
+        const free = await new Promise((resolve) => net.createServer().once('error', () => resolve(false)).listen(port, '127.0.0.1', function () { this.close(() => resolve(true)) }))
+        if (free) { console.log(port); break }
+      }" "$@"
+  }
+  claimed="$(for file in "$user_state"/cherry-seed/*/instance.env; do
+    if [[ -e "$file" ]]; then sed -n "s/^CS_\(APP\|API\|HOME\)_PORT='\(.*\)'$/\2/p" "$file"; fi
+  done)"
+  claimed=($claimed)
+  # Sets $taken; not run in a subshell, so the claim is kept for the next call.
+  take_port() { taken="$(free_port "$1" "${claimed[@]}")"; claimed+=("$taken"); }
+  take_port 9443
+  home_port="$taken"
+  state_dirs=()
   for instance in "${instances[@]}"; do
-    XDG_STATE_HOME="$keep_state" bash "$seed/up.sh" --with-home --name "$(instance_field "$instance" 0)" \
-      --app-id "$(slug_of "$instance")" --look "$(instance_field "$instance" 2)" || {
-      echo "The kept instance \"$(instance_field "$instance" 0)\" did not start." >&2
-      stop_kept
-      exit 1
-    }
-    state="$keep_state/cherry-seed/$(slug_of "$instance")"
-    echo "  home: https://pds.$(slug_of "$instance").localhost:$(sed -n "s/^CS_HOME_PORT='\(.*\)'$/\1/p" "$state/instance.env")"
-    echo "  trust once in the browser: $state/tls/ca.pem"
+    slug="$(slug_of "$instance")"
+    take_port 3000
+    app_port="$taken"
+    take_port 54321
+    state="$(node "$seed/lib.mjs" init --name "${instance%%:*}" --app-id "$slug" --look "$(instance_field "$instance" 2)" \
+      --port "$app_port" --api-port "$taken" --home-port "$home_port" --with-home)"
+    mkdir "$state/tls"
+    cp "$tls/ca.pem" "$tls/cert.pem" "$tls/key.pem" "$state/tls/"
+    chmod 644 "$state/tls/key.pem"
+    state_dirs+=("$state")
   done
-  echo 'The demo is left running: three apps, each with its own home. Open the app addresses above.'
+  home_config="$work/keep-home-config"
+  mkdir -m 755 "$home_config"
+  node "$root/kept-home.mjs" partners "$home_config" "${state_dirs[@]}"
+  export KEPT_HOME_SLUG="$kept_home_slug" KEPT_HOME_PORT="$home_port" KEPT_HOME_CONFIG_DIR="$home_config"
+  export KEPT_HOME_APP_ID="$(slug_of "${instances[0]}")" KEPT_HOME_APP_NAME="${instances[0]%%:*}"
+  export KEPT_SAMPLE_DID_TEMPLATE="did:web:demo-NN.pds.$kept_home_slug.odp.test"
+  kept_home=(docker compose --progress quiet --project-name "$project-home" --file "$root/kept-home.yaml")
+  # The gateways first: the shared home joins each instance's internal network, which exists once its gateway does.
+  instance_files=(--file "$root/kept-instance.yaml")
+  on_instances up --detach --wait --wait-timeout 600 kong
+  for index in 1 2 3; do
+    network="$(instance_project "${instances[index - 1]}")_internal"
+    check_internal "$network"
+    export "KEPT_INSTANCE_NETWORK_$index=$network"
+  done
+  echo 'Starting the shared home...'
+  "${kept_home[@]}" up --detach --wait --wait-timeout 900 || fail_kept 'The shared home did not become ready.'
+  home_state="$("${kept_home[@]}" exec -T home cat /home-data/space.json)"
+  space_uri="$(node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).spaceUri' <<< "$home_state")"
+  sample_sql="$(node "$root/kept-home.mjs" sample-sql "pds.$kept_home_slug.odp.test" <<< "$home_state")"
+  for state in "${state_dirs[@]}"; do node "$root/kept-home.mjs" settings "$state" "$kept_home_slug" "$home_port" "$space_uri"; done
+
+  on_instances run --rm --no-deps migrate
+  # Each instance's database accepts the lab's samples (lab-samples.sql) and registers the ten the home loaded.
+  for instance in "${instances[@]}"; do
+    { cat "$seed/db/lab-samples.sql"; echo "$sample_sql"; } |
+      instance_compose "$instance" exec -T db psql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 --quiet >/dev/null ||
+      fail_kept "The samples could not be registered for \"${instance%%:*}\"."
+  done
+  on_instances up --detach --wait --wait-timeout 600 --no-deps functions app
+  NODE_EXTRA_CA_CERTS="$ODP_DEMO_TLS_DIR/ca.pem" node "$root/kept-check.mjs" "$ODP_DEMO_STATE_DIR" "$kept_home_slug" "$home_port" || fail_kept 'The kept demo did not pass its check.'
+  for instance in "${instances[@]}"; do
+    state="$ODP_DEMO_STATE_DIR/cherry-seed/$(slug_of "$instance")"
+    echo "\"${instance%%:*}\": http://localhost:$(sed -n "s/^CS_APP_PORT='\(.*\)'$/\1/p" "$state/instance.env")"
+  done
+  echo "  the shared home: https://pds.$kept_home_slug.localhost:$home_port"
+  echo "  trust once in the browser: $ODP_DEMO_TLS_DIR/ca.pem"
+  echo 'The demo is left running: three apps on one shared home. Open the app addresses above.'
   echo 'Remove everything with: bash demo/run.sh --stop'
   exit 0
 fi

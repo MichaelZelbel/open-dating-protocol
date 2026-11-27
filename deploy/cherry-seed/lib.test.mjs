@@ -127,12 +127,6 @@ test("the home's entry for the app uses the supabase adapter with the app's publ
   assert.equal(entry.webhook.url, 'https://api.dates.example.org/functions/v1/odp-bind')
 })
 
-test("the home's entry can name the app by the address the home reaches it at", () => {
-  const entry = partnerEntry(instance(true), 'https://supabase-cherry-seed.odp.test:8443')
-  assert.equal(entry.url, 'https://supabase-cherry-seed.odp.test:8443')
-  assert.equal(entry.webhook.url, 'https://supabase-cherry-seed.odp.test:8443/functions/v1/odp-bind')
-})
-
 const cli = (args, env = {}) => spawnSync(process.execPath, [path.join(import.meta.dirname, 'lib.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, ODP_SMTP_URL: '', ...env } })
 
 function withState(run) {

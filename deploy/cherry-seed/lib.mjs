@@ -194,20 +194,17 @@ export function productionSettings(values, { domain, smtpUrl, emailFrom, home, n
   return settings
 }
 
-/**
- * The home's entry for this app: its `supabase-adult` adapter, key, webhook and the origin it signs in from.
- * `apiUrl` replaces the app's public API address where the home reaches the app by another name (a lab network).
- */
-export function partnerEntry(values, apiUrl = values.CS_API_URL) {
+/** The home's entry for this app: its `supabase-adult` adapter, key, webhook and the origin it signs in from. */
+export function partnerEntry(values) {
   return {
     type: 'supabase-adult',
     name: values.CS_NAME,
     origin: values.CS_APP_URL,
-    url: apiUrl,
+    url: values.CS_API_URL,
     publicKey: values.ANON_KEY,
     serviceKey: values.SERVICE_ROLE_KEY,
     profilePublicJwk: JSON.parse(values.CS_APP_PUBLIC_JWK),
-    webhook: { url: `${apiUrl}/functions/v1/odp-bind`, token: values.CS_WEBHOOK_TOKEN },
+    webhook: { url: `${values.CS_API_URL}/functions/v1/odp-bind`, token: values.CS_WEBHOOK_TOKEN },
   }
 }
 
@@ -255,13 +252,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       process.exit(0)
     }
     if (process.argv[2] === 'partner') {
-      // `node lib.mjs partner <state dir> <file> [current partners file] [api url]` writes this app's entry, joined with
-      // the apps in the current file, as the home's partners file (mode 0600); `api url` is how the home reaches the app.
-      const [, , , dir, file, currentFile, apiUrl] = process.argv
+      // `node lib.mjs partner <state dir> <file> [current partners file]` writes this app's entry, joined with the
+      // apps in the current file, as the home's partners file (mode 0600).
+      const [, , , dir, file, currentFile] = process.argv
       const values = readInstance(dir)
       const current = currentFile && fs.existsSync(currentFile) ? JSON.parse(fs.readFileSync(currentFile, 'utf8')) : {}
       // The apps the home already has, plus this app's entry (replacing its own earlier one).
-      const partners = { ...current, [values.CS_APP_ID]: partnerEntry(values, apiUrl || undefined) }
+      const partners = { ...current, [values.CS_APP_ID]: partnerEntry(values) }
       fs.writeFileSync(`${file}.new`, JSON.stringify(partners, null, 2) + '\n', { mode: 0o600 })
       fs.renameSync(`${file}.new`, file)
       process.exit(0)
