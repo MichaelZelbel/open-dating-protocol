@@ -86,6 +86,20 @@ function origin(): string {
 
 // ---- reading -----------------------------------------------------------------------------------
 
+const adoptedFor = new Set<string>();
+/** Kept demo only: asks the server to make the signed-in member the owner of the profile the home projected here. */
+export async function adoptProjectedProfileOnce(): Promise<boolean> {
+  try {
+    const { data: userData } = await db().auth.getUser();
+    const userId = userData.user?.id;
+    if (!userId || adoptedFor.has(userId)) return false;
+    const { data, error } = await db().functions.invoke("odp-managed", { body: { operation: "adopt-projected-profile" } });
+    if (error || data?.ok !== true) return false;
+    adoptedFor.add(userId);
+    return true;
+  } catch { return false; }
+}
+
 export async function loadStreet(
   onEarly?: (state: State, me: Me | null, profilesReady: boolean) => void,
 ): Promise<Done<{ state: State; me: Me | null }>> {
@@ -145,6 +159,15 @@ export async function loadStreet(
   };
   let r = await readStreet();
   if (!r.ok) return r;
+  // Kept demo only: a member whose sign-in the demo copied here owns a profile this app only received. The server
+  // refuses the adoption unless its lab flag is on, so this does nothing on a real deployment.
+  if (LAB_ENABLED && r.value.me) {
+    const adopted = await adoptProjectedProfileOnce();
+    if (adopted) {
+      const again = await readStreet();
+      if (again.ok) r = again;
+    }
+  }
   // The database holds the latest projection of the owner's Space profile. Show that profile as
   // soon as the first, short RPC returns; the slower Space verification and other profiles follow.
   // Keep real strangers out of this first paint until their own records have been checked.

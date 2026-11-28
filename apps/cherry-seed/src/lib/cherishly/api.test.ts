@@ -10,9 +10,10 @@ const mocks = vi.hoisted(() => ({
   authSignUp: vi.fn(),
   signInWithOtp: vi.fn(),
   verifyOtp: vi.fn(),
+  getUser: vi.fn(),
 }));
 
-vi.mock("./client", () => ({ db: () => ({ functions: { invoke: mocks.invoke }, auth: { signUp: mocks.authSignUp, signInWithOtp: mocks.signInWithOtp, verifyOtp: mocks.verifyOtp } }) }));
+vi.mock("./client", () => ({ db: () => ({ functions: { invoke: mocks.invoke }, auth: { signUp: mocks.authSignUp, signInWithOtp: mocks.signInWithOtp, verifyOtp: mocks.verifyOtp, getUser: mocks.getUser } }) }));
 vi.mock("./rpc", () => ({ call: mocks.call }));
 vi.mock("@/lib/open-dating/auth", () => ({ LAB_ENABLED: true, restoreSpace: mocks.restoreSpace }));
 vi.mock("@/lib/open-dating/bridge", () => ({ validTiming: () => true }));
@@ -258,5 +259,23 @@ describe("signing in with a code", () => {
       p_consent: true,
       p_terms: TERMS_VERSION,
     });
+  });
+});
+
+describe("the kept demo adopts a projected profile at sign-in", () => {
+  it("asks the server to adopt once, then reads the street again so the member lands on the profile", async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: "u_adopt" } } });
+    mocks.invoke.mockResolvedValue({ data: { ok: true }, error: null });
+    const hh = { id: "hh_a", example: false, people: [{ id: "p_a" }] };
+    const street = { state: { version: 2, households: [hh], lights: [], knocks: [] }, me: { person_id: "p_a", household_id: "hh_a" } };
+    mocks.call.mockResolvedValue(street);
+    mocks.restoreSpace.mockResolvedValue(null);
+    await loadStreet();
+    const adopts = () => mocks.invoke.mock.calls.filter(([name, o]) => name === "odp-managed" && o?.body?.operation === "adopt-projected-profile");
+    expect(adopts()).toHaveLength(1);
+    const streets = mocks.call.mock.calls.filter(([, name]) => name === "street_view").length;
+    expect(streets).toBe(2);
+    await loadStreet();
+    expect(adopts()).toHaveLength(1);
   });
 });
