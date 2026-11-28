@@ -103,8 +103,10 @@ Every image is pinned by digest or built here from pinned sources, and nothing u
 [supabase/supabase](https://github.com/supabase/supabase) `docker/` at commit
 `4466cc4e456aabd487699e0873b415f7a076478f` (Apache-2.0), the last one that used Kong as the gateway
 (Supabase's current default is Envoy): `db/*.sql` and `functions-main/index.ts` are copied unmodified,
-`kong.yml` and `kong-entrypoint.sh` are trimmed. The app image is built from `apps/cherry-seed/Dockerfile`
-unchanged, with its two base images replaced by digests through Compose `additional_contexts`.
+`kong.yml` and `kong-entrypoint.sh` are trimmed. The app image is built from `app-image/Dockerfile`, which is
+`apps/cherry-seed/Dockerfile` with one added line that puts the fictional portraits in `app-image/portraits/`
+into the app's `public/images/people/` before the build (the exported app itself is not changed), and its
+two base images are replaced by digests through Compose `additional_contexts`.
 
 To bump: choose a Supabase commit, copy the same files, update the image tags in the header of
 `compose.yaml`, resolve each with `docker buildx imagetools inspect <tag> --format '{{.Manifest.Digest}}'`,

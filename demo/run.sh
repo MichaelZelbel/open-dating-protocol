@@ -101,7 +101,12 @@ instance_compose() {
 }
 export CS_FUNCTIONS_SUPABASE_URL=https://supabase.test:8443
 export CS_APP_IMAGE_TAG
-CS_APP_IMAGE_TAG="$(git -C "$repo" rev-parse --short=12 HEAD:apps/cherry-seed 2>/dev/null || echo local)"
+# The app image is built from the exported app and the files beside it (deploy/cherry-seed/app-image).
+if trees="$(git -C "$repo" rev-parse HEAD:apps/cherry-seed HEAD:deploy/cherry-seed/app-image 2>/dev/null)"; then
+  CS_APP_IMAGE_TAG="$(sha1sum <<< "$trees" | cut -c1-12)"
+else
+  CS_APP_IMAGE_TAG=local
+fi
 
 cleanup() {
   local code=$?

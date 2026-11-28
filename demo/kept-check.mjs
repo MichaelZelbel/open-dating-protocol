@@ -71,7 +71,7 @@ for (const app of apps) {
 console.log('Every kept app lists the ten fictional samples.')
 
 // 2. The portraits.
-const portraits = fs.readdirSync(path.join(repo, 'apps/cherry-seed/public/images/people')).filter((file) => file.endsWith('.webp'))
+const portraits = fs.readdirSync(path.join(repo, 'deploy/cherry-seed/app-image/portraits')).filter((file) => file.endsWith('.webp'))
 assert(portraits.length > 0)
 for (const app of apps) {
   for (const file of portraits) {

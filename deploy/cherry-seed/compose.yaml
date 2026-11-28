@@ -345,7 +345,9 @@ services:
   app:
     build:
       context: ../../apps/cherry-seed
+      dockerfile: ../../deploy/cherry-seed/app-image/Dockerfile
       additional_contexts:
+        - portraits=./app-image/portraits
         - oven/bun:1=docker-image://oven/bun@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
         - node:22-slim=docker-image://node@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
     image: cherry-seed-app:${CS_APP_IMAGE_TAG:-local}
