@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-run_user="$(id -u):$(id -g)"
-# Rootless Docker maps the host user to root inside the container, so the host ids would be a stranger
-# there and could not read the root-only key the script just made; root in the container is the same user.
-docker_security="$(docker info --format '{{join .SecurityOptions " "}}' 2>/dev/null || true)"
-if [[ "$docker_security" == *rootless* ]]; then run_user=0:0; fi
-
 keep=false stop=false
 case "${1:-}" in
   '') ;;
@@ -29,6 +23,7 @@ docker compose version >/dev/null
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd -- "$root/.." && pwd)"
 seed="$repo/deploy/cherry-seed"
+source "$root/keep-record.sh"
 
 # Name, app id and look of the three Cherry Seed instances; the first two use home A, the third home B.
 instances=("Cherry Seed:cherry-seed:cherry-seed" "City Walks:city-walks:harbour" "World Hangouts:world-hangouts:meadow")
@@ -39,23 +34,40 @@ slug_of() { instance_field "$1" 1; }
 # then networks and named volumes. A removal that finds its target already gone is not an error; what is still there
 # afterwards is what fails, and is printed.
 remove_projects() {
-  local code=0 name ids
-  local instance
+  local code=0 name ids instance kind
   local -a names=("$project" "$project-home")
+  if [[ "$keep" == true || "$stop" == true ]]; then
+    [[ "$(docker_engine)" == "$engine" ]] || {
+      echo 'Use the same Docker daemon that started the kept demo.' >&2
+      return 1
+    }
+  fi
   for instance in "${instances[@]}"; do names+=("$project-$(slug_of "$instance")"); done
   for name in "${names[@]}"; do
-    ids="$(project_resources "$name" ps --all)" || return 1
-    [[ -z "$ids" ]] || docker rm --force --volumes $ids >/dev/null || true
+    if ids="$(project_resources "$name" ps --all)"; then
+      [[ -z "$ids" ]] || docker rm --force --volumes $ids >/dev/null || true
+    else
+      code=1
+    fi
   done
   for name in "${names[@]}"; do
-    ids="$(project_resources "$name" network ls)" || return 1
-    [[ -z "$ids" ]] || docker network rm $ids >/dev/null || true
-    ids="$(project_resources "$name" volume ls)" || return 1
-    [[ -z "$ids" ]] || docker volume rm $ids >/dev/null || true
-    ids="$(project_resources "$name" ps --all &&
-      project_resources "$name" network ls &&
-      project_resources "$name" volume ls)" || return 1
-    [[ -z "$ids" ]] || { echo "Something of $name is left behind." >&2; code=1; }
+    for kind in network volume; do
+      if ids="$(project_resources "$name" "$kind" ls)"; then
+        [[ -z "$ids" ]] || docker "$kind" rm $ids >/dev/null || true
+      else
+        code=1
+      fi
+    done
+  done
+  for name in "${names[@]}"; do
+    for kind in 'ps --all' 'network ls' 'volume ls'; do
+      if ! ids="$(project_resources "$name" $kind)"; then
+        code=1
+      elif [[ -n "$ids" ]]; then
+        echo "Something of $name is left behind ($kind)." >&2
+        code=1
+      fi
+    done
   done
   return "$code"
 }
@@ -67,27 +79,21 @@ project_resources() {
 }
 
 private_directory() {
-  (umask 077; mkdir -p -- "$1") &&
-    [[ ! -L "$1" && "$(stat -c '%u:%a' -- "$1")" == "$(id -u):700" ]] || {
-      echo "Expected a private directory owned by this user: $1" >&2
-      return 1
-    }
+  local mode
+  if (umask 077; mkdir -p -- "$1") &&
+    [[ ! -L "$1" && -O "$1" ]] &&
+    mode="$(stat -c '%a' -- "$1")" &&
+    [[ "$mode" == 700 || "$mode" == 2700 ]]; then
+    return 0
+  fi
+  echo "Expected a private directory owned by this user: $1" >&2
+  return 1
 }
 
-read_keep_record() {
-  local recorded_root
-  [[ -f "$keep_record" && ! -L "$keep_record" ]] || return 1
-  {
-    IFS= read -r -d '' recorded_root &&
-      IFS= read -r -d '' project &&
-      IFS= read -r -d '' work
-  } < "$keep_record" || return 1
-  [[ "$recorded_root" == "$user_state" &&
-    "$project" =~ ^odp-two-homes-[0-9a-f]{12}$ &&
-    "${work##*/}" == "odp-two-homes.${project##*-}" &&
-    "$work" == /* && ! -L "$work" &&
-    "$(realpath -m -- "$work")" == "$work" &&
-    ( ! -e "$work" || ( -d "$work" && -O "$work" ) ) ]]
+docker_engine() {
+  local identity
+  identity="$(docker info --format '{{.ID}}')" && [[ -n "$identity" ]] || return 1
+  printf '%s\n' "$identity"
 }
 
 remove_run() {
@@ -99,16 +105,27 @@ if [[ "$keep" == true || "$stop" == true ]]; then
   for tool in flock realpath stat; do
     command -v "$tool" >/dev/null || { echo "Keeping or stopping the demo requires $tool." >&2; exit 1; }
   done
-  user_state="$(realpath -m -- "$user_state")"
+  canonical_path user_state -m -- "$user_state"
   keep_dir="$user_state/odp-demo"
   private_directory "$keep_dir"
   # Lock the directory inode, which remains in place across starts and stops.
   exec {state_lock}<"$keep_dir"
   flock --exclusive "$state_lock"
   keep_record="$keep_dir/run"
+  if [[ -z "${DOCKER_HOST:-}" && -z "${DOCKER_CONTEXT:-}" ]]; then
+    DOCKER_CONTEXT="$(docker context show)"
+    export DOCKER_CONTEXT
+  fi
   if [[ "$stop" == true ]]; then
-    [[ -e "$keep_record" || -L "$keep_record" ]] || { echo 'No kept demo to stop.' >&2; exit 1; }
-    read_keep_record || { echo "Invalid kept demo record: $keep_record" >&2; exit 1; }
+    if read_keep_record "$keep_record" "$user_state"; then
+      :
+    elif [[ "$?" == 2 ]]; then
+      echo 'No kept demo to stop.' >&2
+      exit 1
+    else
+      echo "Invalid kept demo record: $keep_record" >&2
+      exit 1
+    fi
     remove_run || { echo 'The kept demo could not be removed completely; run --stop again.' >&2; exit 1; }
     exit 0
   fi
@@ -119,37 +136,58 @@ if [[ "$keep" == true || "$stop" == true ]]; then
   }
 fi
 
-project="odp-two-homes-$(openssl rand -hex 6)"
-if [[ "$keep" == true ]]; then
-  scratch="$(realpath -- "${TMPDIR:-/tmp}")"
-  work="${scratch%/}/odp-two-homes.${project##*-}"
-  scratch_record="$(mktemp "$keep_dir/run.XXXXXXXX")"
-  if ! (umask 077; mkdir -- "$work"); then
-    rm -f -- "$scratch_record"
-    exit 1
-  fi
-  if ! { printf '%s\0' "$user_state" "$project" "$work" > "$scratch_record" &&
-    mv -f -- "$scratch_record" "$keep_record"; }; then
-    rm -rf -- "$work" "$scratch_record"
-    exit 1
-  fi
-else
-  work="$(mktemp -d "${TMPDIR:-/tmp}/odp-two-homes.XXXXXXXX")"
-fi
-
 cleanup() {
   local code=$? pid
   trap - EXIT
   for pid in "${instance_pids[@]}"; do wait "$pid" || true; done
   if [[ "$code" == 0 && "$kept_ready" == true ]]; then exit 0; fi
-  if [[ "$cleanup_failed" == false ]]; then remove_run || code=1; fi
+  if [[ "$provisioning" == true ]]; then
+    if [[ "$cleanup_failed" == false ]]; then remove_run || code=1; fi
+  else
+    if [[ "$work_acquired" == true ]]; then rm -rf -- "$work" || code=1; fi
+    if [[ -n "$scratch_record" ]]; then
+      if [[ -e "$scratch_record" ]]; then
+        rm -f -- "$scratch_record" || code=1
+      elif [[ ! -e "$work" ]]; then
+        rm -f -- "$keep_record" || code=1
+      fi
+    fi
+  fi
   exit "$code"
 }
 instance_pids=()
-kept_ready=false cleanup_failed=false
+kept_ready=false cleanup_failed=false provisioning=false work_acquired=false scratch_record=
 trap cleanup EXIT
+# Defer signals while an acquisition can succeed before Bash records its ownership.
+pending_signal=0
+trap 'pending_signal=130' INT
+trap 'pending_signal=143' TERM
+project="odp-two-homes-$(openssl rand -hex 6)"
+if [[ "$keep" == true ]]; then
+  engine="$(docker_engine)" || { echo 'Could not identify the Docker daemon.' >&2; exit 1; }
+  canonical_path scratch -- "${TMPDIR:-/tmp}"
+  work="${scratch%/}/odp-two-homes.${project##*-}"
+  (( pending_signal == 0 )) || exit "$pending_signal"
+  scratch_record="$keep_dir/run.${project##*-}"
+  (trap '' INT TERM; umask 077; mkdir -- "$work")
+  work_acquired=true
+  (( pending_signal == 0 )) || exit "$pending_signal"
+  (umask 077; write_keep_record "$scratch_record" "$user_state" "$project" "$work" "$engine")
+  mv -f -- "$scratch_record" "$keep_record"
+else
+  work="$(trap '' INT TERM; mktemp -d "${TMPDIR:-/tmp}/odp-two-homes.XXXXXXXX")"
+  work_acquired=true
+fi
 trap 'exit 130' INT
 trap 'exit 143' TERM
+(( pending_signal == 0 )) || exit "$pending_signal"
+provisioning=true
+
+run_user="$(id -u):$(id -g)"
+# Rootless Docker maps the host user to root inside the container, so the host ids would be a stranger
+# there and could not read the root-only key the script just made; root in the container is the same user.
+docker_security="$(docker info --format '{{join .SecurityOptions " "}}' 2>/dev/null || true)"
+if [[ "$docker_security" == *rootless* ]]; then run_user=0:0; fi
 
 export ODP_DEMO_TLS_DIR="$work/tls" ODP_DEMO_STATE_DIR="$work/state" ODP_DEMO_HANDSHAKE_DIR="$work/handshake"
 mkdir -m 755 "$ODP_DEMO_TLS_DIR" "$ODP_DEMO_HANDSHAKE_DIR"
@@ -168,10 +206,14 @@ export XDG_STATE_HOME="$ODP_DEMO_STATE_DIR"
 # The kept demo swaps the lab's override for its own (kept-instance.yaml).
 instance_files=(--file "$root/instance.override.yaml")
 instance_compose() {
-  local slug; slug="$(slug_of "$1")"
-  export CS_STATE_DIR="$ODP_DEMO_STATE_DIR/cherry-seed/$slug"
-  docker compose --progress quiet --project-name "$(instance_project "$1")" --file "$seed/compose.yaml" \
-    "${instance_files[@]}" --env-file "$CS_STATE_DIR/instance.env" "${@:2}"
+  local slug state
+  slug="$(slug_of "$1")"
+  state="$ODP_DEMO_STATE_DIR/cherry-seed/$slug"
+  # Compose gives exported values precedence over the generated instance env file.
+  CS_STATE_DIR="$state" env -u CS_APP_PORT -u CS_API_PORT -u CS_HOME_PORT \
+    -u CS_APP_URL -u CS_API_URL -u CS_HOMES -u CS_PROFILE_HOMES -u CS_SLUG \
+    docker compose --progress quiet --project-name "$(instance_project "$1")" --file "$seed/compose.yaml" \
+    "${instance_files[@]}" --env-file "$state/instance.env" "${@:2}"
 }
 export CS_FUNCTIONS_SUPABASE_URL=https://supabase.test:8443
 export CS_APP_IMAGE_TAG
@@ -381,7 +423,7 @@ configure_kept() {
   claimed=("${rejected_ports[@]}")
   for file in "$user_state"/cherry-seed/*/instance.env; do
     [[ -e "$file" ]] || continue
-    ports="$(sed -n "s/^CS_\(APP\|API\|HOME\)_PORT='\([0-9]*\)'$/\2/p" "$file")" || return 1
+    ports="$(node "$seed/lib.mjs" endpoints "${file%/*}" ports)" || return 1
     while IFS= read -r port; do claimed+=("$port"); done <<< "$ports"
   done
   take_port 9443 || return 1
@@ -489,15 +531,16 @@ if [[ "$keep" == true ]]; then
     kept_home_logs
     exit 1
   }
-  kept_ready=true
   for instance in "${instances[@]}"; do
     state="$ODP_DEMO_STATE_DIR/cherry-seed/$(slug_of "$instance")"
-    echo "\"${instance%%:*}\": http://localhost:$(sed -n "s/^CS_APP_PORT='\(.*\)'$/\1/p" "$state/instance.env")"
+    address="$(node "$seed/lib.mjs" endpoints "$state" app-url)"
+    printf '"%s": %s\n' "${instance%%:*}" "$address"
   done
   echo "  the shared home: https://pds.$kept_home_slug.localhost:$home_port"
   echo "  trust once in the browser: $ODP_DEMO_TLS_DIR/ca.pem"
   echo 'The demo is left running: three apps on one shared home. Open the app addresses above.'
-  printf 'Remove everything with: %s\n' "$stop_command"
+  printf 'Remove everything using the same Docker daemon with: %s\n' "$stop_command"
+  kept_ready=true
   exit 0
 fi
 echo 'Every instance ran on networks without outbound access and published no port.'

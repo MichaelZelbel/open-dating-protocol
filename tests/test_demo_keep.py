@@ -21,6 +21,15 @@ class DemoKeepTests(unittest.TestCase):
         docker = self.scratch / 'docker'
         docker.write_text('''#!/usr/bin/env bash
 echo "$*" >> "$DOCKER_LOG"
+if [[ "$1" == info && "$*" == *'{{.ID}}'* ]]; then
+  printf '%s' "$ENGINE_ID"
+  exit "${ENGINE_STATUS:-0}"
+fi
+if [[ "$*" == "$FAILED_LIST"* && -n "$FAILED_LIST" && "$*" == *"project=$FAILED_PROJECT" ]]; then exit 9; fi
+if [[ "$1 $2" == 'volume ls' && -n "$EXISTING_VOLUME" && "$*" == *"project=$EXISTING_VOLUME" ]]; then
+  echo owned-volume
+fi
+if [[ "$1 $2" == 'volume rm' && "$3" == owned-volume ]]; then exit 9; fi
 if [[ "$GATE_STARTUP" == true ]]; then
   if [[ "$1" == compose && " $* " == *" config --images "* ]]; then
     touch "$TMPDIR/provisioning"
@@ -37,7 +46,8 @@ exit 0
 ''', encoding='utf-8')
         docker.chmod(0o755)
         self.env = {**os.environ, 'PATH': f'{self.scratch}:{os.environ["PATH"]}', 'TMPDIR': str(self.scratch),
-                    'DOCKER_LOG': str(self.log), 'EXISTING_PROJECT': '', 'GATE_STARTUP': 'false'}
+                    'DOCKER_LOG': str(self.log), 'EXISTING_PROJECT': '', 'GATE_STARTUP': 'false', 'ENGINE_ID': 'original-engine', 'FAILED_LIST': '',
+                    'EXISTING_VOLUME': '', 'XDG_CACHE_HOME': str(self.scratch / 'cache')}
 
     def state_env(self, name):
         return {**self.env, 'XDG_STATE_HOME': str(self.scratch / name)}
@@ -49,7 +59,9 @@ exit 0
         record = state / 'odp-demo/run'
         record.parent.mkdir(parents=True, mode=0o700)
         project = f'odp-two-homes-{token}'
-        record.write_bytes(f'{state}\0{project}\0{work}\0'.encode())
+        subprocess.run(['bash', '-c', 'source "$1"; shift; write_keep_record "$@"',
+                        'bash', ROOT / 'demo/keep-record.sh', record, state, project, work, 'original-engine'],
+                       check=True, timeout=15)
         return record, project, work
 
     def run_demo(self, name, option, **env):
@@ -115,6 +127,94 @@ exit 0
         self.assertIn('Invalid kept demo record', result.stderr)
         self.assertNotIn('ps ', self.log.read_text())
 
+    def test_stop_distinguishes_trailing_newline_state_root(self):
+        record, _, work = self.make_record('a', 'abc000000001')
+        result = self.run_demo('a\n', '--stop')
+        self.assertIn('No kept demo', result.stderr)
+        self.assertTrue(record.is_file())
+        self.assertTrue(work.is_dir())
+        self.assertNotIn('ps ', self.log.read_text())
+
+    def test_stop_refuses_wrong_or_unavailable_daemon_and_can_retry(self):
+        record, _, work = self.make_record('a', 'abc000000001')
+        for identity, status in [('other-engine', '0'), ('', '0'), ('original-engine', '1')]:
+            with self.subTest(identity=identity, status=status):
+                result = self.run_demo('a', '--stop', ENGINE_ID=identity, ENGINE_STATUS=status)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('same Docker daemon', result.stderr)
+                self.assertTrue(record.is_file())
+                self.assertTrue(work.is_dir())
+        self.assertNotIn('ps ', self.log.read_text())
+        self.assertEqual(self.run_demo('a', '--stop').returncode, 0)
+
+    def test_keep_refuses_unidentified_daemon_before_acquisition(self):
+        result = self.run_demo('a', '--keep', ENGINE_ID='')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Could not identify', result.stderr)
+        self.assertFalse(list(self.scratch.glob('odp-two-homes.*')))
+        self.assertFalse(list((self.scratch / 'a/odp-demo').glob('run*')))
+
+    def test_stop_accepts_setgid_private_state_directory(self):
+        state = self.scratch / 'a'
+        state.mkdir()
+        state.chmod(0o2700)
+        result = self.run_demo('a', '--stop')
+        self.assertIn('No kept demo', result.stderr)
+        self.assertEqual((state / 'odp-demo').stat().st_mode & 0o7777, 0o2700)
+
+    def test_stop_rejects_trailing_record_data(self):
+        record, _, work = self.make_record('a', 'abc000000001')
+        valid = record.read_bytes()
+        for trailing in (b'junk', b'\0'):
+            with self.subTest(trailing=trailing):
+                record.write_bytes(valid + trailing)
+                result = self.run_demo('a', '--stop')
+                self.assertIn('Invalid kept demo record', result.stderr)
+                self.assertTrue(work.is_dir())
+        self.assertNotIn('ps ', self.log.read_text())
+
+    def test_term_at_record_rename_cleans_acquired_paths(self):
+        shim = self.scratch / 'mv'
+        for published in ('false', 'true'):
+            with self.subTest(published=published):
+                shim.write_text('#!/usr/bin/env bash\n'
+                                'if [[ "$PUBLISH" == true ]]; then /bin/mv "$@"; fi\n'
+                                'kill -TERM "$PPID"\n'
+                                '[[ "$PUBLISH" == true ]]\n')
+                shim.chmod(0o755)
+                result = self.run_demo('a', '--keep', PUBLISH=published)
+                self.assertEqual(result.returncode, 143 if published == 'true' else 1, result.stderr)
+                self.assertFalse(list(self.scratch.glob('odp-two-homes.*')))
+                self.assertFalse(list((self.scratch / 'a/odp-demo').glob('run*')))
+                self.assertIn('No kept demo', self.run_demo('a', '--stop').stderr)
+
+    def test_listing_failure_still_checks_each_kind_in_each_project(self):
+        record, project, work = self.make_record('a', 'abc000000001')
+        for kind in ('ps --all', 'network ls', 'volume ls'):
+            with self.subTest(kind=kind):
+                self.log.write_text('')
+                result = self.run_demo('a', '--stop', FAILED_LIST=kind, FAILED_PROJECT=f'{project}-home')
+                self.assertEqual(result.returncode, 1)
+                self.assertTrue(record.is_file())
+                self.assertTrue(work.is_dir())
+                for suffix in ('', '-home', '-cherry-seed', '-city-walks', '-world-hangouts'):
+                    for listing in ('ps --all', 'network ls', 'volume ls'):
+                        entry = f'{listing} --quiet --filter label=com.docker.compose.project={project}{suffix}'
+                        self.assertEqual(self.log.read_text().splitlines().count(entry), 2, entry)
+        self.assertEqual(self.run_demo('a', '--stop').returncode, 0)
+
+    def test_surviving_volume_retains_recovery_paths(self):
+        record, project, work = self.make_record('a', 'abc000000001')
+        result = self.run_demo('a', '--stop', EXISTING_VOLUME=f'{project}-world-hangouts')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('left behind (volume ls)', result.stderr)
+        self.assertIn('volume rm owned-volume', self.log.read_text())
+        self.assertTrue(record.is_file())
+        self.assertTrue(work.is_dir())
+        self.assertEqual(self.run_demo('a', '--stop').returncode, 0)
+        self.assertFalse(record.exists())
+        self.assertFalse(work.exists())
+
     def test_concurrent_keeps_in_same_state_hold_state_lock(self):
         command = ['bash', str(ROOT / 'demo/run.sh'), '--keep']
         env = {**self.state_env('a'), 'GATE_STARTUP': 'true'}
@@ -151,6 +251,20 @@ exit 0
                 first.communicate(timeout=10)
         self.assertTrue(record.is_file())
         self.assertEqual(self.log.read_text().count(' config --images'), 1)
+
+    def test_real_writer_round_trips_through_stop_with_newline_tmpdir(self):
+        temp = self.scratch / 'temporary\n'
+        temp.mkdir()
+        (temp / 'release').touch()
+        result = self.run_demo('a\n', '--keep', TMPDIR=str(temp), GATE_STARTUP='true')
+        self.assertNotEqual(result.returncode, 0)
+        record = self.scratch / 'a\n/odp-demo/run'
+        self.assertTrue(record.is_file(), result.stderr)
+        work, = temp.glob('odp-two-homes.*')
+        result = self.run_demo('a\n', '--stop')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(record.exists())
+        self.assertFalse(work.exists())
 
     def test_kept_instances_never_use_the_names_up_sh_gives_a_persons_own_instance(self):
         self.assertNotIn('up.sh', re.sub(r'#.*', '', RUN))

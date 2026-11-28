@@ -40,7 +40,8 @@ XDG_STATE_HOME="$HOME/.local/state/demo-a" bash demo/run.sh --keep
 XDG_STATE_HOME="$HOME/.local/state/demo-b" bash demo/run.sh --keep
 ```
 
-Stop each with the same state root used to start it.
+Stop each using the same state root and Docker daemon used to start it. If you changed Docker contexts,
+select the original daemon before stopping.
 
 ```bash
 XDG_STATE_HOME="$HOME/.local/state/demo-a" bash demo/run.sh --stop
@@ -49,13 +50,14 @@ XDG_STATE_HOME="$HOME/.local/state/demo-b" bash demo/run.sh --stop
 
 The ownership record lives under `odp-demo/` in that state root. If cleanup fails, run `--stop` again.
 Before upgrading an already-running demo that uses the old temporary marker, stop it with the old
-launcher and the original `TMPDIR`.
+launcher, the original `TMPDIR`, and the original Docker daemon.
 
-The scripted check runs first, unchanged. Its lab homes live only as long as the check, so `--keep` then starts one home (a PDS, a PLC directory and the authority service, serving all three apps) and Cherry Seed, City Walks and World Hangouts on it, each with its own app and API address on a free loopback port it prints, and the home on another. Trust the printed `ca.pem` once in the browser. Because the apps share the home, a member who signs up in one app can be found, edited and withdrawn from the other two, and every app's Browse lists the ten fictional samples. `demo/kept-check.mjs` proves both, and that every shipped portrait is served, before `--keep` returns; it can be run again alone while the demo is up.
+The scripted check runs first, unchanged. Its lab homes live only as long as the check, so `--keep` then starts one home (a PDS, a PLC directory and the authority service, serving all three apps) and Cherry Seed, City Walks and World Hangouts on it, each with its own app and API address on a free loopback port. The launcher prints the three app URLs and the shared home URL. Trust the printed `ca.pem` once in the browser. Because the apps share the home, a member who signs up in one app can be found, edited and withdrawn from the other two, and every app's Browse lists the ten fictional samples. `demo/kept-check.mjs` proves both, and that every shipped portrait is served, before `--keep` returns; it can be run again alone while the demo is up.
 
 The samples are `did:web:demo-NN.pds.kept.odp.test` accounts the home loads with `deploy/authority-service/examples.mjs`. Each kept database accepts exactly those ten names through `deploy/cherry-seed/db/lab-samples.sql`, a lab-only file; the production migration, which allows only `pds.opendatingprotocol.com`, is untouched. The kept projects are named after the run (`odp-two-homes-<id>`, `-home`, `-<app>`), so they never collide with a person's own `up.sh` instance.
 
 To check concurrent startup and independent teardown on a local Docker daemon, run
 `python3 tests/demo_keep_docker.py` from the checkout root. Add `--late-binds` to inject port collisions
 during publication or `--negative` to check when startup gives up. The fault tests use the
-`node:22-bookworm` image to supply a competing publisher.
+`node:22-bookworm` image to supply a competing publisher. Use `--default` to check the scripted
+journey and its exit cleanup or `--tcp-readiness` to check the kept database's Compose health probe.

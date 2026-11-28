@@ -178,3 +178,19 @@ test('production takes the mail account from ODP_SMTP_URL and refuses it on the 
     assert.equal(readInstance(dir).CS_MAILER_AUTOCONFIRM, 'true')
   })
 })
+
+test('endpoint projections use the instance env codec without exposing other settings', () => {
+  withState((dir) => {
+    const settings = readInstance(dir)
+    const result = cli(['endpoints', dir])
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(JSON.parse(result.stdout), {
+      name: settings.CS_NAME, appUrl: settings.CS_APP_URL, apiUrl: settings.CS_API_URL,
+      appPort: 3000, apiPort: 54321, homePort: 9443,
+    })
+    assert.equal(cli(['endpoints', dir, 'ports']).stdout, '3000\n54321\n9443\n')
+    assert.equal(cli(['endpoints', dir, 'app-url']).stdout.trim(), settings.CS_APP_URL)
+    fs.appendFileSync(path.join(dir, 'instance.env'), "invalid=setting\n")
+    assert.match(cli(['endpoints', dir, 'ports']).stderr, /expected format/)
+  })
+})

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
 
@@ -30,42 +31,60 @@ def resources(project, *kind):
 
 
 def record(state):
-    return (state / 'odp-demo/run').read_bytes().decode().split('\0')[1:3]
+    result = subprocess.check_output([
+        'bash', '-c', 'source "$1"; read_keep_record "$2/odp-demo/run" "$2" && printf "%s\\0" "$project" "$work"',
+        'bash', str(ROOT / 'demo/keep-record.sh'), state,
+    ], timeout=15)
+    project, work, _ = result.split(b'\0')
+    return os.fsdecode(project), os.fsdecode(work)
 
 
-def check_urls(log):
-    urls = re.findall(r'^"[^"]+": (http://localhost:\d+)$', log, re.M)
-    assert len(urls) == 3, log
+def endpoints(state):
+    return json.loads(subprocess.check_output(
+        ['node', ROOT / 'deploy/cherry-seed/lib.mjs', 'endpoints', state], timeout=15))
+
+
+def check_urls(log, expected):
+    pairs = re.findall(r'^"([^"]+)": (http://localhost:\d+)$', log, re.M)
+    assert len(pairs) == len(expected) and dict(pairs) == expected, pairs
     loopback = build_opener(ProxyHandler({}))
-    for url in urls:
+    for _, url in pairs:
         with loopback.open(url, timeout=15) as response:
             assert response.status == 200, url
-    return {str(url.rsplit(':', 1)[1]) for url in urls}
 
 
 def check_ports(project, work, log):
-    app_ports = check_urls(log)
-    envs = [(Path(work) / 'state/cherry-seed' / slug / 'instance.env').read_text() for slug in SLUGS]
-
-    def ports_in(key):
-        return {re.search(rf"^{key}='(\d+)'$", env, re.M)[1] for env in envs}
-
+    instances = {slug: endpoints(Path(work) / 'state/cherry-seed' / slug) for slug in SLUGS}
+    check_urls(log, {values['name']: values['appUrl'] for values in instances.values()})
     home_port = re.search(r'https://pds.kept.localhost:(\d+)', log)[1]
-    assert ports_in('CS_APP_PORT') == app_ports
-    assert ports_in('CS_HOME_PORT') == {home_port}
-    expected = app_ports | ports_in('CS_API_PORT') | {home_port}
+    assert {str(values['homePort']) for values in instances.values()} == {home_port}
+    expected = {(f'{project}-home', 'home-edge', '127.0.0.1', home_port, f'{home_port}/tcp')}
+    for slug, values in instances.items():
+        name = f'{project}-{slug}'
+        expected.add((name, 'kong', '127.0.0.1', str(values['apiPort']), f'{values["apiPort"]}/tcp'))
+        expected.add((name, 'app', '127.0.0.1', str(values['appPort']), '3000/tcp'))
+
     published = []
     networks = [f'{project}-home_default', *(f'{project}-{slug}_internal' for slug in SLUGS)]
     assert docker('network', 'inspect', '--format', '{{.Internal}}', *networks).splitlines() == ['true'] * 4
     for name in [f'{project}-home', *(f'{project}-{slug}' for slug in SLUGS)]:
         ids = resources(name, 'ps', '--all')
         for container in json.loads(docker('inspect', *ids)):
-            for mappings in (container['NetworkSettings']['Ports'] or {}).values():
+            service = container['Config']['Labels']['com.docker.compose.service']
+            if name != f'{project}-home':
+                values = instances[name.removeprefix(f'{project}-')]
+                configured = {
+                    'app': {'APP_SUPABASE_URL': values['apiUrl']},
+                    'auth': {'API_EXTERNAL_URL': values['apiUrl'], 'GOTRUE_SITE_URL': values['appUrl']},
+                    'functions': {'ODP_APP_ORIGIN': values['appUrl']},
+                }.get(service, {})
+                assert all(f'{key}={value}' in container['Config']['Env']
+                           for key, value in configured.items()), (name, service, configured)
+            for target, mappings in (container['NetworkSettings']['Ports'] or {}).items():
                 for mapping in mappings or []:
-                    assert mapping['HostIp'] == '127.0.0.1', mapping
-                    published.append(mapping['HostPort'])
+                    published.append((name, service, mapping['HostIp'], mapping['HostPort'], target))
     assert len(published) == 7 and set(published) == expected, published
-    return expected, home_port
+    return {entry[3] for entry in published}, home_port
 
 
 def stop(env, project, work):
@@ -99,6 +118,11 @@ def intercept_flock():
 def intercept_docker():
     args = sys.argv[1:]
     waves = os.environ['DEMO_TEST_WAVES'].split(',')
+    if args[:1] == ['compose'] and '--project-name' in args and os.environ.get('DEMO_TEST_DEFAULT'):
+        project = args[args.index('--project-name') + 1]
+        project_file = Path(os.environ['DEMO_TEST_GATE']) / 'project'
+        if not project_file.exists():
+            project_file.write_text(project)
     if args[:1] == ['compose'] and 'up' in args:
         wave = args[-1]
         project = args[args.index('--project-name') + 1]
@@ -107,9 +131,9 @@ def intercept_docker():
             if wave == 'home-edge':
                 port = os.environ['KEPT_HOME_PORT']
             else:
-                env = Path(args[args.index('--env-file') + 1]).read_text()
-                key = 'API' if wave == 'kong' else 'APP'
-                port = re.search(rf"^CS_{key}_PORT='(\d+)'$", env, re.M)[1]
+                state = Path(args[args.index('--env-file') + 1]).parent
+                key = 'apiPort' if wave == 'kong' else 'appPort'
+                port = str(endpoints(state)[key])
             marker = Path(os.environ['DEMO_TEST_GATE']) / f'{project}-{wave}'
             failure = os.environ.get('DEMO_TEST_FAILURE')
             if failure == 'unrelated':
@@ -127,6 +151,7 @@ def intercept_docker():
                         raise SystemExit(subprocess.run([os.environ['DEMO_REAL_DOCKER'], *args],
                                                         timeout=600).returncode)
                 subprocess.run([os.environ['DEMO_REAL_DOCKER'], 'run', '--detach', '--name', name,
+                                '--label', f'odp.demo.test.injector={os.environ["DEMO_TEST_PREFIX"]}',
                                 '--publish', f'127.0.0.1:{port}:80', 'node:22-bookworm',
                                 'node', '-e', 'setInterval(() => {}, 1000)'],
                                stdout=subprocess.DEVNULL, check=True, timeout=60)
@@ -139,7 +164,7 @@ def intercept_docker():
     os.execv(os.environ['DEMO_REAL_DOCKER'], ['docker', *args])
 
 
-def start_runs(scratch, plans, overlap, runs):
+def start_runs(scratch, plans, overlap, runs, *, default=False):
     tmp = scratch / 'tmp'
     tmp.mkdir()
     bin_dir = scratch / 'bin'
@@ -152,38 +177,77 @@ def start_runs(scratch, plans, overlap, runs):
                'DEMO_TEST_WAVES': waves, 'DEMO_TEST_FAILURE': failure,
                'DEMO_TEST_OVERLAP': str(int(overlap)),
                'DEMO_REAL_DOCKER': shutil.which('docker'), 'DEMO_REAL_FLOCK': shutil.which('flock'),
-               'PATH': f'{bin_dir}:{os.environ["PATH"]}'}
+               'PATH': f'{bin_dir}:{os.environ["PATH"]}',
+               'CS_APP_PORT': '31001', 'CS_API_PORT': '55001', 'CS_HOME_PORT': '9551',
+               'CS_APP_URL': 'http://localhost:31001', 'CS_API_URL': 'http://localhost:55001',
+               'CS_HOMES': '{}', 'CS_PROFILE_HOMES': '{}', 'CS_SLUG': 'wrong-instance'}
+        if default:
+            env['DEMO_TEST_DEFAULT'] = '1'
         log = scratch / f'{name}.log'
         with log.open('w') as output:
-            proc = subprocess.Popen([*RUN, '--keep'], env=env, stdout=output,
+            proc = subprocess.Popen(RUN if default else [*RUN, '--keep'], env=env, stdout=output,
                                     stderr=subprocess.STDOUT, start_new_session=True)
         runs.append((proc, env, log))
 
 
-def cleanup_runs(scratch, runs):
-    for proc, env, _ in runs:
-        if proc.poll() is None:
+def cleanup_launcher(proc, env):
+    if proc.poll() is None:
+        try:
             os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
             try:
-                proc.wait(timeout=60)
-            except subprocess.TimeoutExpired:
                 os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait(timeout=15)
-        if (Path(env['XDG_STATE_HOME']) / 'odp-demo/run').exists():
-            subprocess.run([*RUN, '--stop'], env=env, timeout=120, check=True)
-    for name in docker('ps', '--all', '--format', '{{.Names}}').splitlines():
-        if name.startswith(f'{scratch.name}-odp-two-homes-'):
-            docker('rm', '--force', name)
+            except ProcessLookupError:
+                pass
+            proc.wait(timeout=15)
+    if (Path(env['XDG_STATE_HOME']) / 'odp-demo/run').exists():
+        subprocess.run([*RUN, '--stop'], env=env, timeout=120, check=True)
+
+
+@contextmanager
+def cleanup_actions():
+    errors = []
+
+    def attempt(action, *args):
+        try:
+            return action(*args)
+        except Exception as error:
+            errors.append(error)
+            return None
+
+    try:
+        yield attempt
+    finally:
+        if errors:
+            raise ExceptionGroup('Docker regression cleanup failed', errors)
+
+
+def remove_labelled(attempt, label, listing, removal):
+    ids = attempt(docker, *listing, '--quiet', '--filter', f'label={label}')
+    for resource in (ids or '').splitlines():
+        attempt(docker, *removal, resource)
+
+
+def cleanup_runs(attempt, scratch, runs):
+    for proc, env, _ in runs:
+        attempt(cleanup_launcher, proc, env)
+    remove_labelled(attempt, f'odp.demo.test.injector={scratch.name}',
+                    ('ps', '--all'), ('rm', '--force'))
 
 
 def run_overlap(scratch, late_binds):
     prefix = scratch.name
-    docker('network', 'create', prefix)
-    docker('volume', 'create', prefix)
+    label = f'odp.demo.test.sentinel={prefix}'
     runs = []
     try:
-        docker('run', '--detach', '--name', prefix, '--network', prefix, '--volume', f'{prefix}:/test',
-               'node:22-bookworm', 'node', '-e', 'setInterval(() => {}, 1000)')
+        docker('network', 'create', '--label', label, prefix)
+        docker('volume', 'create', '--label', label, prefix)
+        docker('run', '--detach', '--label', label, '--name', prefix, '--network', prefix,
+               '--volume', f'{prefix}:/test', 'node:22-bookworm', 'node', '-e', 'setInterval(() => {}, 1000)')
         plans = [('a', 'kong,home-edge' if late_binds else '', ''), ('b', 'app' if late_binds else '', '')]
         start_runs(scratch, plans, True, runs)
         checked = []
@@ -214,12 +278,11 @@ def run_overlap(scratch, late_binds):
         docker('network', 'inspect', prefix)
         docker('volume', 'inspect', prefix)
     finally:
-        try:
-            cleanup_runs(scratch, runs)
-        finally:
-            docker('rm', '--force', prefix)
-            docker('network', 'rm', prefix)
-            docker('volume', 'rm', prefix)
+        with cleanup_actions() as attempt:
+            cleanup_runs(attempt, scratch, runs)
+            remove_labelled(attempt, label, ('ps', '--all'), ('rm', '--force'))
+            remove_labelled(attempt, label, ('network', 'ls'), ('network', 'rm'))
+            remove_labelled(attempt, label, ('volume', 'ls'), ('volume', 'rm'))
 
 
 def run_negative(scratch):
@@ -248,7 +311,72 @@ def run_negative(scratch):
         for marker in markers:
             check_removed(marker.name.removesuffix('-cherry-seed-kong'))
     finally:
-        cleanup_runs(scratch, runs)
+        with cleanup_actions() as attempt:
+            cleanup_runs(attempt, scratch, runs)
+
+
+def run_default(scratch):
+    runs = []
+    try:
+        start_runs(scratch, [('default', '', '')], False, runs, default=True)
+        proc, _, log = runs[0]
+        assert proc.wait(timeout=1200) == 0, log.read_text()
+        output = log.read_text()
+        assert 'River revoked World Hangouts.' in output and 'Nothing is left running.' in output, output
+        check_removed((scratch / 'project').read_text())
+        assert not list((scratch / 'tmp').iterdir()), 'The default journey left scratch files'
+    finally:
+        with cleanup_actions() as attempt:
+            cleanup_runs(attempt, scratch, runs)
+            project_file = scratch / 'project'
+            if project_file.exists():
+                project = project_file.read_text()
+                for suffix in ('', '-home', *(f'-{slug}' for slug in SLUGS)):
+                    label = f'com.docker.compose.project={project}{suffix}'
+                    remove_labelled(attempt, label, ('ps', '--all'), ('rm', '--force', '--volumes'))
+                    remove_labelled(attempt, label, ('network', 'ls'), ('network', 'rm'))
+                    remove_labelled(attempt, label, ('volume', 'ls'), ('volume', 'rm'))
+
+
+def check_tcp_readiness(scratch):
+    env = {**os.environ, **dict.fromkeys(
+        ['ODP_DEMO_ADMIN_A', 'ODP_DEMO_ADMIN_B', 'ODP_DEMO_JWT_A', 'ODP_DEMO_PG_PASSWORD', 'ODP_DEMO_PLC_A'],
+        'local-demo-check'),
+        'ODP_DEMO_TLS_DIR': str(scratch), 'KEPT_HOME_CONFIG_DIR': str(scratch),
+        'KEPT_HOME_SLUG': 'kept', 'KEPT_HOME_PORT': '9443',
+        'KEPT_HOME_APP_ID': 'cherry-seed', 'KEPT_HOME_APP_NAME': 'Cherry Seed'}
+    env.update({f'KEPT_INSTANCE_NETWORK_{i}': f'demo-test-{i}' for i in range(1, 4)})
+    config = json.loads(subprocess.check_output([
+        'docker', 'compose', '--file', ROOT / 'demo/kept-home.yaml', 'config', '--format', 'json'
+    ], env=env, timeout=60))
+    pg = config['services']['pg']
+    mode, *healthcheck = pg['healthcheck']['test']
+    assert mode == 'CMD'
+    script = scratch / 'wait.sh'
+    script.write_text('touch /tmp/socket-ready\nuntil [ -e /tmp/enable-tcp ]; do sleep 0.1; done\n')
+    label = f'odp.demo.test.readiness={scratch.name}'
+    name = f'{scratch.name}-pg'
+    try:
+        docker('run', '--detach', '--name', name, '--label', label, '--network', 'none',
+               '--mount', f'type=bind,src={script},dst=/docker-entrypoint-initdb.d/wait.sh,readonly',
+               *(arg for key, value in pg['environment'].items() for arg in ('--env', f'{key}={value}')),
+               pg['image'])
+        deadline = time.monotonic() + 60
+        while subprocess.run(['docker', 'exec', name, 'test', '-e', '/tmp/socket-ready'],
+                             timeout=10).returncode != 0:
+            assert time.monotonic() < deadline, docker('logs', name)
+            time.sleep(0.25)
+        docker('exec', name, 'pg_isready', '-U', 'plc', '-d', 'plc')
+        assert subprocess.run(['docker', 'exec', name, *healthcheck], timeout=10).returncode != 0
+        docker('exec', name, 'touch', '/tmp/enable-tcp')
+        deadline = time.monotonic() + 60
+        while subprocess.run(['docker', 'exec', name, *healthcheck], timeout=10).returncode != 0:
+            assert time.monotonic() < deadline, docker('logs', name)
+            time.sleep(0.25)
+        print('The rendered healthcheck waited for TCP after socket readiness.')
+    finally:
+        with cleanup_actions() as attempt:
+            remove_labelled(attempt, label, ('ps', '--all'), ('rm', '--force', '--volumes'))
 
 
 if __name__ == '__main__':
@@ -261,13 +389,19 @@ if __name__ == '__main__':
         cases = parser.add_mutually_exclusive_group()
         cases.add_argument('--negative', action='store_true', help='check unrelated failures and retry exhaustion')
         cases.add_argument('--late-binds', action='store_true', help='inject Docker bind conflicts at all three publisher waves')
+        cases.add_argument('--default', action='store_true', help='check the default scripted journey and exit cleanup')
+        cases.add_argument('--tcp-readiness', action='store_true', help='check the rendered PostgreSQL readiness probe')
         parser.add_argument('--logs', type=Path, help='directory in which to retain launcher logs')
         options = parser.parse_args()
-        with tempfile.TemporaryDirectory(prefix='odp-keep-test-') as temp:
-            scratch = Path(temp)
+        scratch = Path(tempfile.mkdtemp(prefix='odp-keep-test-'))
+        try:
             try:
                 if options.negative:
                     run_negative(scratch)
+                elif options.default:
+                    run_default(scratch)
+                elif options.tcp_readiness:
+                    check_tcp_readiness(scratch)
                 else:
                     run_overlap(scratch, options.late_binds)
             finally:
@@ -275,4 +409,8 @@ if __name__ == '__main__':
                     options.logs.mkdir(parents=True, exist_ok=True)
                     for log in scratch.glob('*.log'):
                         shutil.copyfile(log, options.logs / log.name)
+        except BaseException:
+            print(f'Retained test state and launcher logs at {scratch}', file=sys.stderr)
+            raise
+        shutil.rmtree(scratch)
         print('Kept demo Docker checks passed.')
