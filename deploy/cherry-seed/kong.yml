@@ -142,4 +142,17 @@ services:
       - name: functions-v1-all
         strip_path: true
         paths: [/functions/v1/]
-    plugins: [{ name: cors }]
+    plugins:
+      - name: cors
+      - name: post-function
+        config:
+          log:
+            - |
+              if not $CS_CHECK_DIAGNOSTICS or kong.request.get_method() ~= "POST"
+                or kong.request.get_raw_path() ~= "/functions/v1/odp-managed"
+                or kong.request.get_raw_query() ~= "" then return end
+              local headers, err = kong.request.get_headers(1000)
+              local id = headers["x-cherry-seed-check-id"]
+              if not err and type(id) == "string" and #id == 32 and id:match("^[a-f0-9]+$") then
+                kong.log.notice("cs-check-kong ", id, " ", kong.response.get_source(), " ", kong.response.get_status())
+              end

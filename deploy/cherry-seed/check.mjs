@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { openOwnerSession } from './managed-check.mjs'
 import { readInstance, slugOf, stateDir } from './lib.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -71,13 +72,16 @@ await check('the functions answer', async () => {
 // The walk the contract names, through the instance's own API as the app does it: two test accounts sign up and
 // sign in, each makes a profile and reads it back, the second finds the first in Browse and likes it, the first
 // answers yes, and they exchange a chat message. The accounts are deleted at the end.
-async function api(path, { token, method = 'POST', body, headers } = {}) {
-  const response = await fetch(`${apiBase}${path}`, {
+function request(path, { token, method = 'POST', body, headers } = {}) {
+  return fetch(`${apiBase}${path}`, {
     method,
     headers: { ...anon, 'content-type': 'application/json', authorization: `Bearer ${token ?? instance.ANON_KEY}`, ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(20_000),
   })
+}
+async function api(path, options) {
+  const response = await request(path, options)
   const text = await response.text()
   const data = text ? JSON.parse(text) : undefined
   if (!response.ok) throw new Error(`${path.split('?')[0]}: HTTP ${response.status} ${data?.message ?? data?.msg ?? ''}`.trim())
@@ -112,8 +116,10 @@ async function makeProfile(person) {
 // With a home, the profile lands there: the app's functions open the member's account on the home (the same
 // session the browser gets), the profile is written into the member's own space on the home's PDS, and read back from it.
 async function profileOnHome(person) {
-  const session = await api('/functions/v1/odp-managed', { token: person.token, body: { operation: 'owner-session' } })
-  if (!session?.ok || !session.did || !session.accessJwt) return 'the functions did not open an account on the home'
+  const { session, failure } = await openOwnerSession((id) => request('/functions/v1/odp-managed', {
+    token: person.token, body: { operation: 'owner-session' }, headers: { 'x-cherry-seed-check-id': id },
+  }), project)
+  if (failure) return failure
   const home = projectContainers().find((id) => docker('inspect', '--format', '{{index .Config.Labels "com.docker.compose.service"}}', id) === 'home')
   const input = JSON.stringify({ did: session.did, accessJwt: session.accessJwt, spaceUri: session.spaceUri, displayName: person.headline })
   const out = execFileSync('docker', ['exec', '-i', home, 'node', '/code/home.mjs', 'member'], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] })

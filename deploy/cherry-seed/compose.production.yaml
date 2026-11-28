@@ -3,6 +3,12 @@
 # confirmed by the link), and the functions keep their route out to reach the home. The published ports stay on
 # 127.0.0.1; Caddy is the only thing that faces the internet.
 services:
+  kong:
+    environment:
+      CS_CHECK_DIAGNOSTICS: "false"
+  functions:
+    environment:
+      CS_CHECK_DIAGNOSTICS: "false"
   auth:
     environment:
       GOTRUE_MAILER_AUTOCONFIRM: ${CS_MAILER_AUTOCONFIRM:-false}
