@@ -17,3 +17,11 @@ export function labMode(): boolean {
 export function plcDirectory(): string {
   return labMode() ? (Deno.env.get("ODP_PLC_URL") ?? "http://plc:3000").replace(/\/$/, "") : "https://plc.directory";
 }
+
+/**
+ * The kept demo copies a member's sign-in between its three instances (demo/kept-bridge.mjs); this switches on the
+ * one operation those copies need. Off unless the demo sets it, and only ever next to the lab's own database.
+ */
+export function identityBridge(): boolean {
+  return labMode() && Deno.env.get("ODP_DEMO_IDENTITY_BRIDGE") === "true";
+}

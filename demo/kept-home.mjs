@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Helpers run.sh uses to set up the kept demo's one shared home (lab only). Prints no secret.
 //   partners <config dir> <state dir>...   writes the home's partners file and the feed tokens it registers
-//   settings <state dir> <home slug> <home port> <space uri>   points one instance at the shared home
+//   settings <state dir> <home slug> <home port> <space uri> <managed key>   points one instance at the shared home, with
+//     the one sealing key and the identity bridge that let the three instances copy a member's sign-in (lab only)
 //   sample-sql <sample host>   reads the home's space.json on stdin; prints the SQL that registers its ten samples
 import fs from 'node:fs'
 import path from 'node:path'
@@ -21,13 +22,13 @@ if (command === 'partners') {
   fs.writeFileSync(path.join(configDir, 'partners.json'), JSON.stringify(partners, null, 2) + '\n', { mode: 0o644 })
   fs.writeFileSync(path.join(configDir, 'feed-tokens.json'), JSON.stringify(feedTokens) + '\n', { mode: 0o644 })
 } else if (command === 'settings') {
-  const [dir, slug, port, spaceUri] = args
+  const [dir, slug, port, spaceUri, managedKey] = args
   const values = readInstance(dir)
   const settings = sharedHomeSettings(values, { slug, port, spaceUri })
   // Besides its primary home, the app reads the profiles its home's other apps share with it (the home's profile directory).
   const [home] = JSON.parse(settings.CS_HOMES).homes
   const profileHomes = [{ accounts: home.accountsUrl, appId: values.CS_APP_ID, feedToken: values.CS_FEED_TOKEN, pdsOrigins: [home.pdsUrl], appJwk: home.appJwk }]
-  fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv({ ...values, ...settings, CS_PROFILE_HOMES: JSON.stringify(profileHomes) }), { mode: 0o600 })
+  fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv({ ...values, ...settings, CS_PROFILE_HOMES: JSON.stringify(profileHomes), CS_MANAGED_KEY: managedKey, CS_DEMO_IDENTITY_BRIDGE: 'true' }), { mode: 0o600 })
 } else if (command === 'sample-sql') {
   const [host] = args
   const { spaceUri, samples } = JSON.parse(fs.readFileSync(0, 'utf8'))

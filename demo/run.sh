@@ -61,10 +61,18 @@ remove_projects() {
   return "$code"
 }
 
+# The kept demo's identity bridge (demo/kept-bridge.mjs) runs detached; the marker records its process id. Only a process
+# that is still that script is stopped, so a reused id is never touched.
+stop_bridge() {
+  [[ -n "${bridge_pid:-}" ]] || return 0
+  if [[ "$(tr '\0' ' ' < "/proc/$bridge_pid/cmdline" 2>/dev/null)" == *kept-bridge.mjs* ]]; then kill "$bridge_pid" 2>/dev/null || true; fi
+}
+
 if [[ "$stop" == true ]]; then
   [[ -e "$keep_marker" ]] || { echo 'No kept demo to stop.' >&2; exit 1; }
   # shellcheck disable=SC1090
   source "$keep_marker"
+  stop_bridge
   remove_projects || { echo 'The kept demo could not be removed completely; run --stop again.' >&2; exit 1; }
   [[ "$work" == "${TMPDIR:-/tmp}"/odp-two-homes.* ]] && rm -rf -- "$work"
   rm -f -- "$keep_marker"
@@ -113,6 +121,7 @@ cleanup() {
   trap - EXIT
   if [[ "$keep" == kept && "$code" == 0 ]]; then exit 0; fi
   remove_projects || code=1
+  stop_bridge
   [[ "$keep" == kept ]] && rm -f -- "$keep_marker"
   [[ "$work" == "${TMPDIR:-/tmp}/odp-two-homes."* ]] && rm -rf -- "$work"
   exit "$code"
@@ -264,6 +273,7 @@ if [[ "$keep" == true ]]; then
   fail_kept() {
     echo "$1" >&2
     if [[ -n "${kept_home+x}" ]]; then "${kept_home[@]}" logs --tail 40 home pds >&2 || true; fi
+    stop_bridge
     remove_projects >/dev/null 2>&1 || true
     rm -rf -- "$work" "$keep_marker"
     exit 1
@@ -321,7 +331,9 @@ if [[ "$keep" == true ]]; then
   home_state="$("${kept_home[@]}" exec -T home cat /home-data/space.json)"
   space_uri="$(node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).spaceUri' <<< "$home_state")"
   sample_sql="$(node "$root/kept-home.mjs" sample-sql "pds.$kept_home_slug.odp.test" <<< "$home_state")"
-  for state in "${state_dirs[@]}"; do node "$root/kept-home.mjs" settings "$state" "$kept_home_slug" "$home_port" "$space_uri"; done
+  # One sealing key for the three instances, so a member's account can be opened by whichever instance holds a copy.
+  managed_key="$(openssl rand -base64 32)"
+  for state in "${state_dirs[@]}"; do node "$root/kept-home.mjs" settings "$state" "$kept_home_slug" "$home_port" "$space_uri" "$managed_key"; done
 
   on_instances run --rm --no-deps migrate
   # Each instance's database accepts the lab's samples (lab-samples.sql) and registers the ten the home loaded.
@@ -331,6 +343,12 @@ if [[ "$keep" == true ]]; then
       fail_kept "The samples could not be registered for \"${instance%%:*}\"."
   done
   on_instances up --detach --wait --wait-timeout 600 --no-deps functions app
+  # The instances' members are copied between the instances while the demo runs (lab only).
+  bridge_projects=()
+  for instance in "${instances[@]}"; do bridge_projects+=("$(instance_project "$instance")"); done
+  setsid node "$root/kept-bridge.mjs" "${bridge_projects[@]}" > "$work/bridge.log" 2>&1 < /dev/null &
+  bridge_pid=$!
+  printf 'bridge_pid=%q\n' "$bridge_pid" >> "$keep_marker"
   NODE_EXTRA_CA_CERTS="$ODP_DEMO_TLS_DIR/ca.pem" node "$root/kept-check.mjs" "$ODP_DEMO_STATE_DIR" "$kept_home_slug" "$home_port" || fail_kept 'The kept demo did not pass its check.'
   for instance in "${instances[@]}"; do
     state="$ODP_DEMO_STATE_DIR/cherry-seed/$(slug_of "$instance")"
