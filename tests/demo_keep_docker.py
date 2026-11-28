@@ -202,6 +202,7 @@ def run_overlap(scratch, late_binds):
                     rejected = (scratch / f'{project}-{target}-{wave}').read_text().strip()
                     assert rejected and rejected not in ports, (wave, rejected, ports)
             checked.append((env, project, work, ports, home_port, output))
+        assert all((scratch / f'ready-{name}').is_file() for name in ('a', 'b')), 'Both launches must reach the publication barrier'
         first, second = checked
         assert first[3].isdisjoint(second[3]), (first[3], second[3])
         stop(*first[:3])
