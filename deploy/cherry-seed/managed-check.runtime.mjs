@@ -26,7 +26,8 @@ function run(file, args, { cwd = checkout, timeout = 30_000, stdio = 'pipe' } = 
 function send(port, method, path, markers = []) {
   return new Promise((resolve, reject) => {
     const req = request({
-      host: '127.0.0.1', port, method, path, headers: markers.flatMap((marker) => [header, marker]),
+      host: '127.0.0.1', port, method, path,
+      headers: ['Host', `127.0.0.1:${port}`, 'Content-Length', '0', ...markers.flatMap((marker) => [header, marker])],
     }, (res) => {
       res.resume()
       res.on('error', reject)
@@ -49,10 +50,11 @@ function verifyFailure(status, signature, origin, gateway, functions) {
   const time = '\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z'
   const prefix = 'FAIL each account has an account on the home, and its profile is written there and read back from the home'
   const expected = new RegExp(`^${prefix} \\(owner-session at ${time}; HTTP ${status}; signature=${signature}; `
-    + `request-id=[a-f0-9]{32}; origin=${origin}; Kong=\\[${time} ${gateway}\\]; functions=\\[${functions.replaceAll('TIME', time)}\\]\\)$`, 'm')
+    + `request-id=([a-f0-9]{32}); origin=${origin}; Kong=\\[${time} ${gateway}\\]; functions=\\[${functions.replaceAll('TIME', time)}\\]\\)$`, 'm')
   const match = expected.exec(result.stdout)
   assert.ok(match, `${origin}: expected the marked check request to produce matching service evidence`)
   console.log(match[0])
+  return match[1]
 }
 
 let worktreeAdded = false
@@ -96,13 +98,14 @@ try {
   ]) {
     assert.equal(await send(port, method, path, markers), status, `${method} ${path}`)
   }
-  verifyFailure(503, 'managed-profile-unavailable', 'managed worker', 'service 503', 'TIME entered, TIME worker 503')
+  const requestId = verifyFailure(503, 'managed-profile-unavailable', 'managed worker', 'service 503', 'TIME entered, TIME worker 503')
   for (const [id, prefix] of [[kong, 'cs-check-kong'], [functions, 'cs-check-functions']]) {
     const logs = spawnSync('docker', ['logs', '--since', since, id], { env, encoding: 'utf8', timeout: 10_000 })
     assert.equal(logs.status, 0, `Read ${prefix} logs`)
     // The real check above contributes valid events; a gate leak would contribute an extra event.
-    const events = (logs.stdout + '\n' + logs.stderr).match(new RegExp(`${prefix} [a-fA-F0-9, ]+`, 'g')) ?? []
+    const events = (logs.stdout + '\n' + logs.stderr).split('\n').filter((line) => line.includes(prefix + ' '))
     assert.equal(events.length, id === kong ? 1 : 2, `${prefix}: ineligible requests must emit no events`)
+    assert.ok(events.every((line) => line.includes(`${prefix} ${requestId} `)), `${prefix}: marker must match the check`)
   }
   console.log('Ineligible requests kept their HTTP status and emitted no check events.')
 
