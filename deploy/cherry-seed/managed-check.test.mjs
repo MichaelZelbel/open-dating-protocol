@@ -9,7 +9,7 @@ const knownError = 'Your profile could not be prepared. Try again.'
 const noEvidence = { kong: [], functions: [] }
 const failure = { id, time, status: 503, signature: 'managed-profile-unavailable' }
 const kongLine = (marker, stage, status) =>
-  `${time} 2026/11/28 12:00:00 [notice] 10#0: *12 [kong] handler.lua:1: [post-function] cs-check-kong ${marker} ${stage} ${status}, client: 127.0.0.1, request: "POST /functions/v1/odp-managed HTTP/1.1"`
+  `${time} 2026/11/28 12:00:00 [notice] 10#0: *12 [kong] [string "if not true or kong.request.get_method() ~= "..."]:7 [post-function] cs-check-kong ${marker} ${stage} ${status} while logging request, client: 127.0.0.1, request: "POST /functions/v1/odp-managed HTTP/1.1"`
 
 test('response signatures preserve status and exclude response content', async () => {
   for (const [body, type, expected] of [
@@ -68,10 +68,12 @@ test('exact marker and event fields separate overlapping requests with the same 
 })
 
 test('transport failure prints fixed evidence when the project has no containers', async () => {
-  const result = await openOwnerSession((marker) => {
-    assert.match(marker, /^[a-f0-9]{32}$/)
+  let marker
+  const result = await openOwnerSession((id) => {
+    marker = id
     throw new Error('auth-sentinel')
   }, 'cherry-seed-nonexistent-managed-check-test')
+  assert.match(marker, /^[a-f0-9]{32}$/)
   assert.match(result.failure, /HTTP unavailable; signature=transport-failure/)
   assert.doesNotMatch(result.failure, /auth-sentinel/)
 })

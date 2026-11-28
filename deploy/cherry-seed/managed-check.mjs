@@ -5,7 +5,8 @@ import { promisify } from 'node:util'
 
 const docker = promisify(execFile)
 const timestamp = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.(\d{9})Z /
-const kongEvent = /^\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d \[notice\] \d+#\d+: \*\d+ \[kong\] [^\r\n]*?: cs-check-kong ([a-f0-9]{32}) (exit|error|service) ([1-5]\d\d), client: /
+// The pinned Kong version wraps the log-phase plugin message in this Nginx envelope.
+const kongEvent = /^\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d \[notice\] \d+#\d+: \*\d+ \[kong\] \[string [^\r\n]*?\]:\d+ \[post-function\] cs-check-kong ([a-f0-9]{32}) (exit|error|service) ([1-5]\d\d) while logging request, client: /
 const functionsEvent = /^cs-check-functions ([a-f0-9]{32}) (entered|dispatch-error|worker ([1-5]\d\d))$/
 
 export async function readSession(response) {
@@ -46,17 +47,20 @@ export function projectEvents(service, raw, id) {
     if (!Number.isFinite(+parsed) || parsed.toISOString() !== ms) continue
     const match = pattern.exec(line.slice(time[0].length))
     if (!match || match[1] !== id) continue
+    const [, , stage, status] = match
     events.push({
       time: time[0].trimEnd(),
-      stage: match[3] && service === 'functions' ? 'worker' : match[2],
-      status: match[3] ? Number(match[3]) : undefined,
+      stage: stage.startsWith('worker ') ? 'worker' : stage,
+      status: status ? Number(status) : undefined,
     })
   }
   return events
 }
 
 function origin(status, kong, functions) {
-  if (kong.length !== 1) return 'unknown'
+  if (kong.length !== 1) {
+    return functions.length ? 'unknown (functions observed, gateway attribution unavailable)' : 'unknown'
+  }
   const [gateway] = kong
   if (status && gateway.status !== status) return 'unknown (Kong status disagrees)'
   if (gateway.stage !== 'service') return 'Kong'
