@@ -37,11 +37,16 @@ Each step can also be run alone, and a step can be repeated after an interruptio
 4. `activate`.
 5. `import-spaces`: for each Space, create it with its policy, import its private records, then upload the
    blobs. **This is after activation on purpose**: the alpha server refuses to create a Space on a deactivated account.
-6. `verify`: every record identical to the export, every blob byte for byte, anonymous reads of a private
+6. `verify` (as owner): every record identical to the export, every blob byte for byte, anonymous reads of a private
    blob refused, the policy as expected, the identity pointing at the destination.
 
-`run` never switches the old account off. Do that yourself, after reading `verify`'s result:
-`node migrate.mjs deactivate-source ...` (it refuses before a clean `verify`).
+After import, restore the existing member DIDs and their original read/write permissions
+on the destination as the owner with `com.atproto.memberspace.putMembers`. Obtain a fresh
+Space credential as an admitted member through a destination-allowlisted app and use it
+to verify the profile, listing and each image/video on the destination. After both the
+owner's `verify` and the admitted member's checks pass, run
+`node migrate.mjs deactivate-source ...` yourself. The command checks for a clean owner
+`verify`. You are responsible for confirming the admitted member's checks before running it.
 
 ## Options worth knowing
 

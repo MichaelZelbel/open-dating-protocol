@@ -11,7 +11,10 @@ Commands
   run               export, create-account, switch-identity, activate, import-spaces, verify (never deactivates the source)
   export | create-account | switch-identity | activate | import-spaces | verify
                     one step; each can be repeated
-  deactivate-source switch the old account off, only after a clean verify
+  deactivate-source switch the old account off after a clean owner verify
+                    First restore existing member DIDs and permissions, obtain a fresh
+                    credential through a destination-allowlisted app, and verify the
+                    destination profile, listing and media as an admitted member.
 
 Options
   --did DID                  the account (did:plc:...)

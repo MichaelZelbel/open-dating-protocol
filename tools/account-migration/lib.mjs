@@ -458,7 +458,9 @@ export function plan(config) {
     '3. switch-identity sign one identity update with your recovery key so the DID points at the destination',
     '4. activate      activate the destination account (a Space cannot be created before this)',
     '5. import-spaces create each Space with its policy, import its private records, upload its blobs',
-    '6. verify        compare everything on the destination with the export',
-    'Then, only when you ask: deactivate-source.',
+    '6. verify        compare everything on the destination with the export as owner',
+    'After import, restore existing member DIDs and permissions on the destination.',
+    'Obtain a fresh credential through a destination-allowlisted app and verify the profile, listing and media as an admitted member.',
+    'After both verifications pass, run deactivate-source yourself.',
   ].join('\n')
 }

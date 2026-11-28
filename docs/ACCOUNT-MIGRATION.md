@@ -5,8 +5,9 @@ The account holder must keep an independent PLC recovery private key. The PDS
 receives only its public `did:key` during signup. A host-held key alone does not
 prove user control.
 
-The same sequence is automated, with checks and a resumable progress record, by
-[`tools/account-migration`](../tools/account-migration/README.md). The sequence was exercised
+[`tools/account-migration`](../tools/account-migration/README.md) automates the move
+and owner verification with a resumable progress record. The operator restores and
+verifies reader access before switching off the source. The sequence was exercised
 on 16 November 2026 with two PDSs and a third authority inside an isolated Docker network
 with a private PLC, and on 18 November 2026 it moved the first real account (the operator's
 own) from the public home to the Cherishly home, using the ad-hoc scripts that the tool
@@ -47,9 +48,12 @@ version of this page put it before; on the real server that fails.
    Uploading blobs before the STAR import allowed garbage collection to remove them.
    A policy that names apps names them by their address at the old home; give the
    new home's addresses instead of copying it.
-6. Verify the profile, listing and each image/video from the destination as
-   owner and as another admitted Space member. Only then deactivate the
-   source with `com.atproto.server.deactivateAccount`.
+6. After import, restore existing member DIDs and their original read/write permissions
+   on the destination with `com.atproto.memberspace.putMembers` as the owner.
+   Verify the profile, listing and each image/video as the owner. Sign in as an
+   admitted member, obtain a fresh Space credential from the destination through an
+   app allowlisted there, and verify the same data with that credential. Only after
+   both checks pass, deactivate the source with `com.atproto.server.deactivateAccount`.
 
 This is a migration procedure, not an automatic backup. The live ODP PDS has
 daily local backups, but an encrypted off-host restore has not been proven.
