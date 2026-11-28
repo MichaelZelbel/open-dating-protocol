@@ -4,7 +4,7 @@ set -Eeuo pipefail
 usage() {
   cat <<'USAGE'
 Usage: bash deploy/cherry-seed/up.sh [--with-home] [--name NAME] [--port PORT] [--api-port PORT] [--app-id ID]
-         [--look ID] [--no-email-confirm]
+         [--home-port PORT] [--look ID] [--no-email-confirm]
 
 Starts one Cherry Seed instance in Docker: a trimmed Supabase (db, auth, rest, kong, functions,
 storage), the migrations, and the app. Only two ports are published, both on 127.0.0.1 (loopback):
@@ -19,6 +19,7 @@ Nothing else is reachable from outside and no secret is printed. Ready means the
   --no-email-confirm
                   sign-ups are confirmed at once. This is already the only mode: no mail server is reachable
                   from the instance, so the flag only says so out loud
+  --home-port    the local home loopback port (default: the first free one from 9443)
   --with-home     also start a local Open Dating home on the same private network (a PDS, a PLC directory,
                   the authority service and three fictional example profiles); the app keeps its members'
                   profiles there, never in its own database. Without it the app has no home.
@@ -29,13 +30,14 @@ down.sh removes it. Stop and remove one instance with: bash deploy/cherry-seed/d
 USAGE
 }
 
-name='Cherry Seed' port='' api_port='' app_id='' with_home=false look='' no_confirm=false
+name='Cherry Seed' port='' api_port='' home_port='' app_id='' with_home=false look='' no_confirm=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --name) name="${2:?--name needs a value}"; shift 2 ;;
     --port) port="${2:?--port needs a value}"; shift 2 ;;
     --api-port) api_port="${2:?--api-port needs a value}"; shift 2 ;;
+    --home-port) home_port="${2:?--home-port needs a value}"; shift 2 ;;
     --app-id) app_id="${2:?--app-id needs a value}"; shift 2 ;;
     --look) look="${2:?--look needs a value}"; shift 2 ;;
     --no-email-confirm) no_confirm=true; shift ;;
@@ -70,14 +72,21 @@ free_port() {
 claimed_ports() {
   local file
   for file in "${XDG_STATE_HOME:-$HOME/.local/state}"/cherry-seed/*/instance.env; do
-    [[ -e "$file" ]] && sed -n "s/^CS_\(APP\|API\|HOME\)_PORT='\(.*\)'$/\2/p" "$file"
+    [[ -e "$file" ]] || continue
+    sed -n "s/^CS_\(APP\|API\|HOME\)_PORT='\(.*\)'$/\2/p" "$file"
   done
 }
 
+claimed="$(claimed_ports)"
+port="${port:-$(free_port 3000 $claimed "$api_port" "$home_port")}"
+api_port="${api_port:-$(free_port 54321 $claimed "$port" "$home_port")}"
+home_args=()
+if [[ "$with_home" == true ]]; then
+  home_args=(--home-port "${home_port:-$(free_port 9443 $claimed "$port" "$api_port")}")
+fi
+
 state_dir="$("${lib[@]}" init --name "$name" \
-  --port "${port:-$(free_port 3000 $(claimed_ports))}" \
-  --api-port "${api_port:-$(free_port 54321 $(claimed_ports))}" \
-  $([[ "$with_home" == true ]] && echo --home-port "$(free_port 9443 $(claimed_ports))") \
+  --port "$port" --api-port "$api_port" "${home_args[@]}" \
   ${app_id:+--app-id "$app_id"} ${look:+--look "$look"} \
   $([[ "$no_confirm" == true ]] && echo --no-email-confirm) \
   $([[ "$with_home" == true ]] && echo --with-home))"
