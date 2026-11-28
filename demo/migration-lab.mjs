@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import fs from 'node:fs'
 import https from 'node:https'
 import { createRequire } from 'node:module'
@@ -8,7 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { profileAppRegistry } from '../deploy/authority-service/profile-directory.mjs'
-import { call, invite, registerRiver, xrpc } from './migration-startup.mjs'
+import { assertAdmissionDenied, call, invite, registerRiver, xrpc } from './migration-startup.mjs'
 
 // Isolated lab for tools/account-migration. Home A is the home a fictional member leaves, home B the one
 // she moves to. Every name is fictional and lives in a private PLC directory; the public one is never used.
@@ -16,9 +16,10 @@ const pdsPackage = fs.realpathSync('/app/services/pds/node_modules/@atproto/pds'
 const requirePds = createRequire(path.join(pdsPackage, 'package.json'))
 const loadSdk = name => import(pathToFileURL(requirePds.resolve(name)).href)
 const { P256Keypair } = await loadSdk('@atproto/crypto')
+const { SpaceRef } = await loadSdk('@atproto/syntax')
 const { jsonToLex } = await loadSdk('@atproto/lex-json')
 const {
-  CLIENT_ATTESTATION_TYP, createSpaceSigHeaders, encapsulate, formatMacRequest, RECORD_MAC_PROFILE, spaceHostAud, verifyRecord,
+  buildClientAttestation, createSpaceSigHeaders, encapsulate, formatMacRequest, RECORD_MAC_PROFILE, spaceHostAud, verifyRecord,
 } = await loadSdk('@atproto/space')
 const PROFILE = 'com.opendatingprotocol.profile'
 const LISTING = 'com.opendatingprotocol.listing'
@@ -96,11 +97,9 @@ const policyFor = home => ({
 })
 
 function clientAttestation(clientId, ownerDid) {
-  const now = Math.floor(Date.now() / 1000)
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
-  const header = encode({ typ: CLIENT_ATTESTATION_TYP, alg: 'ES256', kid })
-  const claims = encode({ iss: clientId, sub: clientId, aud: spaceHostAud(ownerDid), iat: now, exp: now + 60, jti: randomUUID() })
-  const input = `${header}.${claims}`
+  const { header, payload } = buildClientAttestation({ clientId, aud: spaceHostAud(ownerDid), kid })
+  const input = `${encode({ ...header, alg: 'ES256' })}.${encode(payload)}`
   const signature = sign('sha256', Buffer.from(input), { key: appKeys.privateKey, dsaEncoding: 'ieee-p1363' })
   return `${input}.${signature.toString('base64url')}`
 }
@@ -115,6 +114,7 @@ try {
   const created = await registerRiver(homes, PLC, { password, recoveryKey: recovery.did() })
   const did = created.did
   const space = `at://${did}/space/${SPACE_TYPE}/profile`
+  const spaceRef = SpaceRef.parse(space)
   const asRiver = created.accessJwt
   await call(xrpc(homes.a, 'com.atproto.space.createSpace'), { token: asRiver, body: { spaceType: SPACE_TYPE, skey: 'profile', policy: policyFor(homes.a) } })
   const upload = async (mime, bytes) => (await call(xrpc(homes.a, 'com.atproto.repo.uploadBlob'), { token: asRiver, headers: { 'content-type': mime }, body: bytes })).blob
@@ -125,7 +125,7 @@ try {
     people: [{ name: 'Example: River' }], images: [{ image: photo, kind: 'photo', alt: 'Fictional demo image' }],
     videos: [{ video, poster: photo, durationMs: 3000, alt: 'A moving test pattern with no people.' }],
   }
-  const listing = { $type: LISTING, profile: `${space}/${did}/${PROFILE}/self`, headline: 'Walks and quiet cafes.', status: 'on', timing: { kind: 'open' }, example: true }
+  const listing = { $type: LISTING, profile: spaceRef.recordUri(did, PROFILE, 'self').toString(), headline: 'Walks and quiet cafes.', status: 'on', timing: { kind: 'open' }, example: true }
   const records = [[PROFILE, 'self', profile], [LISTING, '3lnkwkpgsaa2x', listing]]
   for (const [collection, rkey, record] of records) {
     await call(xrpc(homes.a, 'com.atproto.space.putRecord'), { token: asRiver, body: { space, repo: did, collection, rkey, validate: false, record } })
@@ -224,18 +224,16 @@ try {
     body: { identifier: did, password: env.ODP_MIGRATE_DEST_PASSWORD },
   })
   const readerKey = await P256Keypair.create()
-  const authorizeRowan = async () => {
+  const rowanAuthorization = async () => {
     const delegation = await call(xrpc(homes.b, 'com.atproto.space.getDelegationToken', { space }), { token: rowan.accessJwt })
-    return call(xrpc(homes.b, 'com.atproto.space.authorizeSpaceSync'), {
-      body: {
-        space, credentialKey: readerKey.did(), delegationToken: delegation.token,
-        clientAttestation: clientAttestation(clientMetadata.b.client_id, did),
-      },
-    })
+    return {
+      space, credentialKey: readerKey.did(), delegationToken: delegation.token,
+      clientAttestation: clientAttestation(clientMetadata.b.client_id, did),
+    }
   }
-  await assert.rejects(authorizeRowan, /HTTP 400 SpaceNotFound/)
+  await assertAdmissionDenied(homes.b, await rowanAuthorization())
   await admitRowan(homes.b, owner.accessJwt)
-  const grant = await authorizeRowan()
+  const grant = await call(xrpc(homes.b, 'com.atproto.space.authorizeSpaceSync'), { body: await rowanAuthorization() })
   const readerHeaders = async () => (await createSpaceSigHeaders({
     authorization: `Atproto-Space-Credential ${grant.credential}`, audience: did, keypair: readerKey,
   })).headers
@@ -250,7 +248,7 @@ try {
     assert.equal(got.status, 200, `Rowan's read of ${collection}/${rkey}: ${got.bytes}`)
     const data = JSON.parse(got.bytes)
     await verifyRecord({ ...data, value: jsonToLex(data.value) }, {
-      ...mac, headers: got.headers, uri: `${space}/${did}/${collection}/${rkey}`,
+      ...mac, headers: got.headers, uri: spaceRef.recordUri(did, collection, rkey).toString(),
     })
     assert.deepEqual(data.value, record, `Rowan's read of ${collection}/${rkey}`)
   }

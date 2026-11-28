@@ -13,7 +13,12 @@ export async function call(url, { body, token, headers, method, raw } = {}) {
   if (raw) return { status: response.status, bytes, headers: response.headers }
   const text = bytes.toString('utf8')
   const data = text ? JSON.parse(text) : undefined
-  if (!response.ok) throw Object.assign(new Error(`${new URL(url).pathname}: HTTP ${response.status} ${data?.error ?? ''} ${data?.message ?? ''}`), { status: response.status })
+  if (!response.ok) {
+    throw Object.assign(
+      new Error(`${new URL(url).pathname}: HTTP ${response.status} ${data?.error ?? ''} ${data?.message ?? ''}`),
+      { status: response.status, code: data?.error },
+    )
+  }
   return data
 }
 export const xrpc = (home, nsid, query) => `${home.pds}/xrpc/${nsid}${query ? `?${new URLSearchParams(query)}` : ''}`
@@ -22,8 +27,14 @@ async function until(description, check, timeoutMs = 60_000) {
   const end = Date.now() + timeoutMs
   let last
   while (Date.now() < end) {
-    try { const value = await check(); if (value) return value } catch (error) { last = error }
-    await new Promise(resolve => setTimeout(resolve, 500))
+    try {
+      const value = await check()
+      if (value && Date.now() < end) return value
+    } catch (error) {
+      last = error
+    }
+    const remaining = end - Date.now()
+    if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.min(500, remaining)))
   }
   throw new Error(`Timed out waiting for ${description}${last ? `: ${last.message}` : ''}`)
 }
@@ -48,4 +59,11 @@ export async function registerRiver(homes, plc, { password, recoveryKey }, plcTi
   return call(xrpc(homes.a, 'com.atproto.server.createAccount'), {
     body: { handle: `river.${homes.a.hostname}`, email: 'river@example.test', password, inviteCode: await invite(homes.a), recoveryKey },
   })
+}
+
+export async function assertAdmissionDenied(home, body) {
+  await assert.rejects(
+    () => call(xrpc(home, 'com.atproto.space.authorizeSpaceSync'), { body }),
+    { status: 400, code: 'SpaceNotFound' },
+  )
 }

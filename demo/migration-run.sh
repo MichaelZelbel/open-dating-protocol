@@ -12,7 +12,7 @@ if [[ $# -ne 0 ]]; then
   exit 2
 fi
 
-for tool in docker openssl; do
+for tool in docker openssl awk; do
   command -v "$tool" >/dev/null || { echo "The account-migration lab requires $tool." >&2; exit 1; }
 done
 docker compose version >/dev/null
@@ -63,7 +63,20 @@ done <<< "$images"
   exit 1
 }
 
-"${compose[@]}" run --rm --no-deps --use-aliases --user "$run_user" scenario || {
+"${compose[@]}" run --rm --no-deps --use-aliases --user "$run_user" scenario | awk '
+  { print; fflush() }
+  /^  ok  Rowan can read / { member_verified = 1 }
+  /^      deactivated the account on the source$/ {
+    source_deactivated = 1
+    if (!member_verified) early_deactivation = 1
+  }
+  END {
+    if (early_deactivation || !source_deactivated) {
+      print "The lab must verify the admitted member before deactivating the source." > "/dev/stderr"
+      exit 1
+    }
+  }
+' || {
   echo 'Account-migration lab failed. Check the scenario error above.' >&2
   exit 1
 }

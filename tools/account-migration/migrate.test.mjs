@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { registerRiver } from '../../demo/migration-startup.mjs'
+import { assertAdmissionDenied, registerRiver } from '../../demo/migration-startup.mjs'
 import { buildConfig, destinationPolicy, hostDid, parseSpaceUri, plan, rotationKeyList, sameRecords, spaceKey, spaceUri } from './lib.mjs'
 
 const did = 'did:plc:abcdefghijklmnopqrstuvwx'
@@ -114,4 +114,40 @@ test('River’s signup never reaches either PDS after a PLC readiness timeout', 
   await assert.rejects(registerRiver(homes, plc, signup, 100), /Timed out waiting for private PLC to become ready: \/_health: HTTP 503/)
   assert.ok(requests.length > 0)
   assert.ok(requests.every(url => url === `${plc}/_health`))
+})
+
+const healthChecks = [
+  [`${plc}/_health`, 'private PLC to become ready'],
+  [`${homes.a.pds}/xrpc/_health`, 'a to start'],
+  [`${homes.b.pds}/xrpc/_health`, 'b to start'],
+]
+for (const [index, [url, description]] of healthChecks.entries()) {
+  test(`River’s signup stays blocked after late health for ${description}`, async t => {
+    let now = 0
+    const requests = []
+    t.mock.method(Date, 'now', () => now)
+    t.mock.method(globalThis, 'fetch', async request => {
+      requests.push(request)
+      if (request === url) now += 60_001
+      return request.endsWith('/_health') ? new Response(null) : Response.json({ spacesAlpha: true })
+    })
+
+    await assert.rejects(registerRiver(homes, plc, signup), new RegExp(`Timed out waiting for ${description}`))
+    assert.deepEqual(requests, healthChecks.slice(0, index + 1).map(([endpoint]) => endpoint))
+  })
+}
+
+test('Space admission denial requires the exact XRPC status and code', async t => {
+  let status = 400
+  let error = 'InvalidRequest'
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url, `${homes.b.pds}/xrpc/com.atproto.space.authorizeSpaceSync`)
+    return Response.json({ error, message: 'HTTP 400 SpaceNotFound' }, { status })
+  })
+
+  await assert.rejects(assertAdmissionDenied(homes.b, {}), /InvalidRequest/)
+  error = 'SpaceNotFound'
+  await assertAdmissionDenied(homes.b, {})
+  status = 503
+  await assert.rejects(assertAdmissionDenied(homes.b, {}), { code: 'ERR_ASSERTION' })
 })
