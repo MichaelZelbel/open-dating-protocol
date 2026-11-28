@@ -69,14 +69,13 @@ const signup = { password: 'fixture-password', recoveryKey: 'did:key:fixture' }
 
 test('River’s signup uses an invite only after the private PLC is ready', async t => {
   const requests = []
-  let probes = 0
+  const plcRedirectModes = []
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const pathname = new URL(url).pathname
     requests.push(pathname)
     if (url === `${plc}/_health`) {
-      assert.equal(options.redirect, 'error')
-      probes += 1
-      return new Response(null, { status: probes === 1 ? 503 : 200 })
+      plcRedirectModes.push(options.redirect)
+      return new Response(null, { status: plcRedirectModes.length === 1 ? 503 : 200 })
     }
     switch (pathname) {
       case '/xrpc/_health':
@@ -96,6 +95,7 @@ test('River’s signup uses an invite only after the private PLC is ready', asyn
   })
 
   assert.deepEqual(await registerRiver(homes, plc, signup), { did })
+  assert.deepEqual(plcRedirectModes, ['error', 'error'])
   assert.deepEqual(requests, [
     '/_health', '/_health',
     '/xrpc/_health', '/xrpc/_health',
@@ -108,8 +108,7 @@ test('River’s signup never reaches either PDS after a PLC readiness timeout', 
   const requests = []
   t.mock.method(globalThis, 'fetch', async url => {
     requests.push(url)
-    assert.equal(url, `${plc}/_health`)
-    return new Response(null, { status: 503 })
+    return url === `${plc}/_health` ? new Response(null, { status: 503 }) : Response.json({ spacesAlpha: true })
   })
 
   await assert.rejects(registerRiver(homes, plc, signup, 100), /Timed out waiting for private PLC to become ready: \/_health: HTTP 503/)
