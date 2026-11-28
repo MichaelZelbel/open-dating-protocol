@@ -12,8 +12,8 @@ on 16 November 2026 with two PDSs and a third authority inside an isolated Docke
 with a private PLC, and on 18 November 2026 it moved the first real account (the operator's
 own) from the public home to the Cherishly home, using the ad-hoc scripts that the tool
 replaces. The tool itself has so far been proven in a repeatable lab
-(`bash demo/migration-run.sh` from the repository root on Linux or WSL with Docker Compose,
-OpenSSL and host `awk`). It uses fictional accounts and a private PLC. In
+(`bash demo/migration-run.sh` from the repository root on Linux or WSL with Docker Compose
+and OpenSSL). It uses fictional accounts and a private PLC. In
 each run the account kept its DID, profile, image and MP4, the DID document changed to the
 new PDS and its signing/KEM keys, the destination was activated and the source deactivated.
 No synthetic public PLC identifiers were created.
@@ -25,24 +25,36 @@ version of this page put it before; on the real server that fails.
 
 ## Before export and cutover
 
-Sign in as the owner on the source PDS. For every Space being migrated, call
+Sign in as the owner on the source PDS and check each Space's policy with
+`com.atproto.space.getSpace`. For a memberspace policy, call
 `GET /xrpc/com.atproto.memberspace.listMembers` with the Space URI as `space`
-and the owner's bearer token. Save each returned member's DID and `read` and
-`write` flags in a private file. If the response includes a cursor, pass it as
-`cursor` on the next request and continue until no cursor is returned.
+and the owner's bearer token. Save each member's DID and `read` and `write`
+flags in a private file. Pass any returned cursor on the next request as
+`cursor` and continue until no cursor is returned. Personal Spaces use owner
+access. For a managed Space, confirm the destination managing party and how
+it will restore authorized access. Use the roster RPC only for memberspace.
 
-The tool's export stops if it finds archived policy state or writers besides
-the owner. If you get that refusal, confirm that the roster is complete and
-that you can restore the required access before retrying `export` or `run` with
-`--accept-state-loss`. The opt-in acknowledges that the tool does not transfer
-that state.
+Export stops if it finds archived policy state or writers besides the owner.
+Before retrying `export` or `run` with `--accept-state-loss`, confirm that
+you have captured the access state the tool cannot transfer and have a plan
+to restore it under that Space's policy.
 
-Before `run` or the identity switch, confirm that each destination Space will
-allowlist an app that can obtain a credential for an admitted member. Pass the
-destination app's client metadata URL with `--allowed-app`. A private policy
-without an admitted app, including one selected by `--allowed-app none`, cannot
-support the member verification in this procedure. Stop before moving identity
-if you cannot arrange the app and member access.
+Before `run` or the identity switch, confirm that each destination Space can
+support its intended readers. For admitted-member verification, arrange a
+member and an app allowlisted by the destination Space. A policy with no
+admitted app, including one selected by `--allowed-app none`, cannot support
+that check. Stop before moving identity if you cannot arrange the access
+needed for your Spaces.
+
+Pass each destination app's client metadata URL with a separate
+`--allowed-app` flag. The resulting list replaces the allowlist for **every**
+Space selected in that invocation. If Spaces need different lists, plan
+separate Space groups before switching identity. Export each group with its
+own `--export-dir` and `--space` selection while the source still serves the
+account. Create the destination account, switch identity and activate once
+using the primary export. Then use each group's export directory, Space
+selection and app list for separate `import-spaces` and `verify` calls. Confirm
+all groups and their intended readers before deactivating the source.
 
 ## Migration sequence
 
@@ -72,12 +84,13 @@ if you cannot arrange the app and member access.
    Uploading blobs before the STAR import allowed garbage collection to remove them.
    A policy that names apps names them by their address at the old home; give the
    new home's addresses instead of copying it.
-6. After import, restore existing member DIDs and their original read/write permissions
-   on the destination with `com.atproto.memberspace.putMembers` as the owner.
-   Verify the profile, listing and each image/video as the owner. Sign in as an
-   admitted member, obtain a fresh Space credential from the destination through an
-   app allowlisted there, and verify the same data with that credential. Only after
-   both checks pass, deactivate the source with `com.atproto.server.deactivateAccount`.
+6. Restore access according to each Space's policy. For memberspace, call
+   `com.atproto.memberspace.putMembers` as the owner to restore the saved member
+   DIDs and permissions. Verify the profile, listing and each image/video as
+   owner. For admitted-member access, sign in as that member, obtain a fresh
+   Space credential through a destination-allowlisted app, and verify the same
+   data with that credential. Deactivate the source with
+   `com.atproto.server.deactivateAccount` after all owner and reader checks pass.
 
 This is a migration procedure, not an automatic backup. The live ODP PDS has
 daily local backups, but an encrypted off-host restore has not been proven.

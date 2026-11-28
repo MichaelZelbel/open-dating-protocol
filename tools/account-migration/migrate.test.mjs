@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { closeSync, mkdtempSync, openSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { cutover } from '../../demo/migration-cutover.mjs'
 import { assertAdmissionDenied, registerRiver } from '../../demo/migration-startup.mjs'
 import { buildConfig, destinationPolicy, hostDid, parseSpaceUri, plan, rotationKeyList, sameRecords, spaceKey, spaceUri } from './lib.mjs'
 
@@ -160,20 +161,57 @@ test('Space admission denial requires the exact XRPC status and code', async t =
 
 const launcher = fileURLToPath(new URL('../../demo/migration-run.sh', import.meta.url))
 
-test('the launcher checks cutover milestones and preserves scenario failure', () => {
-  const member = 'ODP_MIGRATION: member-verified'
-  const source = 'ODP_MIGRATION: source-deactivated'
+test('cutover waits for the final member read and the launcher consumes its production milestones', async t => {
+  const record = { about: 'Fictional profile' }
+  const bytes = Buffer.from('fixture media')
+  const operations = []
+  const output = []
+  let failFinalRead = true
+  t.mock.method(console, 'log', line => output.push(line))
+  t.mock.method(globalThis, 'fetch', async request => {
+    const url = new URL(request)
+    const key = url.searchParams.get('rkey') ?? url.searchParams.get('cid')
+    operations.push(key)
+    if (key === 'mp4' && failFinalRead) return new Response(null, { status: 503 })
+    return url.pathname.endsWith('.getRecord') ? Response.json({ value: record }) : new Response(bytes)
+  })
+  const fixture = {
+    home: homes.b, did, space: spaceUri(did, 'member-profile'),
+    records: [['profile', 'self', record], ['listing', 'listing', record]],
+    blobs: [['png', bytes], ['mp4', bytes]],
+    readerHeaders: async () => ({}),
+    recordProof: async () => ({ acceptSignature: 'fixture-proof', verify: async () => {} }),
+    report: () => operations.push('member reads verified'),
+    deactivateSource: async () => operations.push('deactivate'),
+  }
+  const reads = ['self', 'listing', 'png', 'mp4']
+  await assert.rejects(cutover(fixture), /Rowan's read of blob mp4/)
+  assert.deepEqual(operations, reads)
+  assert.deepEqual(output, [])
+
+  failFinalRead = false
+  operations.length = 0
+  await cutover(fixture)
+  assert.deepEqual(operations, [...reads, 'member reads verified', 'deactivate'])
+  assert.equal(output.length, 2)
+  const [member, source] = output
   const cases = [
-    { name: 'ordered', output: [member, source], scenario: 0, launcher: 0 },
-    { name: 'failure after cutover', output: [member, source], scenario: 17, launcher: 17, error: /scenario error/ },
+    { name: 'ordered', output, scenario: 0, launcher: 0 },
+    { name: 'failure after cutover', output, scenario: 17, launcher: 17, error: /scenario error/ },
     { name: 'reversal', output: [source, member], scenario: 0, launcher: 1, error: /before deactivating/ },
     { name: 'missing source', output: [member], scenario: 0, launcher: 1, error: /without both cutover milestones/ },
     { name: 'startup failure', output: [], scenario: 19, launcher: 19, error: /scenario error/ },
+    ...(process.platform === 'linux' ? [
+      { name: 'stdout failure', output, scenario: 0, launcher: 1, fullOutput: true, error: /Could not write account-migration scenario output/ },
+    ] : []),
   ]
   const temp = mkdtempSync(join(tmpdir(), 'odp-migration-launcher-test-'))
   try {
     for (const expected of cases) {
-      const result = spawnSync('bash', ['-c', `
+      const full = expected.fullOutput ? openSync('/dev/full', 'w') : undefined
+      let result
+      try {
+        result = spawnSync('bash', ['-c', `
         docker() {
           case "$1 $2" in
             'info --format') echo rootless ;;
@@ -195,15 +233,18 @@ test('the launcher checks cutover milestones and preserves scenario failure', ()
         }
         export -f docker
         exec bash "$1"
-      `, 'launcher-test', launcher], {
-        encoding: 'utf8', timeout: 10_000,
-        env: { ...process.env, TMPDIR: temp, TEST_SCENARIO_OUTPUT: expected.output.join('\n'), TEST_SCENARIO_STATUS: String(expected.scenario) },
-      })
+        `, 'launcher-test', launcher], {
+          encoding: 'utf8', timeout: 10_000, stdio: ['ignore', full ?? 'pipe', 'pipe'],
+          env: { ...process.env, TMPDIR: temp, TEST_SCENARIO_OUTPUT: expected.output.join('\n'), TEST_SCENARIO_STATUS: String(expected.scenario) },
+        })
+      } finally {
+        if (full !== undefined) closeSync(full)
+      }
       assert.ifError(result.error)
       assert.equal(result.status, expected.launcher, `${expected.name}: ${result.stderr}`)
       if (expected.error) assert.match(result.stderr, expected.error, expected.name)
       else assert.equal(result.stderr, '', expected.name)
-      if (expected.scenario) assert.doesNotMatch(result.stderr, /cutover milestones|before deactivating/, expected.name)
+      if (expected.scenario || expected.fullOutput) assert.doesNotMatch(result.stderr, /cutover milestones|before deactivating/, expected.name)
     }
   } finally {
     rmSync(temp, { recursive: true, force: true })

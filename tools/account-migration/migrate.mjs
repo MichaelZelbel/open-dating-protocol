@@ -6,11 +6,13 @@ const usage = `Move an Open Dating Protocol account, with the same DID, to anoth
 
 Usage: node migrate.mjs <command> [options]
 
-Before export or run, capture every Space's source roster (DIDs and read/write flags)
-as owner. See docs/ACCOUNT-MIGRATION.md#before-export-and-cutover for pagination and
-when to retry with --accept-state-loss. Before run or switch-identity, confirm each
-destination Space will allowlist an app for admitted-member verification. Stop before
-switching if the destination policy will have no admitted app (including --allowed-app none).
+Before export or run, capture each memberspace roster (DIDs and read/write flags)
+as owner. For personal and managed Spaces, confirm policy-specific access instead.
+Before switching identity, confirm the destination access plan, including an
+allowlisted app and a member for any admitted-member check. --allowed-app none
+cannot support that check. Repeated --allowed-app flags apply to every selected
+Space. Plan separate export, import and verify groups before switching identity
+if Spaces need different app lists. See docs/ACCOUNT-MIGRATION.md.
 
 Commands
   plan              print what will happen, change nothing
@@ -18,8 +20,8 @@ Commands
   export | create-account | switch-identity | activate | import-spaces | verify
                     one step; each can be repeated
   deactivate-source switch the old account off after a clean owner verify
-                    First restore existing member DIDs and permissions, obtain a fresh
-                    credential through a destination-allowlisted app, and verify the
+                    For memberspace, first restore the member DIDs and permissions.
+                    For admitted-member access, obtain a fresh credential through a destination-allowlisted app, and verify the
                     destination profile, listing and media as an admitted member.
 
 Options

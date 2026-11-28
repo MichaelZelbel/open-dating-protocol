@@ -80,7 +80,7 @@ services:
       ODP_DEMO_ADMIN_B: ${ODP_DEMO_ADMIN_B:?Run demo/migration-run.sh}
     networks:
       default:
-        aliases: [pds-a.odp.test, pds-b.odp.test]
+        aliases: [pds-a.odp.test, pds-b.odp.test, accounts.pds-a.odp.test, accounts.pds-b.odp.test]
     volumes:
       - ..:/code:ro
       - *cert

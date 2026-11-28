@@ -21,11 +21,15 @@ node migrate.mjs plan --did did:plc:... --source https://old.example --dest http
 ```
 
 Before export or `run`, [capture the source membership roster](../../docs/ACCOUNT-MIGRATION.md#before-export-and-cutover)
-for every Space. If export refuses because it found archived policy state or additional writers,
-confirm the roster and restoration plan before retrying with `--accept-state-loss`.
-Confirm each destination Space will allowlist an app for the member check before running
-`run` or switching identity. Stop before switching if the destination policy will have no
-admitted app, whether selected with `--allowed-app none` or retained from a private source.
+for each memberspace Space and check the access prerequisites for personal and managed Spaces.
+If export refuses because it found archived policy state or additional writers,
+confirm the access restoration plan before retrying with `--accept-state-loss`.
+Before switching identity, confirm the destination can serve each Space's
+intended readers. For an admitted-member check, arrange a destination-allowlisted
+app and a member. `--allowed-app none` cannot support that check. Repeated
+`--allowed-app` values replace the allowlist for every selected Space in one
+invocation. Before switching identity, plan separate export, import and verify
+groups for Spaces that need different lists (see the guide above).
 
 Replace `plan` with `run` and supply the destination `--handle` and `--email` to do everything
 up to and including the owner's `verify`. Keep the private export, roster and state file
@@ -48,7 +52,8 @@ Each step can also be run alone, and a step can be repeated after an interruptio
 6. `verify` (as owner): every record identical to the export, every blob byte for byte, anonymous reads of a private
    blob refused, the policy as expected, the identity pointing at the destination.
 
-After import, restore the existing member DIDs and their original read/write permissions
+After import, restore access according to the Space policy. For memberspace,
+restore the existing member DIDs and their original read/write permissions
 on the destination as the owner with `com.atproto.memberspace.putMembers`. Obtain a fresh
 Space credential as an admitted member through a destination-allowlisted app and use it
 to verify the profile, listing and each image/video on the destination. After both the
@@ -75,6 +80,6 @@ Confirm access as an admitted member before deactivating the source.
 ## Test
 
 `node --test` here runs the unit tests. The end-to-end lab, `bash demo/migration-run.sh` from the repository
-root (Linux or WSL with Docker Compose, OpenSSL and host `awk`), starts two homes and a private PLC in a network with no outbound access, moves a
+root (Linux or WSL with Docker Compose and OpenSSL), starts two homes and a private PLC in a network with no outbound access, moves a
 fictional member with a photo and a video, proves that the Space cannot be created before activation, and checks
 everything above. It never touches the public PLC.

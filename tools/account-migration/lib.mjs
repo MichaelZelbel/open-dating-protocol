@@ -194,7 +194,7 @@ async function refuseUnmovableSpaceState(bytes, config, space) {
   const archive = await readSpaceMetaStar((async function* () { yield new Uint8Array(bytes) })())
   const others = archive.writers.filter(writer => writer.did !== config.did)
   if ((archive.policyState.length || others.length) && !config.acceptStateLoss) {
-    throw new Error(`${space.uri} has ${archive.policyState.length} policy-state entries and ${others.length} writer(s) besides the owner (for example a member list). This tool cannot move them, and the readers they admit would lose access. Capture their source DIDs and read/write permissions before retrying with --accept-state-loss, then re-admit them on the new home.`)
+    throw new Error(`${space.uri} has ${archive.policyState.length} policy-state entries and ${others.length} writer(s) besides the owner (for example a member list). This tool cannot move them, and the readers they admit would lose access. Capture the required access state and confirm how to restore it under this Space policy before retrying with --accept-state-loss.`)
   }
 }
 
@@ -453,16 +453,17 @@ export function plan(config) {
     `Account ${config.did}`,
     `  from ${config.source} to ${config.dest} (identity directory ${config.plcUrl})`,
     `  spaces: ${config.spaces.map(space => space.uri).join(', ')}`,
-    'Before export: capture each source Space roster as owner (DIDs and read/write flags). See docs/ACCOUNT-MIGRATION.md#before-export-and-cutover.',
-    'If export refuses archived policy state or other writers, confirm the roster and restoration plan before retrying with --accept-state-loss.',
-    'Before switching identity: confirm each destination Space will allowlist an app for the member check. Stop if it will have no admitted app, including with --allowed-app none.',
+    'Before export: capture each memberspace roster as owner (DIDs and read/write flags). Check access requirements for personal and managed Spaces under their own policies. See docs/ACCOUNT-MIGRATION.md#before-export-and-cutover.',
+    'If export refuses archived policy state or other writers, confirm the access state and restoration plan before retrying with --accept-state-loss.',
+    'Before switching identity: arrange policy-appropriate reader access, including a member and a destination-allowlisted app for admitted-member verification.',
+    '--allowed-app replaces the list for every selected Space. Plan separate export, import and verify groups before switching identity if their lists differ.',
     '1. export        read the public repository, each Space, its blobs and records from the source',
     '2. create-account  make the same-DID account on the destination (deactivated) and import the public repository',
     '3. switch-identity sign one identity update with your recovery key so the DID points at the destination',
     '4. activate      activate the destination account (a Space cannot be created before this)',
     '5. import-spaces create each Space with its policy, import its private records, upload its blobs',
     '6. verify        compare everything on the destination with the export as owner',
-    'After import, restore existing member DIDs and permissions on the destination.',
+    'After import, restore access under each Space policy, including existing member DIDs and permissions for memberspace.',
     'Obtain a fresh credential through a destination-allowlisted app and verify the profile, listing and media as an admitted member.',
     'After both verifications pass, run deactivate-source yourself.',
   ].join('\n')
