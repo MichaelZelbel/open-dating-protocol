@@ -112,6 +112,14 @@ try {
   fs.cpSync('/code/tools/account-migration', tool, { recursive: true, filter: file => !file.split(path.sep).includes('node_modules') })
   linkSdk(tool, ['crypto', 'space'])
   await startRouting()
+  await until('private PLC to become ready', async () => {
+    const response = await fetch(`${PLC}/_health`, {
+      redirect: 'error', signal: AbortSignal.timeout(2_000),
+    })
+    await response.body?.cancel()
+    if (!response.ok) throw new Error(`/_health: HTTP ${response.status}`)
+    return true
+  })
   for (const home of Object.values(homes)) await until(`${home.id} to start`, async () => (await fetch(xrpc(home, '_health'))).ok)
   assert.equal((await call(xrpc(homes.a, 'com.atproto.server.describeServer'))).spacesAlpha, true)
   assert.equal((await call(xrpc(homes.b, 'com.atproto.server.describeServer'))).spacesAlpha, true)
