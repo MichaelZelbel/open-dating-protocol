@@ -110,7 +110,7 @@ export function renderEnv(values) {
 
 export function parseEnv(text) {
   return Object.fromEntries(
-    text.split('\n').filter(Boolean).map((line) => {
+    text.split(/\r?\n/).filter((line) => line.trim() && !/^\s*#/.test(line)).map((line) => {
       const match = /^([A-Z][A-Z0-9_]*)='(.*)'$/s.exec(line)
       if (!match) throw new Error('The instance env file is not in the expected format')
       return [match[1], match[2]]
@@ -223,6 +223,10 @@ function options(argv) {
 // `node lib.mjs init <options>` creates the instance's env file unless it exists; it prints only the state directory.
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
+    if (process.argv[2] === 'setting-keys') {
+      console.log(Object.keys(readInstance(process.argv[3])).join('\n'))
+      process.exit(0)
+    }
     if (process.argv[2] === 'endpoints') {
       const [, , , dir, format] = process.argv
       const values = readInstance(dir)

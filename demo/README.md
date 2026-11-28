@@ -49,6 +49,9 @@ XDG_STATE_HOME="$HOME/.local/state/demo-b" bash demo/run.sh --stop
 ```
 
 The ownership record lives under `odp-demo/` in that state root. If cleanup fails, run `--stop` again.
+If an earlier development revision (for example `3f1eda9`) started the demo or left cleanup pending
+with a three-field ownership record, run `bash demo/run.sh --stop` from that starting revision with
+the original `XDG_STATE_HOME` and Docker daemon before starting a demo on this revision.
 Before upgrading an already-running demo that uses the old temporary marker, stop it with the old
 launcher, the original `TMPDIR`, and the original Docker daemon.
 

@@ -96,11 +96,39 @@ docker_engine() {
   printf '%s\n' "$identity"
 }
 
+pin_docker_connection() {
+  local context config
+  context="$(docker context show)" && [[ -n "$context" ]] || return 1
+  if [[ "$context" != default ]]; then
+    canonical_path config -m -- "${DOCKER_CONFIG:-$HOME/.docker}" || return 1
+    # Give Docker a private copy of the selected context, including its TLS material.
+    private_directory "$docker_config" || return 1
+    if [[ -f "$config/config.json" ]]; then
+      (umask 077; cat "$config/config.json" > "$docker_config/config.json") || return 1
+    fi
+    if [[ -d "$config/cli-plugins" ]]; then
+      ln -s -- "$config/cli-plugins" "$docker_config/cli-plugins" || return 1
+    fi
+    docker context export "$context" - |
+      DOCKER_CONFIG="$docker_config" docker context import "$context" - >/dev/null || return 1
+    unset DOCKER_HOST
+    export DOCKER_CONFIG="$docker_config"
+  fi
+  export DOCKER_CONTEXT="$context"
+}
+
+cleanup_docker_connection() {
+  local code="$1"
+  if [[ -n "$docker_config" ]]; then rm -rf -- "$docker_config" || code=1; fi
+  exit "$code"
+}
+
 remove_run() {
   remove_projects && rm -rf -- "$work" || return 1
   if [[ "$keep" == true || "$stop" == true ]]; then rm -f -- "$keep_record"; fi
 }
 
+docker_config=
 if [[ "$keep" == true || "$stop" == true ]]; then
   for tool in flock realpath stat; do
     command -v "$tool" >/dev/null || { echo "Keeping or stopping the demo requires $tool." >&2; exit 1; }
@@ -112,10 +140,6 @@ if [[ "$keep" == true || "$stop" == true ]]; then
   exec {state_lock}<"$keep_dir"
   flock --exclusive "$state_lock"
   keep_record="$keep_dir/run"
-  if [[ -z "${DOCKER_HOST:-}" && -z "${DOCKER_CONTEXT:-}" ]]; then
-    DOCKER_CONTEXT="$(docker context show)"
-    export DOCKER_CONTEXT
-  fi
   if [[ "$stop" == true ]]; then
     if read_keep_record "$keep_record" "$user_state"; then
       :
@@ -126,21 +150,31 @@ if [[ "$keep" == true || "$stop" == true ]]; then
       echo "Invalid kept demo record: $keep_record" >&2
       exit 1
     fi
+  else
+    printf -v stop_command 'XDG_STATE_HOME=%q bash demo/run.sh --stop' "$user_state"
+    [[ ! -e "$keep_record" && ! -L "$keep_record" ]] || {
+      printf 'A kept demo is already running or needs cleanup. Run: %s\n' "$stop_command" >&2
+      exit 1
+    }
+  fi
+  trap 'cleanup_docker_connection "$?"' EXIT
+  docker_config="$keep_dir/docker-connection"
+  rm -rf -- "$docker_config"
+  pin_docker_connection || {
+    echo 'Could not pin the selected Docker connection.' >&2
+    exit 1
+  }
+  if [[ "$stop" == true ]]; then
     remove_run || { echo 'The kept demo could not be removed completely; run --stop again.' >&2; exit 1; }
     exit 0
   fi
-  printf -v stop_command 'XDG_STATE_HOME=%q bash demo/run.sh --stop' "$user_state"
-  [[ ! -e "$keep_record" && ! -L "$keep_record" ]] || {
-    printf 'A kept demo is already running or needs cleanup. Run: %s\n' "$stop_command" >&2
-    exit 1
-  }
 fi
 
 cleanup() {
   local code=$? pid
   trap - EXIT
   for pid in "${instance_pids[@]}"; do wait "$pid" || true; done
-  if [[ "$code" == 0 && "$kept_ready" == true ]]; then exit 0; fi
+  if [[ "$code" == 0 && "$kept_ready" == true ]]; then cleanup_docker_connection 0; fi
   if [[ "$provisioning" == true ]]; then
     if [[ "$cleanup_failed" == false ]]; then remove_run || code=1; fi
   else
@@ -153,7 +187,7 @@ cleanup() {
       fi
     fi
   fi
-  exit "$code"
+  cleanup_docker_connection "$code"
 }
 instance_pids=()
 kept_ready=false cleanup_failed=false provisioning=false work_acquired=false scratch_record=
@@ -205,16 +239,23 @@ instance_project() { echo "$project-$(slug_of "$1")"; }
 export XDG_STATE_HOME="$ODP_DEMO_STATE_DIR"
 # The kept demo swaps the lab's override for its own (kept-instance.yaml).
 instance_files=(--file "$root/instance.override.yaml")
-instance_compose() {
-  local slug state
+instance_compose() (
+  local slug state key keys
   slug="$(slug_of "$1")"
   state="$ODP_DEMO_STATE_DIR/cherry-seed/$slug"
+  keys="$(node "$seed/lib.mjs" setting-keys "$state")" || return 1
   # Compose gives exported values precedence over the generated instance env file.
-  CS_STATE_DIR="$state" env -u CS_APP_PORT -u CS_API_PORT -u CS_HOME_PORT \
-    -u CS_APP_URL -u CS_API_URL -u CS_HOMES -u CS_PROFILE_HOMES -u CS_SLUG \
-    docker compose --progress quiet --project-name "$(instance_project "$1")" --file "$seed/compose.yaml" \
+  for key in $keys; do unset "$key"; done
+  # Home settings may not be present in the file until the scenario has created the homes.
+  while IFS= read -r key; do
+    case "$key" in
+      CS_APP_IMAGE_TAG|CS_FUNCTIONS_SUPABASE_URL) ;;
+      CS_*) unset "$key" ;;
+    esac
+  done < <(compgen -e)
+  CS_STATE_DIR="$state" docker compose --progress quiet --project-name "$(instance_project "$1")" --file "$seed/compose.yaml" \
     "${instance_files[@]}" --env-file "$state/instance.env" "${@:2}"
-}
+)
 export CS_FUNCTIONS_SUPABASE_URL=https://supabase.test:8443
 export CS_APP_IMAGE_TAG
 # The app image is built from the exported app and the files beside it (deploy/cherry-seed/app-image).

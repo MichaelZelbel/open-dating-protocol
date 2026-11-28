@@ -21,6 +21,28 @@ class DemoKeepTests(unittest.TestCase):
         docker = self.scratch / 'docker'
         docker.write_text('''#!/usr/bin/env bash
 echo "$*" >> "$DOCKER_LOG"
+if [[ "$1 $2" == 'context show' ]]; then printf '%s\n' "${SELECTED_CONTEXT:-default}"; exit 0; fi
+if [[ "$1 $2" == 'context export' ]]; then printf 'endpoint-and-tls'; exit 0; fi
+if [[ "$1 $2" == 'context import' ]]; then
+  cat > "$DOCKER_CONFIG/snapshot"
+  exit "${IMPORT_STATUS:-0}"
+fi
+if [[ -n "$CONTEXT_RACE" && "$1" != compose ]]; then
+  endpoint=original
+  if [[ "$DOCKER_CONTEXT" != default &&
+    "$(cat "${DOCKER_CONFIG:-/nonexistent}/snapshot" 2>/dev/null)" != endpoint-and-tls &&
+    -e "$TMPDIR/rebound" ]]; then endpoint=wrong; fi
+  if [[ "$1" == info ]]; then
+    touch "$TMPDIR/rebound"
+  elif [[ "$endpoint" == wrong ]]; then
+    touch "$TMPDIR/queried-wrong"
+    exit 0
+  elif [[ "$1 $2" == 'ps --all' && -e "$TMPDIR/owned" && "$*" == *"project=$EXISTING_PROJECT" ]]; then
+    echo owned
+  elif [[ "$1" == rm && "${@: -1}" == owned ]]; then
+    rm "$TMPDIR/owned"
+  fi
+fi
 if [[ "$1" == info && "$*" == *'{{.ID}}'* ]]; then
   printf '%s' "$ENGINE_ID"
   exit "${ENGINE_STATUS:-0}"
@@ -41,13 +63,15 @@ if [[ "$GATE_STARTUP" == true ]]; then
   fi
   if [[ "$1" == ps ]]; then echo abc123; fi
 fi
-if [[ "$1" == ps && -n "$EXISTING_PROJECT" && "$*" == *"project=$EXISTING_PROJECT" ]]; then echo abc123; fi
+if [[ -z "$CONTEXT_RACE" && "$1" == ps && -n "$EXISTING_PROJECT" && "$*" == *"project=$EXISTING_PROJECT" ]]; then echo abc123; fi
 exit 0
 ''', encoding='utf-8')
         docker.chmod(0o755)
         self.env = {**os.environ, 'PATH': f'{self.scratch}:{os.environ["PATH"]}', 'TMPDIR': str(self.scratch),
                     'DOCKER_LOG': str(self.log), 'EXISTING_PROJECT': '', 'GATE_STARTUP': 'false', 'ENGINE_ID': 'original-engine', 'FAILED_LIST': '',
-                    'EXISTING_VOLUME': '', 'XDG_CACHE_HOME': str(self.scratch / 'cache')}
+                    'EXISTING_VOLUME': '', 'XDG_CACHE_HOME': str(self.scratch / 'cache'),
+                    'CONTEXT_RACE': '', 'DOCKER_HOST': '', 'DOCKER_CONTEXT': '',
+                    'DOCKER_CONFIG': str(self.scratch / 'docker-config')}
 
     def state_env(self, name):
         return {**self.env, 'XDG_STATE_HOME': str(self.scratch / name)}
@@ -148,11 +172,38 @@ exit 0
         self.assertEqual(self.run_demo('a', '--stop').returncode, 0)
 
     def test_keep_refuses_unidentified_daemon_before_acquisition(self):
-        result = self.run_demo('a', '--keep', ENGINE_ID='')
+        result = self.run_demo('a', '--keep', ENGINE_ID='', SELECTED_CONTEXT='named')
         self.assertEqual(result.returncode, 1)
         self.assertIn('Could not identify', result.stderr)
         self.assertFalse(list(self.scratch.glob('odp-two-homes.*')))
         self.assertFalse(list((self.scratch / 'a/odp-demo').glob('run*')))
+        self.assertFalse((self.scratch / 'a/odp-demo/docker-connection').exists())
+
+    def test_stop_uses_the_validated_connection_after_context_changes(self):
+        for index, (selected, explicit) in enumerate([('default', ''), ('named', ''), ('named', 'named')]):
+            with self.subTest(selected=selected, explicit=explicit):
+                name = f'state-{index}'
+                record, project, work = self.make_record(name, f'abc00000000{index}')
+                (self.scratch / 'rebound').unlink(missing_ok=True)
+                (self.scratch / 'owned').touch()
+                result = self.run_demo(name, '--stop', CONTEXT_RACE='yes', SELECTED_CONTEXT=selected,
+                                       DOCKER_CONTEXT=explicit, EXISTING_PROJECT=project)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((self.scratch / 'queried-wrong').exists())
+                self.assertFalse((self.scratch / 'owned').exists())
+                self.assertFalse(record.exists())
+                self.assertFalse(work.exists())
+                self.assertFalse((record.parent / 'docker-connection').exists())
+
+    def test_stop_retains_record_when_context_snapshot_fails(self):
+        record, _, work = self.make_record('a', 'abc000000001')
+        result = self.run_demo('a', '--stop', SELECTED_CONTEXT='named', IMPORT_STATUS='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Could not pin', result.stderr)
+        self.assertTrue(record.is_file())
+        self.assertTrue(work.is_dir())
+        self.assertFalse((record.parent / 'docker-connection').exists())
+        self.assertNotIn('ps ', self.log.read_text())
 
     def test_stop_accepts_setgid_private_state_directory(self):
         state = self.scratch / 'a'

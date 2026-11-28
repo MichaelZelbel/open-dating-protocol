@@ -32,7 +32,8 @@ def resources(project, *kind):
 
 def record(state):
     result = subprocess.check_output([
-        'bash', '-c', 'source "$1"; read_keep_record "$2/odp-demo/run" "$2" && printf "%s\\0" "$project" "$work"',
+        'bash', '-c', 'source "$1"; canonical_path state -m -- "$2" && '
+        'read_keep_record "$state/odp-demo/run" "$state" && printf "%s\\0" "$project" "$work"',
         'bash', str(ROOT / 'demo/keep-record.sh'), state,
     ], timeout=15)
     project, work, _ = result.split(b'\0')
@@ -180,7 +181,10 @@ def start_runs(scratch, plans, overlap, runs, *, default=False):
                'PATH': f'{bin_dir}:{os.environ["PATH"]}',
                'CS_APP_PORT': '31001', 'CS_API_PORT': '55001', 'CS_HOME_PORT': '9551',
                'CS_APP_URL': 'http://localhost:31001', 'CS_API_URL': 'http://localhost:55001',
-               'CS_HOMES': '{}', 'CS_PROFILE_HOMES': '{}', 'CS_SLUG': 'wrong-instance'}
+               'CS_HOMES': '{}', 'CS_PROFILE_HOMES': '{}', 'CS_SLUG': 'wrong-instance',
+               **dict.fromkeys(('ANON_KEY', 'CS_APP_ID', 'CS_APP_JWK', 'CS_FEED_TOKEN', 'CS_LAB_MODE',
+                                'CS_LOOK', 'CS_MANAGED_KEY', 'CS_NAME', 'CS_WEBHOOK_TOKEN', 'JWT_SECRET',
+                                'POSTGRES_PASSWORD', 'SERVICE_ROLE_KEY'), 'wrong-setting')}
         if default:
             env['DEMO_TEST_DEFAULT'] = '1'
         log = scratch / f'{name}.log'
@@ -331,9 +335,11 @@ def run_default(scratch):
             project_file = scratch / 'project'
             if project_file.exists():
                 project = project_file.read_text()
-                for suffix in ('', '-home', *(f'-{slug}' for slug in SLUGS)):
-                    label = f'com.docker.compose.project={project}{suffix}'
+                labels = [f'com.docker.compose.project={project}{suffix}'
+                          for suffix in ('', '-home', *(f'-{slug}' for slug in SLUGS))]
+                for label in labels:
                     remove_labelled(attempt, label, ('ps', '--all'), ('rm', '--force', '--volumes'))
+                for label in labels:
                     remove_labelled(attempt, label, ('network', 'ls'), ('network', 'rm'))
                     remove_labelled(attempt, label, ('volume', 'ls'), ('volume', 'rm'))
 
@@ -367,7 +373,11 @@ def check_tcp_readiness(scratch):
             assert time.monotonic() < deadline, docker('logs', name)
             time.sleep(0.25)
         docker('exec', name, 'pg_isready', '-U', 'plc', '-d', 'plc')
-        assert subprocess.run(['docker', 'exec', name, *healthcheck], timeout=10).returncode != 0
+        probe = subprocess.run(['docker', 'exec', name, *healthcheck], timeout=10, capture_output=True, text=True)
+        assert probe.returncode == 2, (
+            f'Expected pg_isready status 2 (no response), got {probe.returncode}: '
+            f'{probe.stdout}{probe.stderr}'
+        )
         docker('exec', name, 'touch', '/tmp/enable-tcp')
         deadline = time.monotonic() + 60
         while subprocess.run(['docker', 'exec', name, *healthcheck], timeout=10).returncode != 0:

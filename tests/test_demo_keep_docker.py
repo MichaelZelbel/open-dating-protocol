@@ -1,3 +1,7 @@
+import json
+import signal
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -56,6 +60,79 @@ class DemoKeepDockerTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 driver.check_urls(log, expected)
         opener.assert_not_called()
+
+    def test_default_fallback_removes_all_apps_before_the_lab_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp)
+            project = 'odp-two-homes-abc000000001'
+            (scratch / 'project').write_text(project)
+            log = scratch / 'default.log'
+            log.write_text('launcher was killed')
+            attached = {f'{project}-{slug}' for slug in driver.SLUGS}
+            remaining_networks = {'lab-network'}
+
+            def start(_scratch, _plans, _overlap, runs, *, default):
+                proc = unittest.mock.Mock()
+                proc.wait.return_value = -signal.SIGKILL
+                runs.append((proc, {}, log))
+
+            def docker(*args):
+                if '--filter' in args:
+                    name = args[-1].split('=')[-1]
+                    if args[0] == 'ps' and name in attached:
+                        return name
+                    if args[:2] == ('network', 'ls') and name == project:
+                        return '\n'.join(remaining_networks)
+                elif args[0] == 'rm':
+                    attached.remove(args[-1])
+                elif args[:2] == ('network', 'rm'):
+                    if attached:
+                        raise RuntimeError('apps still attached')
+                    remaining_networks.remove(args[-1])
+                return ''
+
+            with (patch.object(driver, 'start_runs', side_effect=start),
+                  patch.object(driver, 'cleanup_launcher'),
+                  patch.object(driver, 'docker', side_effect=docker)):
+                with self.assertRaisesRegex(AssertionError, 'launcher was killed'):
+                    driver.run_default(scratch)
+            self.assertFalse(attached or remaining_networks)
+
+    def test_readiness_requires_postgres_no_response_before_tcp(self):
+        for status in (0, 2, 125):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                config = {'services': {'pg': {'healthcheck': {'test': ['CMD', 'pg_isready']},
+                                              'environment': {}, 'image': 'postgres'}}}
+                checks = [subprocess.CompletedProcess([], code, 'probe output', 'exec diagnostic')
+                          for code in (0, status, 0)]
+                with (patch.object(driver.subprocess, 'check_output', return_value=json.dumps(config)),
+                      patch.object(driver.subprocess, 'run', side_effect=checks),
+                      patch.object(driver, 'docker', return_value='') as docker,
+                      patch('builtins.print')):
+                    if status == 2:
+                        driver.check_tcp_readiness(Path(tmp))
+                        self.assertTrue(any('touch' in call.args for call in docker.call_args_list))
+                    else:
+                        with self.assertRaisesRegex(AssertionError, f'got {status}:.*exec diagnostic'):
+                            driver.check_tcp_readiness(Path(tmp))
+                        self.assertFalse(any('touch' in call.args for call in docker.call_args_list))
+
+    def test_record_query_accepts_symlink_to_state_written_by_launcher(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp).resolve()
+            state = scratch / 'state'
+            record = state / 'odp-demo/run'
+            record.parent.mkdir(parents=True)
+            alias = scratch / 'state-link'
+            alias.symlink_to(state, target_is_directory=True)
+            project = 'odp-two-homes-abc000000001'
+            work = scratch / 'odp-two-homes.abc000000001'
+            work.mkdir()
+            subprocess.run(['bash', '-c', 'source "$1"; shift; write_keep_record "$@"',
+                            'bash', driver.ROOT / 'demo/keep-record.sh', record, state, project, work, 'engine'],
+                           check=True, timeout=15)
+            for spelling in (state, alias):
+                self.assertEqual(driver.record(spelling), (project, str(work)))
 
 
 if __name__ == '__main__':

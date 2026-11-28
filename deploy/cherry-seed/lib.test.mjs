@@ -182,6 +182,7 @@ test('production takes the mail account from ODP_SMTP_URL and refuses it on the 
 test('endpoint projections use the instance env codec without exposing other settings', () => {
   withState((dir) => {
     const settings = readInstance(dir)
+    fs.appendFileSync(path.join(dir, 'instance.env'), "# My local instance\n  # Reserved ports\r\n  \n")
     const result = cli(['endpoints', dir])
     assert.equal(result.status, 0, result.stderr)
     assert.deepEqual(JSON.parse(result.stdout), {
@@ -190,6 +191,9 @@ test('endpoint projections use the instance env codec without exposing other set
     })
     assert.equal(cli(['endpoints', dir, 'ports']).stdout, '3000\n54321\n9443\n')
     assert.equal(cli(['endpoints', dir, 'app-url']).stdout.trim(), settings.CS_APP_URL)
+    assert.deepEqual(cli(['setting-keys', dir]).stdout.trim().split('\n'), Object.keys(settings))
+    fs.appendFileSync(path.join(dir, 'instance.env'), "CS_APP_PORT='0'\n")
+    assert.match(cli(['endpoints', dir, 'ports']).stderr, /CS_APP_PORT must be a port/)
     fs.appendFileSync(path.join(dir, 'instance.env'), "invalid=setting\n")
     assert.match(cli(['endpoints', dir, 'ports']).stderr, /expected format/)
   })
