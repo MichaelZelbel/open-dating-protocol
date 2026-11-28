@@ -50,32 +50,37 @@ const readState = (container) => JSON.parse(psql(container, `select jsonb_build_
 const rowsOf = (container, table, where) => JSON.parse(psql(container, `select coalesce(jsonb_agg(to_jsonb(t)), '[]') from ${table} t where ${where};`))
 
 // Writes the columns a table lets one write (not generated ones), so the copy fits any auth schema version.
-const insert = (container, table, row) => psql(container, `
+const insert = (table, row) => `
   do ${'$$'} declare cols text; begin
     select string_agg(quote_ident(column_name), ',') into cols from information_schema.columns
       where table_schema || '.' || table_name = '${table}' and is_generated = 'NEVER';
     execute format('insert into ${table} (%1$s) select %1$s from jsonb_populate_record(null::${table}, %2$L::jsonb) on conflict do nothing', cols, ${quoted(JSON.stringify(row))});
-  end ${'$$'};`)
+  end ${'$$'};`
 
+// One transaction per instance, so a member is never known there with a sign-in but no identity.
 function copy(containers, { from, to, userId, part }) {
   const read = (table, where) => rowsOf(containers[from], table, where)
+  const rows = []
   if (part === 'all') {
-    for (const row of read('auth.users', `id = '${userId}'`)) insert(containers[to], 'auth.users', row)
-    for (const row of read('auth.identities', `user_id = '${userId}'`)) insert(containers[to], 'auth.identities', row)
+    for (const row of read('auth.users', `id = '${userId}'`)) rows.push(['auth.users', row])
+    for (const row of read('auth.identities', `user_id = '${userId}'`)) rows.push(['auth.identities', row])
   }
-  for (const row of read('public.odp_managed_accounts', `user_id = '${userId}' and did is not null`)) insert(containers[to], 'public.odp_managed_accounts', row)
+  for (const row of read('public.odp_managed_accounts', `user_id = '${userId}' and did is not null`)) rows.push(['public.odp_managed_accounts', row])
+  psql(containers[to], `begin;\n${rows.map(([table, row]) => insert(table, row)).join('\n')}\ncommit;`)
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const containers = process.argv.slice(2).map(containerOf)
   if (containers.length < 2 || containers.some((container) => !container)) throw new Error('Each instance needs a running database')
   for (;;) {
-    try {
-      for (const job of copiesNeeded(containers.map(readState))) {
+    let jobs = []
+    try { jobs = copiesNeeded(containers.map(readState)) } catch (error) { console.error(`bridge round failed: ${error.message}`) }
+    for (const job of jobs) {
+      try {
         copy(containers, job)
         console.log(`copied ${job.part} of ${job.userId} from instance ${job.from} to ${job.to}`)
-      }
-    } catch (error) { console.error(`bridge round failed: ${error.message}`) }
+      } catch (error) { console.error(`bridge could not copy ${job.part} of ${job.userId} from instance ${job.from} to ${job.to}: ${error.message}`) }
+    }
     await new Promise((resolve) => setTimeout(resolve, INTERVAL_MS))
   }
 }
