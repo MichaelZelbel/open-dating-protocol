@@ -36,12 +36,7 @@ slug_of() { instance_field "$1" 1; }
 remove_projects() {
   local code=0 name ids instance kind
   local -a names=("$project" "$project-home")
-  if [[ "$keep" == true || "$stop" == true ]]; then
-    [[ "$(docker_engine)" == "$engine" ]] || {
-      echo 'Use the same Docker daemon that started the kept demo.' >&2
-      return 1
-    }
-  fi
+  check_docker_engine || return 1
   for instance in "${instances[@]}"; do names+=("$project-$(slug_of "$instance")"); done
   for name in "${names[@]}"; do
     if ids="$(project_resources "$name" ps --all)"; then
@@ -69,6 +64,7 @@ remove_projects() {
       fi
     done
   done
+  check_docker_engine || code=1
   return "$code"
 }
 
@@ -96,30 +92,52 @@ docker_engine() {
   printf '%s\n' "$identity"
 }
 
+check_docker_engine() {
+  if [[ "$keep" == true || "$stop" == true ]]; then
+    local identity
+    if ! identity="$(docker_engine)" || [[ "$identity" != "$engine" ]]; then
+      echo 'Use the same Docker daemon that started the kept demo.' >&2
+      return 1
+    fi
+  fi
+}
+
+reap_docker_connection() {
+  if [[ -d "$connection_dir" && ! -L "$connection_dir" && -O "$connection_dir" &&
+    -f "$connection_dir/owned" && ! -L "$connection_dir/owned" ]]; then
+    # Keep the ownership marker until all context material is gone.
+    rm -rf -- "$connection_dir/config" &&
+      rm -- "$connection_dir/owned" &&
+      rmdir -- "$connection_dir"
+  fi
+}
+
 pin_docker_connection() {
-  local context config
+  local context config snapshot
   context="$(docker context show)" && [[ -n "$context" ]] || return 1
   if [[ "$context" != default ]]; then
     canonical_path config -m -- "${DOCKER_CONFIG:-$HOME/.docker}" || return 1
-    # Give Docker a private copy of the selected context, including its TLS material.
-    private_directory "$docker_config" || return 1
+    snapshot="$connection_dir/config"
+    (umask 077; mkdir -- "$connection_dir" &&
+      : > "$connection_dir/owned" && mkdir -- "$snapshot") || return 1
+    docker context export "$context" - |
+      DOCKER_CONFIG="$snapshot" docker context import "$context" - >/dev/null || return 1
+    # Registry settings and CLI plugins stay in the caller's config.
     if [[ -f "$config/config.json" ]]; then
-      (umask 077; cat "$config/config.json" > "$docker_config/config.json") || return 1
+      ln -s -- "$config/config.json" "$snapshot/config.json" || return 1
     fi
     if [[ -d "$config/cli-plugins" ]]; then
-      ln -s -- "$config/cli-plugins" "$docker_config/cli-plugins" || return 1
+      ln -s -- "$config/cli-plugins" "$snapshot/cli-plugins" || return 1
     fi
-    docker context export "$context" - |
-      DOCKER_CONFIG="$docker_config" docker context import "$context" - >/dev/null || return 1
     unset DOCKER_HOST
-    export DOCKER_CONFIG="$docker_config"
+    export DOCKER_CONFIG="$snapshot"
   fi
   export DOCKER_CONTEXT="$context"
 }
 
 cleanup_docker_connection() {
   local code="$1"
-  if [[ -n "$docker_config" ]]; then rm -rf -- "$docker_config" || code=1; fi
+  if [[ -n "$connection_dir" ]]; then reap_docker_connection || code=1; fi
   exit "$code"
 }
 
@@ -128,7 +146,7 @@ remove_run() {
   if [[ "$keep" == true || "$stop" == true ]]; then rm -f -- "$keep_record"; fi
 }
 
-docker_config=
+connection_dir=
 if [[ "$keep" == true || "$stop" == true ]]; then
   for tool in flock realpath stat; do
     command -v "$tool" >/dev/null || { echo "Keeping or stopping the demo requires $tool." >&2; exit 1; }
@@ -139,6 +157,8 @@ if [[ "$keep" == true || "$stop" == true ]]; then
   # Lock the directory inode, which remains in place across starts and stops.
   exec {state_lock}<"$keep_dir"
   flock --exclusive "$state_lock"
+  connection_dir="$keep_dir/docker-connection"
+  reap_docker_connection
   keep_record="$keep_dir/run"
   if [[ "$stop" == true ]]; then
     if read_keep_record "$keep_record" "$user_state"; then
@@ -158,8 +178,6 @@ if [[ "$keep" == true || "$stop" == true ]]; then
     }
   fi
   trap 'cleanup_docker_connection "$?"' EXIT
-  docker_config="$keep_dir/docker-connection"
-  rm -rf -- "$docker_config"
   pin_docker_connection || {
     echo 'Could not pin the selected Docker connection.' >&2
     exit 1
@@ -459,12 +477,37 @@ take_port() {
   claimed+=("$taken")
 }
 
+standalone_ports() (
+  unset CS_APP_PORT CS_API_PORT CS_HOME_PORT
+  # Render only the claims so unrelated settings and secrets stay out of the projection.
+  model="$(docker compose --project-name odp-port-claims --env-file "$1" --file - config --format json <<'YAML'
+services:
+  claims:
+    image: scratch
+    environment:
+      - CS_APP_PORT
+      - CS_API_PORT
+      - CS_HOME_PORT
+YAML
+)" || return 1
+  node --input-type=module -e '
+    import { readFileSync } from "node:fs"
+    import { pathToFileURL } from "node:url"
+    const { validatePort } = await import(pathToFileURL(process.argv[2]))
+    const { CS_APP_PORT, CS_API_PORT, CS_HOME_PORT } =
+      JSON.parse(readFileSync(0, "utf8")).services.claims.environment
+    const ports = [validatePort(CS_APP_PORT, "CS_APP_PORT"), validatePort(CS_API_PORT, "CS_API_PORT")]
+    if (CS_HOME_PORT != null) ports.push(validatePort(CS_HOME_PORT, "CS_HOME_PORT"))
+    console.log(ports.join("\n"))
+  ' - "$seed/lib.mjs" <<< "$model"
+)
+
 configure_kept() {
   local instance slug state file ports port
   claimed=("${rejected_ports[@]}")
   for file in "$user_state"/cherry-seed/*/instance.env; do
     [[ -e "$file" ]] || continue
-    ports="$(node "$seed/lib.mjs" endpoints "${file%/*}" ports)" || return 1
+    ports="$(standalone_ports "$file")" || return 1
     while IFS= read -r port; do claimed+=("$port"); done <<< "$ports"
   done
   take_port 9443 || return 1

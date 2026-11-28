@@ -48,7 +48,10 @@ XDG_STATE_HOME="$HOME/.local/state/demo-a" bash demo/run.sh --stop
 XDG_STATE_HOME="$HOME/.local/state/demo-b" bash demo/run.sh --stop
 ```
 
-The ownership record lives under `odp-demo/` in that state root. If cleanup fails, run `--stop` again.
+The ownership record lives under `odp-demo/` in that state root. Teardown checks the Docker
+daemon identity before and after removing resources. If cleanup fails, run `--stop` again.
+If a start was interrupted before creating its run record, `--stop` clears any owned Docker
+context snapshot before reporting that there is no kept demo.
 If an earlier development revision (for example `3f1eda9`) started the demo or left cleanup pending
 with a three-field ownership record, run `bash demo/run.sh --stop` from that starting revision with
 the original `XDG_STATE_HOME` and Docker daemon before starting a demo on this revision.
