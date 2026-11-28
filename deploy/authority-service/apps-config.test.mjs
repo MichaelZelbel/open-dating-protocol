@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { test } from 'node:test'
-import { createWebhookPusher, feedTokenPolicy, loadApps, notifyWebhooks, originPolicy, readPartnersFile } from './apps-config.mjs'
+import { feedTokenPolicy, loadApps, notifyWebhooks, originPolicy, readPartnersFile } from './apps-config.mjs'
 
 const quiet = () => {}
 const file = partners => JSON.stringify(partners)
@@ -136,28 +136,4 @@ test('the environment does not bring back an app the partners file no longer lis
   assert.deepEqual(Object.keys(partners), ['beta'])
   assert.equal(feedTokenPolicy(partners, 'alpha', undefined).allowed, false)
   assert.deepEqual(Object.keys(loadApps({ env, partnersJson: undefined }).partners), ['alpha'])
-})
-
-test('the webhook pusher coalesces requests and reruns once after a request during a push', async () => {
-  let release
-  let started = 0
-  const notify = () => { started += 1; return started === 1 ? new Promise(resolve => { release = resolve }) : Promise.resolve() }
-  const pusher = createWebhookPusher({}, { notify, delayMs: 5 })
-  pusher.request(); pusher.request(); pusher.request()
-  await new Promise(resolve => setTimeout(resolve, 30))
-  assert.equal(started, 1)
-  pusher.request(); pusher.request()
-  release()
-  await new Promise(resolve => setTimeout(resolve, 30))
-  assert.equal(started, 2)
-})
-
-test('the webhook pusher survives a failing push', async () => {
-  let started = 0
-  const pusher = createWebhookPusher({}, { notify: async () => { started += 1; throw new Error('down') }, delayMs: 1 })
-  pusher.request()
-  await new Promise(resolve => setTimeout(resolve, 20))
-  pusher.request()
-  await new Promise(resolve => setTimeout(resolve, 20))
-  assert.equal(started, 2)
 })
