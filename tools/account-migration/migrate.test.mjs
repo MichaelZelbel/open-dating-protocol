@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { assertAdmissionDenied, registerRiver } from '../../demo/migration-startup.mjs'
 import { buildConfig, destinationPolicy, hostDid, parseSpaceUri, plan, rotationKeyList, sameRecords, spaceKey, spaceUri } from './lib.mjs'
 
@@ -150,4 +155,57 @@ test('Space admission denial requires the exact XRPC status and code', async t =
   await assertAdmissionDenied(homes.b, {})
   status = 503
   await assert.rejects(assertAdmissionDenied(homes.b, {}), { code: 'ERR_ASSERTION' })
+})
+
+
+const launcher = fileURLToPath(new URL('../../demo/migration-run.sh', import.meta.url))
+
+test('the launcher checks cutover milestones and preserves scenario failure', () => {
+  const member = 'ODP_MIGRATION: member-verified'
+  const source = 'ODP_MIGRATION: source-deactivated'
+  const cases = [
+    { name: 'ordered', output: [member, source], scenario: 0, launcher: 0 },
+    { name: 'failure after cutover', output: [member, source], scenario: 17, launcher: 17, error: /scenario error/ },
+    { name: 'reversal', output: [source, member], scenario: 0, launcher: 1, error: /before deactivating/ },
+    { name: 'missing source', output: [member], scenario: 0, launcher: 1, error: /without both cutover milestones/ },
+    { name: 'startup failure', output: [], scenario: 19, launcher: 19, error: /scenario error/ },
+  ]
+  const temp = mkdtempSync(join(tmpdir(), 'odp-migration-launcher-test-'))
+  try {
+    for (const expected of cases) {
+      const result = spawnSync('bash', ['-c', `
+        docker() {
+          case "$1 $2" in
+            'info --format') echo rootless ;;
+            'compose version'|'image inspect') ;;
+            'network inspect') echo true ;;
+            'compose --progress')
+              case "\${8}" in
+                config) echo pinned-test-image ;;
+                up|down) ;;
+                run)
+                  printf 'Changed human-readable progress text\n%s\n' "$TEST_SCENARIO_OUTPUT"
+                  return "$TEST_SCENARIO_STATUS"
+                  ;;
+                *) return 99 ;;
+              esac
+              ;;
+            *) return 99 ;;
+          esac
+        }
+        export -f docker
+        exec bash "$1"
+      `, 'launcher-test', launcher], {
+        encoding: 'utf8', timeout: 10_000,
+        env: { ...process.env, TMPDIR: temp, TEST_SCENARIO_OUTPUT: expected.output.join('\n'), TEST_SCENARIO_STATUS: String(expected.scenario) },
+      })
+      assert.ifError(result.error)
+      assert.equal(result.status, expected.launcher, `${expected.name}: ${result.stderr}`)
+      if (expected.error) assert.match(result.stderr, expected.error, expected.name)
+      else assert.equal(result.stderr, '', expected.name)
+      if (expected.scenario) assert.doesNotMatch(result.stderr, /cutover milestones|before deactivating/, expected.name)
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
 })

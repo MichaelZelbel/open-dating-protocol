@@ -19,7 +19,7 @@ const { P256Keypair } = await loadSdk('@atproto/crypto')
 const { SpaceRef } = await loadSdk('@atproto/syntax')
 const { jsonToLex } = await loadSdk('@atproto/lex-json')
 const {
-  buildClientAttestation, createSpaceSigHeaders, encapsulate, formatMacRequest, RECORD_MAC_PROFILE, spaceHostAud, verifyRecord,
+  createClientAttestation, createSpaceSigHeaders, encapsulate, formatMacRequest, RECORD_MAC_PROFILE, spaceHostAud, verifyRecord,
 } = await loadSdk('@atproto/space')
 const PROFILE = 'com.opendatingprotocol.profile'
 const LISTING = 'com.opendatingprotocol.listing'
@@ -96,12 +96,9 @@ const policyFor = home => ({
   $type: 'com.atproto.memberspace.policy', publicRead: false, publicWrite: false, allowedApps: [clientMetadata[home.id].client_id],
 })
 
-function clientAttestation(clientId, ownerDid) {
-  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
-  const { header, payload } = buildClientAttestation({ clientId, aud: spaceHostAud(ownerDid), kid })
-  const input = `${encode({ ...header, alg: 'ES256' })}.${encode(payload)}`
-  const signature = sign('sha256', Buffer.from(input), { key: appKeys.privateKey, dsaEncoding: 'ieee-p1363' })
-  return `${input}.${signature.toString('base64url')}`
+const appSigner = {
+  jwtAlg: 'ES256',
+  sign: bytes => sign('sha256', bytes, { key: appKeys.privateKey, dsaEncoding: 'ieee-p1363' }),
 }
 
 try {
@@ -113,8 +110,8 @@ try {
   const password = randomBytes(24).toString('base64url')
   const created = await registerRiver(homes, PLC, { password, recoveryKey: recovery.did() })
   const did = created.did
-  const space = `at://${did}/space/${SPACE_TYPE}/profile`
-  const spaceRef = SpaceRef.parse(space)
+  const spaceRef = new SpaceRef(did, SPACE_TYPE, 'profile')
+  const space = spaceRef.toString()
   const asRiver = created.accessJwt
   await call(xrpc(homes.a, 'com.atproto.space.createSpace'), { token: asRiver, body: { spaceType: SPACE_TYPE, skey: 'profile', policy: policyFor(homes.a) } })
   const upload = async (mime, bytes) => (await call(xrpc(homes.a, 'com.atproto.repo.uploadBlob'), { token: asRiver, headers: { 'content-type': mime }, body: bytes })).blob
@@ -164,6 +161,7 @@ try {
   const mustSucceed = async (command, extra, extraEnv) => {
     const result = await migrate(command, extra, extraEnv)
     assert.equal(result.status, 0, `${command} failed: ${result.stderr}`)
+    if (command === 'deactivate-source') console.log('ODP_MIGRATION: source-deactivated')
     return result
   }
   const apps = ['--allowed-app', clientMetadata.b.client_id]
@@ -192,7 +190,7 @@ try {
   assert.notEqual(noApps.status, 0)
   assert.match(noApps.stderr, /--allowed-app/)
   pass('a Space policy that names apps is not copied unless the operator says which apps the new home admits')
-  const wrongSpace = await migrate('import-spaces', [...apps, '--space', `at://${did}/space/${SPACE_TYPE}/other`])
+  const wrongSpace = await migrate('import-spaces', [...apps, '--space', new SpaceRef(did, SPACE_TYPE, 'other').toString()])
   assert.notEqual(wrongSpace.status, 0)
   assert.match(wrongSpace.stderr, /not in the export/)
   pass('a Space that was not exported cannot be imported from the folder of another Space')
@@ -228,7 +226,9 @@ try {
     const delegation = await call(xrpc(homes.b, 'com.atproto.space.getDelegationToken', { space }), { token: rowan.accessJwt })
     return {
       space, credentialKey: readerKey.did(), delegationToken: delegation.token,
-      clientAttestation: clientAttestation(clientMetadata.b.client_id, did),
+      clientAttestation: await createClientAttestation({
+        clientId: clientMetadata.b.client_id, aud: spaceHostAud(did), kid, keypair: appSigner,
+      }),
     }
   }
   await assertAdmissionDenied(homes.b, await rowanAuthorization())
@@ -261,6 +261,8 @@ try {
     assert.deepEqual(got.bytes, bytes, `Rowan's bytes for blob ${cid}`)
   }
   pass('Rowan can read River’s unchanged profile, listing, PNG and MP4 after readmission on home B')
+
+  console.log('ODP_MIGRATION: member-verified')
 
   step('7. Only now the old account is switched off')
   await mustSucceed('deactivate-source')

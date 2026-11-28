@@ -63,20 +63,30 @@ done <<< "$images"
   exit 1
 }
 
-"${compose[@]}" run --rm --no-deps --use-aliases --user "$run_user" scenario | awk '
+if "${compose[@]}" run --rm --no-deps --use-aliases --user "$run_user" scenario | awk '
   { print; fflush() }
-  /^  ok  Rowan can read / { member_verified = 1 }
-  /^      deactivated the account on the source$/ {
+  $0 == "ODP_MIGRATION: member-verified" { member_verified = 1 }
+  $0 == "ODP_MIGRATION: source-deactivated" {
     source_deactivated = 1
     if (!member_verified) early_deactivation = 1
   }
   END {
-    if (early_deactivation || !source_deactivated) {
-      print "The lab must verify the admitted member before deactivating the source." > "/dev/stderr"
-      exit 1
-    }
+    if (early_deactivation) exit 2
+    if (!source_deactivated) exit 3
   }
-' || {
-  echo 'Account-migration lab failed. Check the scenario error above.' >&2
+'; then
+  exit 0
+else
+  statuses=("${PIPESTATUS[@]}")
+  if [[ ${statuses[1]} == 2 ]]; then
+    echo 'The lab must verify the admitted member before deactivating the source.' >&2
+  fi
+  if [[ ${statuses[0]} != 0 ]]; then
+    echo 'Account-migration lab failed. Check the scenario error above.' >&2
+    exit "${statuses[0]}"
+  fi
+  if [[ ${statuses[1]} == 3 ]]; then
+    echo 'The lab exited successfully without both cutover milestones.' >&2
+  fi
   exit 1
-}
+fi
