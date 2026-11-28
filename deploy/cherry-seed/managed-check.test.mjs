@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -69,6 +69,8 @@ test('exact marker and event fields separate overlapping requests with the same 
   assert.match(formatFailure(failure, { kong: kong('service'), functions: dispatch }), /origin=upstream of Kong \(finer attribution unavailable\)/)
   assert.match(formatFailure(failure, { kong: kong('service', 500), functions }), /origin=unknown \(Kong status disagrees\)/)
   assert.match(formatFailure(failure, noEvidence), /origin=unknown; Kong=\[evidence-unavailable\]; functions=\[evidence-unavailable\]/)
+  assert.match(formatFailure(failure, { kong: kong('exit'), functions: [], incomplete: { kong: true } }),
+    /origin=unknown \(Kong evidence incomplete\)/)
   assert.match(formatFailure(failure, { ...noEvidence, incomplete: { kong: true } }),
     /Kong=\[evidence-unavailable, collection-incomplete\]/)
 })
@@ -84,8 +86,8 @@ test('transport failure prints fixed evidence when the project has no containers
   assert.doesNotMatch(result.failure, /auth-sentinel/)
 })
 
-for (const mode of ['noisy', 'delayed', 'interrupted']) {
-  test(`collector preserves matching events with ${mode} Docker reads`, async (t) => {
+for (const mode of ['noisy', 'delayed', 'replay', 'interrupted', 'overflow', 'stall', 'failed-lookup', 'ambiguous-lookup']) {
+  test(`collector preserves matching events with ${mode} Docker reads`, { timeout: 8_000 }, async (t) => {
     const scratch = mkdtempSync(join(tmpdir(), 'cherry-seed-check-'))
     const fixture = join(scratch, 'request.json')
     const script = fileURLToPath(new URL('./managed-check-docker.fixture.mjs', import.meta.url))
@@ -105,10 +107,21 @@ for (const mode of ['noisy', 'delayed', 'interrupted']) {
       writeFileSync(fixture, JSON.stringify({ id, time, mode }))
       return Response.json({ error: knownError }, { status: 503 })
     }, 'cherry-seed-collector-fixture')
-    assert.match(failure, /HTTP 503;.*origin=managed worker;/)
+    const complete = ['noisy', 'delayed', 'replay'].includes(mode)
+    const missing = ['failed-lookup', 'ambiguous-lookup'].includes(mode)
+    const origin = complete ? 'managed worker' : 'upstream of Kong (functions evidence incomplete)'
+    assert.ok(failure.includes(`origin=${origin};`), failure)
     assert.ok(failure.includes(`Kong=[${time} service 503]`))
-    assert.ok(failure.includes(`functions=[${time} entered, ${time} worker 503`))
-    assert.equal(failure.includes('collection-incomplete'), mode === 'interrupted')
+    const functions = missing ? 'evidence-unavailable' : `${time} entered, ${time} worker 503`
+    assert.ok(failure.includes(`functions=[${functions}`))
+    assert.equal(failure.includes('collection-incomplete'), !complete)
+    assert.doesNotMatch(failure, /dispatch-error/)
+    if (mode === 'delayed') {
+      assert.match(readFileSync(fixture + '.kong', 'utf8'), /^withheld\nemitted\n/)
+    }
+    if (mode === 'replay') {
+      assert.match(readFileSync(fixture + '.functions', 'utf8'), /^interrupted\ncomplete\n/)
+    }
     assert.doesNotMatch(failure, /profile-sentinel/)
   })
 }

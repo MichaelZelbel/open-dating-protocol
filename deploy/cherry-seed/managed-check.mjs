@@ -88,13 +88,15 @@ function readLogs(container, since, timeout, visit) {
   })
 }
 
-function origin(status, kong, functions) {
+function origin(status, { kong, functions, incomplete = {} }) {
+  if (incomplete.kong) return 'unknown (Kong evidence incomplete)'
   if (kong.length !== 1) {
     return functions.length ? 'unknown (functions observed, gateway attribution unavailable)' : 'unknown'
   }
   const [gateway] = kong
   if (status && gateway.status !== status) return 'unknown (Kong status disagrees)'
   if (gateway.stage !== 'service') return 'Kong'
+  if (incomplete.functions) return 'upstream of Kong (functions evidence incomplete)'
   const outcomes = functions.filter(({ stage }) => stage !== 'entered')
   if (outcomes.length === 1) {
     const [outcome] = outcomes
@@ -104,7 +106,8 @@ function origin(status, kong, functions) {
   return 'upstream of Kong (finer attribution unavailable)'
 }
 
-export function formatFailure({ id, time, status, signature }, { kong, functions, incomplete = {} }) {
+export function formatFailure({ id, time, status, signature }, collected) {
+  const { kong, functions, incomplete = {} } = collected
   const evidence = (events, partial) => {
     const fields = events.map(({ time, stage, status }) =>
       [time, stage, status].filter((part) => part !== undefined).join(' '))
@@ -112,32 +115,41 @@ export function formatFailure({ id, time, status, signature }, { kong, functions
     if (partial) fields.push('collection-incomplete')
     return fields.join(', ')
   }
-  return `owner-session at ${time}; HTTP ${status ?? 'unavailable'}; signature=${signature}; request-id=${id}; origin=${origin(status, kong, functions)}; Kong=[${evidence(kong, incomplete.kong)}]; functions=[${evidence(functions, incomplete.functions)}]`
+  return `owner-session at ${time}; HTTP ${status ?? 'unavailable'}; signature=${signature}; request-id=${id}; origin=${origin(status, collected)}; Kong=[${evidence(kong, incomplete.kong)}]; functions=[${evidence(functions, incomplete.functions)}]`
 }
 
 async function collectEvents(project, id, start, status) {
   const deadline = performance.now() + 2_000
   const since = new Date(start - 1_000).toISOString()
   const evidence = { kong: [], functions: [], incomplete: {} }
-  const services = await Promise.all(['kong', 'functions'].map(async (service) => {
-    try {
-      const { stdout } = await docker('docker', ['ps', '-a', '--filter', `label=com.docker.compose.project=${project}`,
-        '--filter', `label=com.docker.compose.service=${service}`, '--format', '{{.ID}}'],
-      { timeout: Math.floor(deadline - performance.now()), maxBuffer: 4096, killSignal: 'SIGKILL' })
-      const container = stdout.trim()
-      if (/^[a-f0-9]{12,64}$/.test(container)) return { service, container, seen: new Set() }
-    } catch {
-      // Docker errors can contain local configuration.
-    }
+  const services = ['kong', 'functions'].map((service) => ({
+    service, container: undefined, seen: new Set(), truncated: false,
   }))
-  const available = services.filter(Boolean)
-  if (!available.length) return evidence
-
   while (performance.now() < deadline) {
-    await Promise.all(available.map(async ({ service, container, seen }) => {
+    await Promise.all(services.map(async (source) => {
+      const { service, seen } = source
+      if (source.container === undefined) {
+        evidence.incomplete[service] = true
+        const timeout = Math.floor(deadline - performance.now())
+        if (timeout <= 0) return
+        try {
+          const { stdout } = await docker('docker', ['ps', '-a', '--filter', `label=com.docker.compose.project=${project}`,
+            '--filter', `label=com.docker.compose.service=${service}`, '--format', '{{.ID}}'],
+          { timeout, maxBuffer: 4096, killSignal: 'SIGKILL' })
+          const container = stdout.trim()
+          if (container && !/^[a-f0-9]{12,64}$/.test(container)) return
+          source.container = container
+          evidence.incomplete[service] = Boolean(container)
+        } catch {
+          // Docker errors can contain local configuration. Retry without exposing the error.
+          return
+        }
+      }
+      // A complete Kong snapshot with a terminal event needs no replay while functions catch up.
+      if (service === 'kong' && !evidence.incomplete.kong && evidence.kong.length > 0) return
       const timeout = Math.floor(deadline - performance.now())
-      if (timeout <= 0) return
-      let truncated = false
+      if (!source.container || timeout <= 0) return
+      const { container } = source
       const complete = await readLogs(container, since, timeout, (line) => {
         const event = projectEvent(service, line, id)
         if (!event) return
@@ -145,15 +157,17 @@ async function collectEvents(project, id, start, status) {
         const key = JSON.stringify(event)
         if (seen.has(key)) return
         if (seen.size >= 16) {
-          truncated = true
+          source.truncated = true
           return
         }
         seen.add(key)
         evidence[service].push(event)
       })
-      evidence.incomplete[service] = !complete || truncated
+      evidence.incomplete[service] = !complete || source.truncated
     }))
-    if (['Kong', 'managed worker', 'functions dispatch'].includes(origin(status, evidence.kong, evidence.functions))) break
+    if (['Kong', 'managed worker', 'functions dispatch'].includes(origin(status, evidence))) break
+    if (services.every(({ container }) => container === '')) break
+    if (!evidence.incomplete.kong && evidence.kong.length && services.some(({ truncated }) => truncated)) break
     const remaining = deadline - performance.now()
     if (remaining > 0) await delay(Math.min(100, remaining))
   }

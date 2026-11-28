@@ -3,12 +3,12 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readInstance, stateDir } from './lib.mjs'
 
 const repo = join(import.meta.dirname, '..', '..')
-const scratch = mkdtempSync(join(tmpdir(), 'cherry-seed-runtime-'))
+// Both worker and state directories are interpolated into short Compose bind mounts.
+const scratch = mkdtempSync('/tmp/cherry-seed-runtime-')
 const checkout = join(scratch, 'checkout')
 const worker = join(scratch, 'worker')
 const name = `check-fixture-${randomBytes(5).toString('hex')}`
@@ -59,6 +59,8 @@ function verifyFailure(status, signature, origin, gateway, functions) {
 
 let worktreeAdded = false
 let instanceStarted = false
+console.log(`Fixture instance: ${name} (project ${project})`)
+console.log(`Fixture scratch: ${scratch}`)
 try {
   run('git', ['worktree', 'add', '--detach', checkout, 'HEAD'], { cwd: repo })
   worktreeAdded = true
@@ -115,11 +117,23 @@ try {
 
   run('docker', ['stop', functions])
   verifyFailure(503, 'other-json', 'Kong', 'exit 503', 'evidence-unavailable')
+} catch (error) {
+  console.error(error)
+  process.exitCode = 1
 } finally {
-  try {
-    if (instanceStarted) run('bash', ['deploy/cherry-seed/down.sh', '--name', name], { stdio: 'inherit' })
-  } finally {
-    if (worktreeAdded) run('git', ['worktree', 'remove', '--force', checkout], { cwd: repo })
-    rmSync(scratch, { recursive: true, force: true })
+  const cleanup = [
+    ...(instanceStarted ? [['remove the fixture instance', () =>
+      run('bash', ['deploy/cherry-seed/down.sh', '--name', name], { stdio: 'inherit' })]] : []),
+    ...(worktreeAdded ? [['remove the fixture worktree', () =>
+      run('git', ['worktree', 'remove', '--force', checkout], { cwd: repo })]] : []),
+    ['remove the fixture scratch directory', () => rmSync(scratch, { recursive: true, force: true })],
+  ]
+  for (const [operation, remove] of cleanup) {
+    try {
+      remove()
+    } catch {
+      console.error(`Could not ${operation}. See the fixture paths above and the README recovery commands.`)
+      process.exitCode = 1
+    }
   }
 }

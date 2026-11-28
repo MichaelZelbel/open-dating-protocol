@@ -71,8 +71,11 @@ If an owner-session request fails, its failure line shows UTC time, HTTP status 
 signature and the request ID. When matching events agree, the line identifies whether Kong generated the response, the functions
 dispatcher failed, or the managed worker returned it. `upstream of Kong` means Kong proxied the response but
 the functions events do not establish which component produced it. `unknown` means the Kong evidence is missing,
-ambiguous, or disagrees with the HTTP status. Missing events are marked `evidence-unavailable`, and interrupted
-log reads are marked `collection-incomplete`. The line omits credentials, authorization headers, and profile payloads.
+ambiguous, incomplete, or disagrees with the HTTP status. Missing events are marked `evidence-unavailable`.
+Failed container lookups, interrupted log reads, and more than 16 matching records from a service can leave that
+service marked `collection-incomplete`. The check retries recoverable reads within its two-second budget and
+shows retained records. Kong attribution requires complete Kong evidence. Worker and dispatcher attribution
+also require complete functions evidence. The line omits credentials, authorization headers, and profile payloads.
 
 Start the instance with the `up.sh --with-home` command above from this revision to enable both service events.
 To refresh an older local instance while retaining its data, run `down.sh --keep-data` with the same `--name`, then
@@ -129,4 +132,17 @@ To bump: choose a Supabase commit, copy the same files, reapply the gateway and 
 write the digests into `compose.yaml`, and run the standalone smoke check and teardown above. From a checkout
 with the pin changes committed, run `node deploy/cherry-seed/managed-check.runtime.mjs`. This starts and removes
 a disposable local-home project and runs the documented check against controlled worker, dispatcher, and gateway
-failures. It also probes requests that should produce no diagnostic events. The PDS base digest lives in `deploy/pds-patched/Dockerfile`; bump it there, re-check `patch-pds.mjs`, then write the new tag printed by `deploy/pds-patched/build.sh` into the `&pds-image` line of `compose.yaml`.
+failures. It also probes requests that should produce no diagnostic events.
+
+The fixture prints its instance name and scratch directory before startup. If you cancel it with Ctrl-C or
+teardown fails, wait for the fixture command to exit, then use those two printed values from the original checkout:
+
+```sh
+name='<printed fixture instance name>'
+scratch='<printed fixture scratch directory>'
+XDG_STATE_HOME="$scratch/state" bash deploy/cherry-seed/down.sh --name "$name"
+git worktree remove --force "$scratch/checkout"  # if still listed by git worktree list
+rm -rf -- "$scratch"
+```
+
+The PDS base digest lives in `deploy/pds-patched/Dockerfile`; bump it there, re-check `patch-pds.mjs`, then write the new tag printed by `deploy/pds-patched/build.sh` into the `&pds-image` line of `compose.yaml`.
