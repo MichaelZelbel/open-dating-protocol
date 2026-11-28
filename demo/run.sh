@@ -405,12 +405,17 @@ configure_kept() {
   export KEPT_HOME_PORT="$home_port"
 }
 
+kept_home_logs() {
+  "${kept_home[@]}" logs --tail 40 home pds >&2 || true
+}
+
 start_kept_home() {
   local diagnostic
   echo 'Starting the shared home...'
   if ! { "${kept_home[@]}" up --detach --wait pg &&
     "${kept_home[@]}" up --detach --wait --wait-timeout 900 home; }; then
     echo 'The shared home did not become ready.' >&2
+    kept_home_logs
     return 1
   fi
   if diagnostic="$("${kept_home[@]}" up --detach --wait home-edge 2>&1)"; then
@@ -419,6 +424,7 @@ start_kept_home() {
     printf '%s\n' "$diagnostic" >&2
     echo 'The shared home is not reachable from a browser.' >&2
     if record_bind_conflict "$home_port" "$diagnostic"; then return 2; fi
+    kept_home_logs
     return 1
   fi
 }
@@ -447,6 +453,7 @@ provision_kept() {
     { cat "$seed/db/lab-samples.sql" && echo "$sample_sql"; } |
       instance_compose "$instance" exec -T db psql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 --quiet >/dev/null || {
         echo "The samples could not be registered for \"${instance%%:*}\"." >&2
+        kept_home_logs
         return 1
       }
   done
@@ -472,17 +479,14 @@ if [[ "$keep" == true ]]; then
   for attempt in 1 2 3; do
     rm -rf -- "$ODP_DEMO_STATE_DIR/cherry-seed" "$home_config"
     if provision_kept; then break; else result=$?; fi
-    if [[ "$result" != 2 || "$attempt" == 3 ]]; then
-      "${kept_home[@]}" logs --tail 40 home pds >&2 || true
-      exit 1
-    fi
+    if [[ "$result" != 2 || "$attempt" == 3 ]]; then exit 1; fi
     remove_projects || { cleanup_failed=true; exit 1; }
     echo 'A selected loopback port was taken during startup. Retrying the kept demo.' >&2
   done
   exec {publication_lock}<&-
   NODE_EXTRA_CA_CERTS="$ODP_DEMO_TLS_DIR/ca.pem" node "$root/kept-check.mjs" "$ODP_DEMO_STATE_DIR" "$kept_home_slug" "$home_port" || {
     echo 'The kept demo did not pass its check.' >&2
-    "${kept_home[@]}" logs --tail 40 home pds >&2 || true
+    kept_home_logs
     exit 1
   }
   kept_ready=true

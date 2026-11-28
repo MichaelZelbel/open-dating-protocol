@@ -231,6 +231,7 @@ def run_negative(scratch):
             assert 'River revoked World Hangouts.' in output, output
             assert output.count('Retrying the kept demo.') == retry_count, output
             assert 'The demo is left running' not in output, output
+            assert 'error while interpolating' not in output, output
             if retry_count:
                 marker, = (path for path in scratch.glob('odp-two-homes-*-cherry-seed-kong')
                            if path.stat().st_size)
