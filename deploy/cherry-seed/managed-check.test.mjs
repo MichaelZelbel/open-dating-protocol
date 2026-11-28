@@ -69,6 +69,8 @@ test('exact marker and event fields separate overlapping requests with the same 
   assert.match(formatFailure(failure, { kong: kong('service'), functions: dispatch }), /origin=upstream of Kong \(finer attribution unavailable\)/)
   assert.match(formatFailure(failure, { kong: kong('service', 500), functions }), /origin=unknown \(Kong status disagrees\)/)
   assert.match(formatFailure(failure, noEvidence), /origin=unknown; Kong=\[evidence-unavailable\]; functions=\[evidence-unavailable\]/)
+  assert.match(formatFailure(failure, { ...noEvidence, incomplete: { kong: true } }),
+    /Kong=\[evidence-unavailable, collection-incomplete\]/)
 })
 
 test('transport failure prints fixed evidence when the project has no containers', async () => {

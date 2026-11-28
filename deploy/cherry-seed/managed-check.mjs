@@ -108,8 +108,9 @@ export function formatFailure({ id, time, status, signature }, { kong, functions
   const evidence = (events, partial) => {
     const fields = events.map(({ time, stage, status }) =>
       [time, stage, status].filter((part) => part !== undefined).join(' '))
+    if (!fields.length) fields.push('evidence-unavailable')
     if (partial) fields.push('collection-incomplete')
-    return fields.join(', ') || 'evidence-unavailable'
+    return fields.join(', ')
   }
   return `owner-session at ${time}; HTTP ${status ?? 'unavailable'}; signature=${signature}; request-id=${id}; origin=${origin(status, kong, functions)}; Kong=[${evidence(kong, incomplete.kong)}]; functions=[${evidence(functions, incomplete.functions)}]`
 }
