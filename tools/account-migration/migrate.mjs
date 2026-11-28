@@ -6,6 +6,12 @@ const usage = `Move an Open Dating Protocol account, with the same DID, to anoth
 
 Usage: node migrate.mjs <command> [options]
 
+Before export or run, capture every Space's source roster (DIDs and read/write flags)
+as owner. See docs/ACCOUNT-MIGRATION.md#before-export-and-cutover for pagination and
+when to retry with --accept-state-loss. Before run or switch-identity, confirm each
+destination Space will allowlist an app for admitted-member verification. Stop before
+switching if the destination policy will have no admitted app (including --allowed-app none).
+
 Commands
   plan              print what will happen, change nothing
   run               export, create-account, switch-identity, activate, import-spaces, verify (never deactivates the source)
@@ -21,7 +27,7 @@ Options
   --source URL               the home it leaves
   --dest URL                 the home it moves to
   --export-dir DIR           where the export goes. It holds the account's private data: keep it outside any git
-                             checkout, on an encrypted drive, and delete it once the account is verified
+                             checkout on an encrypted drive. Delete it and the state file after cutover and final checks.
   --handle HANDLE            the handle on the destination (create-account)
   --email ADDRESS            the account's email (create-account)
   --plc-url URL              identity directory, default https://plc.directory. Test runs MUST pass a private one

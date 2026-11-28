@@ -12,7 +12,8 @@ on 16 November 2026 with two PDSs and a third authority inside an isolated Docke
 with a private PLC, and on 18 November 2026 it moved the first real account (the operator's
 own) from the public home to the Cherishly home, using the ad-hoc scripts that the tool
 replaces. The tool itself has so far been proven in a repeatable lab
-(`bash demo/migration-run.sh`: fictional accounts, a private PLC, never the public one). In
+(`bash demo/migration-run.sh` from the repository root on Linux or WSL with Docker Compose,
+OpenSSL and host `awk`). It uses fictional accounts and a private PLC. In
 each run the account kept its DID, profile, image and MP4, the DID document changed to the
 new PDS and its signing/KEM keys, the destination was activated and the source deactivated.
 No synthetic public PLC identifiers were created.
@@ -21,6 +22,29 @@ No synthetic public PLC identifiers were created.
 (`AccountDeactivated`), and a Space must exist before its private data can be imported. So the
 private import comes after the identity switch and the activation, not before. An earlier
 version of this page put it before; on the real server that fails.
+
+## Before export and cutover
+
+Sign in as the owner on the source PDS. For every Space being migrated, call
+`GET /xrpc/com.atproto.memberspace.listMembers` with the Space URI as `space`
+and the owner's bearer token. Save each returned member's DID and `read` and
+`write` flags in a private file. If the response includes a cursor, pass it as
+`cursor` on the next request and continue until no cursor is returned.
+
+The tool's export stops if it finds archived policy state or writers besides
+the owner. If you get that refusal, confirm that the roster is complete and
+that you can restore the required access before retrying `export` or `run` with
+`--accept-state-loss`. The opt-in acknowledges that the tool does not transfer
+that state.
+
+Before `run` or the identity switch, confirm that each destination Space will
+allowlist an app that can obtain a credential for an admitted member. Pass the
+destination app's client metadata URL with `--allowed-app`. A private policy
+without an admitted app, including one selected by `--allowed-app none`, cannot
+support the member verification in this procedure. Stop before moving identity
+if you cannot arrange the app and member access.
+
+## Migration sequence
 
 1. On the source PDS, export the public repo CAR with
    `com.atproto.sync.getRepo`. For each joined Space, export its private STAR

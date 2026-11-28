@@ -194,7 +194,7 @@ async function refuseUnmovableSpaceState(bytes, config, space) {
   const archive = await readSpaceMetaStar((async function* () { yield new Uint8Array(bytes) })())
   const others = archive.writers.filter(writer => writer.did !== config.did)
   if ((archive.policyState.length || others.length) && !config.acceptStateLoss) {
-    throw new Error(`${space.uri} has ${archive.policyState.length} policy-state entries and ${others.length} writer(s) besides the owner (for example a member list). This tool cannot move them, and the readers they admit would lose access. Re-admit them on the new home yourself and pass --accept-state-loss to continue.`)
+    throw new Error(`${space.uri} has ${archive.policyState.length} policy-state entries and ${others.length} writer(s) besides the owner (for example a member list). This tool cannot move them, and the readers they admit would lose access. Capture their source DIDs and read/write permissions before retrying with --accept-state-loss, then re-admit them on the new home.`)
   }
 }
 
@@ -453,6 +453,9 @@ export function plan(config) {
     `Account ${config.did}`,
     `  from ${config.source} to ${config.dest} (identity directory ${config.plcUrl})`,
     `  spaces: ${config.spaces.map(space => space.uri).join(', ')}`,
+    'Before export: capture each source Space roster as owner (DIDs and read/write flags). See docs/ACCOUNT-MIGRATION.md#before-export-and-cutover.',
+    'If export refuses archived policy state or other writers, confirm the roster and restoration plan before retrying with --accept-state-loss.',
+    'Before switching identity: confirm each destination Space will allowlist an app for the member check. Stop if it will have no admitted app, including with --allowed-app none.',
     '1. export        read the public repository, each Space, its blobs and records from the source',
     '2. create-account  make the same-DID account on the destination (deactivated) and import the public repository',
     '3. switch-identity sign one identity update with your recovery key so the DID points at the destination',

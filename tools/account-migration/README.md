@@ -20,9 +20,17 @@ node migrate.mjs plan --did did:plc:... --source https://old.example --dest http
   --export-dir ~/odp-export --allowed-app https://accounts.new.example/v1/apps/APP/client-metadata.json
 ```
 
-Replace `plan` with `run` to do everything up to and including `verify`. Both `--export-dir`
-and the state file hold the account's private data: keep them outside any git checkout and delete them
-once the account is verified on the new home. The secrets are read from the environment only.
+Before export or `run`, [capture the source membership roster](../../docs/ACCOUNT-MIGRATION.md#before-export-and-cutover)
+for every Space. If export refuses because it found archived policy state or additional writers,
+confirm the roster and restoration plan before retrying with `--accept-state-loss`.
+Confirm each destination Space will allowlist an app for the member check before running
+`run` or switching identity. Stop before switching if the destination policy will have no
+admitted app, whether selected with `--allowed-app none` or retained from a private source.
+
+Replace `plan` with `run` and supply the destination `--handle` and `--email` to do everything
+up to and including the owner's `verify`. Keep the private export, roster and state file
+outside any git checkout until cutover and final checks are complete, then delete them.
+The secrets are read from the environment only.
 
 ## The steps
 
@@ -59,13 +67,14 @@ owner's `verify` and the admitted member's checks pass, run
 
 ## Downtime
 
-Between `switch-identity` and the end of `import-spaces` the account is served by the new home but its
-private Space is empty or incomplete, so a viewer sees no profile for a few seconds. Run steps 3 to 5 straight
-after each other.
+Run identity switch, activation and import close together to limit the time the
+destination Space is empty or incomplete. Existing members regain access after
+their permissions are restored and they obtain a fresh destination credential.
+Confirm access as an admitted member before deactivating the source.
 
 ## Test
 
 `node --test` here runs the unit tests. The end-to-end lab, `bash demo/migration-run.sh` from the repository
-root (Linux or WSL, Docker), starts two homes and a private PLC in a network with no outbound access, moves a
+root (Linux or WSL with Docker Compose, OpenSSL and host `awk`), starts two homes and a private PLC in a network with no outbound access, moves a
 fictional member with a photo and a video, proves that the Space cannot be created before activation, and checks
 everything above. It never touches the public PLC.
