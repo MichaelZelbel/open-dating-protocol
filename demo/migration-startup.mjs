@@ -10,7 +10,7 @@ export async function call(url, { body, token, headers, method, raw } = {}) {
     redirect: 'error', signal: AbortSignal.timeout(30_000),
   })
   const bytes = Buffer.from(await response.arrayBuffer())
-  if (raw) return { status: response.status, bytes }
+  if (raw) return { status: response.status, bytes, headers: response.headers }
   const text = bytes.toString('utf8')
   const data = text ? JSON.parse(text) : undefined
   if (!response.ok) throw Object.assign(new Error(`${new URL(url).pathname}: HTTP ${response.status} ${data?.error ?? ''} ${data?.message ?? ''}`), { status: response.status })
