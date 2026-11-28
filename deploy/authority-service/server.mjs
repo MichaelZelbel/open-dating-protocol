@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { P256Keypair } from '@atproto/crypto'
 import { createSpaceSigHeaders, isP256DidKey, parseSpaceToken, verifySpaceToken, spaceHostAud } from '@atproto/space'
-import { feedTokenPolicy, loadApps, notifyWebhooks, originPolicy, readPartnersFile } from './apps-config.mjs'
+import { createWebhookPusher, feedTokenPolicy, loadApps, notifyWebhooks, originPolicy, readPartnersFile } from './apps-config.mjs'
 import { membershipStore } from './membership-store.mjs'
 import { ownerProfileSpace, profileAppRegistry, profileDirectory, ProfileDirectoryError, resolveProfileSharing } from './profile-directory.mjs'
 import { checkIntimateAccess, intimateAccessMethod, intimateAccessReplayStore, intimateManager, intimateSpaceOwner, IntimateAccessError } from './intimate-access.mjs'
@@ -45,6 +45,7 @@ function readApps(warn){
     partnersJson:readPartnersFile({file:config.partnersFile,explicit:Boolean(process.env.ODP_PARTNERS_FILE),fs})})
 }
 const {partners,defaultAppId,webhooks}=readApps(console.error)
+const pushPartners=createWebhookPusher(webhooks)
 // An app taken out of the partners file must lose its feed access without a restart. An unreadable file
 // refuses feed requests rather than serving from the list loaded at startup.
 function currentPartners(){
@@ -296,6 +297,7 @@ async function withdraw(token) {
       removePending.run(`@withdraw:${did}`,did,jtiHash)
       db.exec('COMMIT')
     }catch(error){db.exec('ROLLBACK');throw error}
+    pushPartners.request()
   }catch(error){
     if(removed){
       try{
@@ -336,6 +338,7 @@ async function updateProfileDirectory(sub,appId,input) {
     saveToken.run(hash,Date.now())
     db.exec('COMMIT')
   }catch(error){db.exec('ROLLBACK');throw error}
+  pushPartners.request()
   return {did,spaceUri,mode,appIds}
 }
 function profileDirectoryPage(request) {

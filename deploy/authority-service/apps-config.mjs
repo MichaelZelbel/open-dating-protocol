@@ -158,3 +158,25 @@ export async function notifyWebhooks(webhooks, { fetchImpl = fetch, timeoutMs = 
     }
   }))
 }
+
+// Tells the partner apps to sync soon after a directory change instead of at the next scheduled pull. Requests
+// that arrive while a push is waiting or in flight share one follow-up push; failures are logged by notifyWebhooks.
+export function createWebhookPusher(webhooks, { notify = notifyWebhooks, delayMs = 500 } = {}) {
+  let timer = null
+  let inFlight = false
+  let again = false
+  const run = async () => {
+    timer = null
+    inFlight = true
+    try { await notify(webhooks) } catch (error) { console.error('Partner sync push failed', error.message) }
+    inFlight = false
+    if (again) { again = false; schedule() }
+  }
+  const schedule = () => { timer = setTimeout(run, delayMs); timer.unref?.() }
+  return {
+    request() {
+      if (inFlight) again = true
+      else if (!timer) schedule()
+    },
+  }
+}
