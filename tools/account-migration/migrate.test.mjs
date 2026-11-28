@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { registerRiver } from '../../demo/migration-startup.mjs'
 import { buildConfig, destinationPolicy, hostDid, parseSpaceUri, plan, rotationKeyList, sameRecords, spaceKey, spaceUri } from './lib.mjs'
 
 const did = 'did:plc:abcdefghijklmnopqrstuvwx'
@@ -57,4 +58,61 @@ test('the rotation list keeps the person own key first and refuses more than fiv
   assert.deepEqual(rotationKeyList('did:key:me', ['did:key:new'], ['did:key:standby']), ['did:key:me', 'did:key:new', 'did:key:standby'])
   assert.deepEqual(rotationKeyList('did:key:me', ['did:key:me', 'did:key:new']), ['did:key:me', 'did:key:new'])
   assert.throws(() => rotationKeyList('did:key:me', ['a', 'b', 'c'], ['d', 'e']), /at most 5/)
+})
+
+const plc = 'http://private-plc.test:3000'
+const homes = {
+  a: { id: 'a', pds: 'https://pds-a.test', hostname: 'pds-a.test' },
+  b: { id: 'b', pds: 'https://pds-b.test', hostname: 'pds-b.test' },
+}
+const signup = { password: 'fixture-password', recoveryKey: 'did:key:fixture' }
+
+test('River’s signup uses an invite only after the private PLC is ready', async t => {
+  const requests = []
+  let probes = 0
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const pathname = new URL(url).pathname
+    requests.push(pathname)
+    if (url === `${plc}/_health`) {
+      assert.equal(options.redirect, 'error')
+      probes += 1
+      return new Response(null, { status: probes === 1 ? 503 : 200 })
+    }
+    switch (pathname) {
+      case '/xrpc/_health':
+        return new Response(null)
+      case '/xrpc/com.atproto.server.describeServer':
+        return Response.json({ spacesAlpha: true })
+      case '/xrpc/com.atproto.server.createInviteCode':
+        return Response.json({ code: 'fixture-invite' })
+      case '/xrpc/com.atproto.server.createAccount':
+        assert.equal(url, `${homes.a.pds}${pathname}`)
+        assert.equal(JSON.parse(options.body).inviteCode, 'fixture-invite')
+        assert.equal(JSON.parse(options.body).recoveryKey, signup.recoveryKey)
+        return Response.json({ did })
+      default:
+        assert.fail(`Unexpected request: ${url}`)
+    }
+  })
+
+  assert.deepEqual(await registerRiver(homes, plc, signup), { did })
+  assert.deepEqual(requests, [
+    '/_health', '/_health',
+    '/xrpc/_health', '/xrpc/_health',
+    '/xrpc/com.atproto.server.describeServer', '/xrpc/com.atproto.server.describeServer',
+    '/xrpc/com.atproto.server.createInviteCode', '/xrpc/com.atproto.server.createAccount',
+  ])
+})
+
+test('River’s signup never reaches either PDS after a PLC readiness timeout', async t => {
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url)
+    assert.equal(url, `${plc}/_health`)
+    return new Response(null, { status: 503 })
+  })
+
+  await assert.rejects(registerRiver(homes, plc, signup, 100), /Timed out waiting for private PLC to become ready: \/_health: HTTP 503/)
+  assert.ok(requests.length > 0)
+  assert.ok(requests.every(url => url === `${plc}/_health`))
 })

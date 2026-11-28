@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { call, invite, registerRiver, xrpc } from './migration-startup.mjs'
 
 // Isolated lab for tools/account-migration. Home A is the home a fictional member leaves, home B the one
 // she moves to. Every name is fictional and lives in a private PLC directory; the public one is never used.
@@ -19,7 +20,8 @@ const LISTING = 'com.opendatingprotocol.listing'
 const SPACE_TYPE = 'com.opendatingprotocol.datingSpace'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3sAAAAASUVORK5CYII=', 'base64')
 const mp4 = fs.readFileSync('/code/fixtures/demo-clip.mp4')
-const PLC = 'http://plc:3000'
+const PLC = process.env.PDS_DID_PLC_URL
+assert.ok(PLC, 'PDS_DID_PLC_URL is required by the migration lab')
 
 const homes = {
   a: { id: 'a', hostname: 'pds-a.odp.test', pds: 'https://pds-a.odp.test', admin: process.env.ODP_DEMO_ADMIN_A },
@@ -31,34 +33,6 @@ const servers = []
 let checks = 0
 const pass = message => { checks += 1; console.log(`  ok  ${message}`) }
 const step = message => console.log(`\n${message}`)
-
-async function call(url, { body, token, headers, method, raw } = {}) {
-  const h = new Headers(headers)
-  if (token) h.set('authorization', `Bearer ${token}`)
-  if (body !== undefined && !Buffer.isBuffer(body) && !h.has('content-type')) h.set('content-type', 'application/json')
-  const response = await fetch(url, {
-    method: method ?? (body === undefined ? 'GET' : 'POST'), headers: h,
-    body: body === undefined ? undefined : Buffer.isBuffer(body) ? body : JSON.stringify(body),
-    redirect: 'error', signal: AbortSignal.timeout(30_000),
-  })
-  const bytes = Buffer.from(await response.arrayBuffer())
-  if (raw) return { status: response.status, bytes }
-  const text = bytes.toString('utf8')
-  const data = text ? JSON.parse(text) : undefined
-  if (!response.ok) throw Object.assign(new Error(`${new URL(url).pathname}: HTTP ${response.status} ${data?.error ?? ''} ${data?.message ?? ''}`), { status: response.status })
-  return data
-}
-const xrpc = (home, nsid, query) => `${home.pds}/xrpc/${nsid}${query ? `?${new URLSearchParams(query)}` : ''}`
-
-async function until(description, check, timeoutMs = 60_000) {
-  const end = Date.now() + timeoutMs
-  let last
-  while (Date.now() < end) {
-    try { const value = await check(); if (value) return value } catch (error) { last = error }
-    await new Promise(resolve => setTimeout(resolve, 500))
-  }
-  throw new Error(`Timed out waiting for ${description}${last ? `: ${last.message}` : ''}`)
-}
 
 // The PDSs answer on plain HTTP inside the lab network; this stands in for the web server that gives each
 // one its https address.
@@ -102,34 +76,17 @@ function linkSdk(target, names) {
 }
 
 const policyFor = home => ({
-  $type: 'com.atproto.memberspace.policy', publicRead: true, publicWrite: false, allowedApps: [clientUrl(home, 'cherishly')],
+  $type: 'com.atproto.memberspace.policy', publicRead: false, publicWrite: false, allowedApps: [clientUrl(home, 'cherishly')],
 })
-const adminHeader = home => ({ authorization: `Basic ${Buffer.from(`admin:${home.admin}`).toString('base64')}` })
-const invite = async home => (await call(xrpc(home, 'com.atproto.server.createInviteCode'), { headers: adminHeader(home), body: { useCount: 1 } })).code
 
 try {
   const tool = path.join(scratch, 'account-migration')
   fs.cpSync('/code/tools/account-migration', tool, { recursive: true, filter: file => !file.split(path.sep).includes('node_modules') })
   linkSdk(tool, ['crypto', 'space'])
   await startRouting()
-  await until('private PLC to become ready', async () => {
-    const response = await fetch(`${PLC}/_health`, {
-      redirect: 'error', signal: AbortSignal.timeout(2_000),
-    })
-    await response.body?.cancel()
-    if (!response.ok) throw new Error(`/_health: HTTP ${response.status}`)
-    return true
-  })
-  for (const home of Object.values(homes)) await until(`${home.id} to start`, async () => (await fetch(xrpc(home, '_health'))).ok)
-  assert.equal((await call(xrpc(homes.a, 'com.atproto.server.describeServer'))).spacesAlpha, true)
-  assert.equal((await call(xrpc(homes.b, 'com.atproto.server.describeServer'))).spacesAlpha, true)
-
-  step('1. A fictional member, River, lives on home A with her own recovery key')
   const recovery = await P256Keypair.create({ exportable: true })
   const password = randomBytes(24).toString('base64url')
-  const created = await call(xrpc(homes.a, 'com.atproto.server.createAccount'), {
-    body: { handle: `river.${homes.a.hostname}`, email: 'river@example.test', password, inviteCode: await invite(homes.a), recoveryKey: recovery.did() },
-  })
+  const created = await registerRiver(homes, PLC, { password, recoveryKey: recovery.did() })
   const did = created.did
   const space = `at://${did}/space/${SPACE_TYPE}/profile`
   const asRiver = created.accessJwt
@@ -143,19 +100,21 @@ try {
     videos: [{ video, poster: photo, durationMs: 3000, alt: 'A moving test pattern with no people.' }],
   }
   const listing = { $type: LISTING, profile: `${space}/${did}/${PROFILE}/self`, headline: 'Walks and quiet cafes.', status: 'on', timing: { kind: 'open' }, example: true }
-  for (const [collection, rkey, record] of [[PROFILE, 'self', profile], [LISTING, '3lnkwkpgsaa2x', listing]]) {
+  const records = [[PROFILE, 'self', profile], [LISTING, '3lnkwkpgsaa2x', listing]]
+  for (const [collection, rkey, record] of records) {
     await call(xrpc(homes.a, 'com.atproto.space.putRecord'), { token: asRiver, body: { space, repo: did, collection, rkey, validate: false, record } })
   }
   pass(`River (${did}) has a private profile, a listing, a photo and a video on home A`)
   assert.equal((await call(`${PLC}/${did}/data`)).rotationKeys[0], recovery.did())
 
   // A second fictional member admitted as a reader of River's Space: state this tool cannot move.
-  const rowan = await call(xrpc(homes.a, 'com.atproto.server.createAccount'), {
-    body: { handle: `rowan.${homes.a.hostname}`, email: 'rowan@example.test', password: randomBytes(24).toString('base64url'), inviteCode: await invite(homes.a) },
+  const rowan = await call(xrpc(homes.b, 'com.atproto.server.createAccount'), {
+    body: { handle: `rowan.${homes.b.hostname}`, email: 'rowan@example.test', password: randomBytes(24).toString('base64url'), inviteCode: await invite(homes.b) },
   })
-  await call(xrpc(homes.a, 'com.atproto.memberspace.putMembers'), {
-    token: asRiver, body: { space, members: [{ $type: 'com.atproto.memberspace.defs#member', did: rowan.did, read: true, write: false }] },
+  const admitRowan = (home, token) => call(xrpc(home, 'com.atproto.memberspace.putMembers'), {
+    token, body: { space, members: [{ $type: 'com.atproto.memberspace.defs#member', did: rowan.did, read: true, write: false }] },
   })
+  await admitRowan(homes.a, asRiver)
 
   const env = {
     ...process.env,
@@ -235,16 +194,30 @@ try {
   await mustSucceed('verify', apps)
   pass('switch-identity and verify can be repeated safely')
 
+  const owner = await call(xrpc(homes.b, 'com.atproto.server.createSession'), {
+    body: { identifier: did, password: env.ODP_MIGRATE_DEST_PASSWORD },
+  })
+  await admitRowan(homes.b, owner.accessJwt)
+  const asRowan = { token: rowan.accessJwt }
+  for (const [collection, rkey, record] of records) {
+    const got = await call(xrpc(homes.b, 'com.atproto.space.getRecord', { space, repo: did, collection, rkey }), asRowan)
+    assert.deepEqual(got.value, record, `Rowan's read of ${collection}/${rkey}`)
+  }
+  for (const [blob, bytes] of [[photo, png], [video, mp4]]) {
+    const cid = blob.ref.$link
+    const got = await call(xrpc(homes.b, 'com.atproto.space.getBlob', { space, repo: did, cid }), { ...asRowan, raw: true })
+    assert.equal(got.status, 200, `Rowan's read of blob ${cid}`)
+    assert.deepEqual(got.bytes, bytes, `Rowan's bytes for blob ${cid}`)
+  }
+  pass('Rowan can read River’s unchanged profile, listing, PNG and MP4 after readmission on home B')
+
   step('7. Only now the old account is switched off')
   await mustSucceed('deactivate-source')
   const old = await call(xrpc(homes.a, 'com.atproto.repo.describeRepo', { repo: did }), { raw: true })
   assert.notEqual(old.status, 200)
   const now = await call(xrpc(homes.b, 'com.atproto.repo.describeRepo', { repo: did }), { raw: true })
   assert.equal(now.status, 200)
-  const seen = await call(xrpc(homes.b, 'com.atproto.space.getRecord', { space, repo: did, collection: PROFILE, rkey: 'self' }), { token: destSession.accessJwt }).catch(async () => {
-    const session = await call(xrpc(homes.b, 'com.atproto.server.createSession'), { body: { identifier: did, password: env.ODP_MIGRATE_DEST_PASSWORD } })
-    return call(xrpc(homes.b, 'com.atproto.space.getRecord', { space, repo: did, collection: PROFILE, rkey: 'self' }), { token: session.accessJwt })
-  })
+  const seen = await call(xrpc(homes.b, 'com.atproto.space.getRecord', { space, repo: did, collection: PROFILE, rkey: 'self' }), { token: owner.accessJwt })
   assert.equal(seen.value.about, 'An evening in the park.')
   pass('home A no longer serves River, home B does, and her profile reads back from home B')
 
