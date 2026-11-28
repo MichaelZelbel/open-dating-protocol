@@ -31,7 +31,6 @@ services:
       interval: 1s
       timeout: 2s
       retries: 30
-      start_period: 120s
 
   plc:
     image: odp-plc-lab:29f1a70
