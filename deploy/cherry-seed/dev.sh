@@ -71,7 +71,8 @@ child=''
 url="http://127.0.0.1:$port/"
 # Compose readiness alone doesn't establish that the landing route answers.
 for (( attempt = 0; attempt < 5; attempt++ )); do
-  if page="$(curl --noproxy '*' --silent --max-time 1 --write-out '\n%{http_code}' "$url")" &&
+  # The streamed HTML can contain NUL bytes, which Bash cannot store.
+  if page="$(curl --noproxy '*' --silent --max-time 1 --write-out '\n%{http_code}' "$url" | tr -d '\000')" &&
      [[ "$page" == *$'\n200' && "$page" == *"<title>$name: find your kind of together</title>"* ]]; then
     echo "Cherry Seed landing page ready at $url"
     sleep infinity &
