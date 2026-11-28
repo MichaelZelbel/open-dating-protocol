@@ -33,14 +33,14 @@ bash demo/run.sh --stop   # removes every container, network, volume and tempora
 
 Keeping and stopping a demo on Linux or WSL requires Bash, `flock` (util-linux), and `realpath` and `stat`
 (GNU coreutils). To run two demos at once, give each a separate state root. They can share the same
-`TMPDIR`. Run the two starts in separate terminals:
+`TMPDIR`. Run the two starts in separate terminals.
 
 ```bash
 XDG_STATE_HOME="$HOME/.local/state/demo-a" bash demo/run.sh --keep
 XDG_STATE_HOME="$HOME/.local/state/demo-b" bash demo/run.sh --keep
 ```
 
-Stop each with the same state root used to start it:
+Stop each with the same state root used to start it.
 
 ```bash
 XDG_STATE_HOME="$HOME/.local/state/demo-a" bash demo/run.sh --stop

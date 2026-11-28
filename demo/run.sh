@@ -112,8 +112,9 @@ if [[ "$keep" == true || "$stop" == true ]]; then
     remove_run || { echo 'The kept demo could not be removed completely; run --stop again.' >&2; exit 1; }
     exit 0
   fi
+  printf -v stop_command 'XDG_STATE_HOME=%q bash demo/run.sh --stop' "$user_state"
   [[ ! -e "$keep_record" && ! -L "$keep_record" ]] || {
-    echo 'A kept demo is already running or needs cleanup; run bash demo/run.sh --stop.' >&2
+    printf 'A kept demo is already running or needs cleanup. Run: %s\n' "$stop_command" >&2
     exit 1
   }
 fi
@@ -492,7 +493,7 @@ if [[ "$keep" == true ]]; then
   echo "  the shared home: https://pds.$kept_home_slug.localhost:$home_port"
   echo "  trust once in the browser: $ODP_DEMO_TLS_DIR/ca.pem"
   echo 'The demo is left running: three apps on one shared home. Open the app addresses above.'
-  echo 'Remove everything with: bash demo/run.sh --stop'
+  printf 'Remove everything with: %s\n' "$stop_command"
   exit 0
 fi
 echo 'Every instance ran on networks without outbound access and published no port.'

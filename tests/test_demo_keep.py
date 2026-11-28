@@ -61,6 +61,7 @@ exit 0
         result = self.run_demo('a', '--keep')
         self.assertEqual(result.returncode, 1)
         self.assertIn('already running', result.stderr)
+        self.assertIn(f'XDG_STATE_HOME={self.scratch / "a"} bash demo/run.sh --stop', result.stderr)
         self.assertNotIn('ps ', self.log.read_text())
 
     def test_stop_removes_every_owned_project_and_leaves_sibling(self):
