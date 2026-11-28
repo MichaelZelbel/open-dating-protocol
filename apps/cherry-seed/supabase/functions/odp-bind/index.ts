@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { claimOwnerLease } from "../_shared/owner-lease.ts";
 import { P256Keypair } from "@atproto/crypto";
 import { createSpaceSigHeaders } from "@atproto/space";
 import { assertPublicDns, plcDirectory, readJsonLimited, safeRemoteBase } from "./security.ts";
@@ -415,13 +416,12 @@ export async function withOwnerProjectionLease<T>(
   admin: Pick<SupabaseClient, "rpc">, userId: string, managed: boolean, project: () => Promise<T>,
 ): Promise<T | null> {
   if (!managed) return await project();
-  const claim = await admin.rpc("claim_odp_owner_migration", { p_user_id: userId });
-  if (claim.error) throw claim.error;
-  if (!claim.data) return null;
+  const claimed = await claimOwnerLease(admin, userId, { waitMs: 5_000 });
+  if (!claimed) return null;
   try {
     return await project();
   } finally {
-    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: userId, p_claimed: claim.data });
+    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: userId, p_claimed: claimed });
     if (released.error) console.error("Could not release the owner profile projection claim", released.error);
   }
 }

@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { claimOwnerLease } from "../_shared/owner-lease.ts";
 import { P256Keypair } from "@atproto/crypto";
 import { patchProfileInterests, type InterestChange } from "./assistant-interests.ts";
 import {
@@ -250,12 +251,11 @@ async function sealExistingIntimate(admin: SupabaseClient, managed: Managed, did
 
 /** One request at a time works on a member's identity entry and Space policy (the sharing code's lease). */
 async function withOwnerLease<T>(admin: SupabaseClient, userId: string, run: () => Promise<T>): Promise<T | null> {
-  const claim = await admin.rpc("claim_odp_owner_migration", { p_user_id: userId });
-  if (claim.error) throw claim.error;
-  if (!claim.data) return null;
+  const claimed = await claimOwnerLease(admin, userId);
+  if (!claimed) return null;
   try { return await run(); }
   finally {
-    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: userId, p_claimed: claim.data });
+    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: userId, p_claimed: claimed });
     if (released.error) console.error("Could not release the backup lease", released.error);
   }
 }
@@ -510,9 +510,8 @@ async function writeSharing(admin: SupabaseClient, managed: Managed, did: string
 
 async function updateSharing(admin: SupabaseClient, managed: Managed, did: string, accessJwt: string,
   bearer: string, input: Input, published: boolean) {
-  const claim = await admin.rpc("claim_odp_owner_migration", { p_user_id: managed.user_id });
-  if (claim.error) throw claim.error;
-  if (!claim.data) return { busy: true } as const;
+  const claimed = await claimOwnerLease(admin, managed.user_id);
+  if (!claimed) return { busy: true } as const;
   try {
     // Re-read both sources inside the same per-owner lease used by migration. A delayed
     // automatic refresh must never undo another request's newer restrictive policy.
@@ -547,7 +546,7 @@ async function updateSharing(admin: SupabaseClient, managed: Managed, did: strin
     }
     return { sharing, apps: apps.map(({ id, name }) => ({ id, name })) } as const;
   } finally {
-    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: managed.user_id, p_claimed: claim.data });
+    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: managed.user_id, p_claimed: claimed });
     if (released.error) console.error("Could not release the profile sharing claim", released.error);
   }
 }
@@ -581,9 +580,8 @@ async function operatorMigration(admin: SupabaseClient, bearer: string, househol
 
 async function retireProfileSharing(admin: SupabaseClient, managed: Managed, link: OwnerLink | null,
   did: string, accessJwt: string, bearer: string, clear: boolean): Promise<boolean> {
-  const claim = await admin.rpc("claim_odp_owner_migration", { p_user_id: managed.user_id });
-  if (claim.error) throw claim.error;
-  if (!claim.data) return false;
+  const claimed = await claimOwnerLease(admin, managed.user_id);
+  if (!claimed) return false;
   try {
     if (link?.space_uri) {
       const sharing = { mode: "cherishly-only" as const, appIds: [ownAppId()] };
@@ -607,7 +605,7 @@ async function retireProfileSharing(admin: SupabaseClient, managed: Managed, lin
     }
     return true;
   } finally {
-    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: managed.user_id, p_claimed: claim.data });
+    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: managed.user_id, p_claimed: claimed });
     if (released.error) console.error("Could not release the profile retirement claim", released.error);
   }
 }

@@ -1,4 +1,5 @@
 import { type SupabaseClient } from "@supabase/supabase-js";
+import { claimOwnerLease } from "../_shared/owner-lease.ts";
 import { createSpaceSigHeaders } from "@atproto/space";
 import {
   currentHome, ensureOwnerSpace, LISTING_COLLECTION, ownerSpaceGrant, ownerSpaceUri, pdsJson,
@@ -150,8 +151,7 @@ export async function moveExistingOwner(
 ): Promise<void> {
   if (initial.author_user_id !== userId || initial.did !== did) throw new Error("This portable profile belongs to another account");
   if (initial.space_uri && !initial.legacy_profile_uri && !initial.legacy_listing_uri) return;
-  const { data: claimId, error: claimError } = await admin.rpc("claim_odp_owner_migration", { p_user_id: userId });
-  if (claimError) throw claimError;
+  const claimId = await claimOwnerLease(admin, userId);
   if (!claimId) throw new Error("This profile is already moving to its own Space");
   try {
     const link = await loadLink(admin, initial.household_id);

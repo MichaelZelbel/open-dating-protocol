@@ -164,7 +164,8 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
     assertEquals((await handle(request("set-profile-sharing", { mode: "all", appIds: [] }))).status, 409);
     assertEquals((policy as Record<string, unknown> | null)?.allowedApps, [currentHome().clientId]);
     assertEquals(directory, null);
-    sharingLocked = false;
+    // The lease frees up inside the wait budget, so the change goes through instead of answering busy.
+    setTimeout(() => { sharingLocked = false; }, 400);
     const switched = await handle(request("set-profile-sharing", { mode: "all", appIds: [] }));
     assertEquals(switched.status, 200);
     assertEquals((await switched.json()).sharing, { mode: "all", appIds: ["cherishly", "fixture"] });
