@@ -145,7 +145,7 @@ fi
 
 fail_closed() {
   echo "$1 Stopping the instance." >&2
-  "${compose[@]}" "${profiles[@]}" down --remove-orphans >/dev/null 2>&1 || true
+  bash "$here/down.sh" --name "$name" --keep-data >/dev/null || true
   exit 1
 }
 

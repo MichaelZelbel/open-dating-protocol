@@ -31,28 +31,48 @@ slug="$(node --input-type=module -e "import { slugOf } from '$here/lib.mjs'; con
 project="cherry-seed-$slug"
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/cherry-seed/$slug"
 
-# Everything Compose made for the instance carries its project label, so removal needs no copy of Compose's settings.
-# --volumes also removes the anonymous volumes the images declare, which carry no label.
-containers="$(docker ps -aq --filter "label=com.docker.compose.project=$project")"
-[[ -z "$containers" ]] || docker rm --force --volumes $containers >/dev/null
-networks="$(docker network ls -q --filter "label=com.docker.compose.project=$project")"
-# A network may already be gone by the time Docker removes it.
-[[ -z "$networks" ]] || docker network rm --force $networks >/dev/null
+# Re-list by project after each removal attempt. A concurrent removal can make a batch
+# fail even though its resources are disappearing.
+filter="label=com.docker.compose.project=$project"
+remove_owned() {
+  local -a list remove ids
+  case "$1" in
+    containers) list=(ps -aq --no-trunc); remove=(rm --force --volumes) ;;
+    networks) list=(network ls -q --no-trunc); remove=(network rm --force) ;;
+    volumes) list=(volume ls -q); remove=(volume rm) ;;
+  esac
+
+  local owned error='' attempt
+  for (( attempt = 0; attempt <= 5; attempt++ )); do
+    owned="$(docker "${list[@]}" --filter "$filter")" || return 1
+    [[ -n "$owned" ]] || return 0
+    if (( attempt == 5 )); then
+      if [[ -n "$error" ]]; then printf '%s\n' "$error" >&2; fi
+      printf 'Project %s still has %s:\n%s\n' "$project" "$1" "$owned" >&2
+      return 1
+    fi
+    mapfile -t ids <<< "$owned"
+    if ! error="$(docker "${remove[@]}" "${ids[@]}" 2>&1 >/dev/null)"; then
+      sleep 0.25
+    fi
+  done
+}
+
+status=0
+remove_owned containers || status=1
+remove_owned networks || status=1
 if [[ "$keep_data" != true ]]; then
-  volumes="$(docker volume ls -q --filter "label=com.docker.compose.project=$project")"
-  [[ -z "$volumes" ]] || docker volume rm $volumes >/dev/null
-  [[ ! -d "$state_dir" ]] || rm -r -- "$state_dir"
-  rmdir -- "$(dirname -- "$state_dir")" 2>/dev/null || true
+  remove_owned volumes || status=1
+  # Keep the instance settings available for a retry if Docker teardown is incomplete.
+  if (( status == 0 )); then
+    rm -rf -- "$state_dir" || status=1
+    rmdir -- "$(dirname -- "$state_dir")" 2>/dev/null || true
+  fi
 fi
 
-left="$({
-  docker ps -aq --filter "label=com.docker.compose.project=$project"
-  docker network ls -q --filter "label=com.docker.compose.project=$project"
-  [[ "$keep_data" == true ]] || docker volume ls -q --filter "label=com.docker.compose.project=$project"
-} | wc -l)"
-if [[ "$left" -ne 0 || ( "$keep_data" != true && -e "$state_dir" ) ]]; then
-  echo "Something of \"$name\" is still there; check docker ps -a, docker network ls and docker volume ls for $project." >&2
-  exit 1
+if (( status != 0 )); then
+  echo "Could not remove all resources for \"$name\" ($project)." >&2
+  exit "$status"
 fi
 if [[ "$keep_data" == true ]]; then
   echo "Cherry Seed \"$name\" is stopped; its data is kept (up.sh --name \"$name\" starts it again)."

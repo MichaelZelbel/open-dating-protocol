@@ -43,7 +43,7 @@ export XDG_STATE_HOME
 child=''
 
 cleanup() {
-  local status=$?
+  local status=$? cleanup_status=0
   trap - EXIT
   # Finish cancelling startup before teardown so it cannot recreate the resources.
   trap '' INT TERM HUP
@@ -51,10 +51,11 @@ cleanup() {
     kill -TERM "$child" 2>/dev/null || true
     wait "$child" 2>/dev/null || true
   fi
-  if ! timeout --kill-after=5s 30s bash "$here/down.sh" --name "$name" ||
-     ! rmdir -- "$XDG_STATE_HOME"; then
+  timeout --kill-after=5s 30s bash "$here/down.sh" --name "$name" || cleanup_status=1
+  rmdir -- "$XDG_STATE_HOME" || cleanup_status=1
+  if (( cleanup_status != 0 )); then
     echo "Could not remove $name." >&2
-    status=1
+    if (( status == 0 )); then status=1; fi
   fi
   exit "$status"
 }

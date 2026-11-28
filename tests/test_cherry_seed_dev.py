@@ -35,12 +35,13 @@ class CherrySeedDevTests(unittest.TestCase):
 [[ "$1" == --with-home && "$2" == --name && "$4" == --port && "$5" == "$PORT" ]]
 [[ "$6" == --api-port && "$8" == --home-port && "$7" != "$9" && "$7" != "$5" && "$9" != "$5" ]]
 printf '%s' "$3" > "$INSTANCE"
+touch "$XDG_STATE_HOME/instance.env"
 exit "${BOOT_STATUS:-0}"
 ''')
         self.write_script('down.sh', '''
 [[ "$1" == --name && "$2" == "$(cat "$INSTANCE")" ]]
 if [[ "${DOWN_STATUS:-0}" != 0 ]]; then exit "$DOWN_STATUS"; fi
-rm -- "$INSTANCE"
+rm -- "$INSTANCE" "$XDG_STATE_HOME/instance.env"
 echo 'Owned instance removed'
 ''')
         self.write_script('curl', '''
@@ -77,6 +78,11 @@ fi
         self.assertEqual(result.returncode, 9, result.stderr)
         self.assertIn('Owned instance removed', result.stdout)
         self.assertFalse((self.root / 'instance').exists())
+
+    def test_cleanup_failure_does_not_mask_failed_boot(self):
+        result = self.run_launcher(self.port, BOOT_STATUS='9', DOWN_STATUS='5')
+        self.assertEqual(result.returncode, 9, result.stderr)
+        self.assertIn('Could not remove Cherry Seed Dev', result.stderr)
 
     def test_wrong_landing_page_is_rejected(self):
         result = self.run_launcher(self.port, WRONG_PAGE='1')
