@@ -1,0 +1,24 @@
+# Laid over deploy/cherry-seed/compose.yaml for one kept instance (instead of instance.override.yaml): the app and the API
+# stay published on 127.0.0.1 through `edge`, the gateway also answers to the name the shared home reaches it by, and the
+# functions run from the module cache run.sh filled, with no network but the instance's own (the shared home joins it).
+services:
+  kong:
+    networks:
+      internal:
+        aliases: ["supabase-${CS_SLUG}.odp.test"]
+  functions:
+    environment:
+      ODP_PROFILE_HOMES: ${CS_PROFILE_HOMES:-}
+      ODP_SAMPLE_DID_TEMPLATE: ${KEPT_SAMPLE_DID_TEMPLATE:-}
+    networks: !override
+      internal: {}
+    volumes: !override
+      - ./functions-main:/home/deno/functions/main:ro
+      - ../../apps/cherry-seed/supabase/functions/odp-bind:/home/deno/functions/odp-bind:ro
+      - ../../apps/cherry-seed/supabase/functions/odp-managed:/home/deno/functions/odp-managed:ro
+      - ../../apps/cherry-seed/supabase/functions/_shared:/home/deno/functions/_shared:ro
+      - ${ODP_DEMO_DENO_CACHE:?Run demo/run.sh}:/root/.cache/deno
+      - type: bind
+        source: ${CS_STATE_DIR}/tls/ca.pem
+        target: /tls/ca.pem
+        read_only: true

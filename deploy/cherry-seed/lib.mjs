@@ -123,22 +123,22 @@ export function readInstance(dir) {
 }
 
 /**
- * The settings the app's functions need once the home exists and its admission Space is known: lab mode
- * (the closed network's private names) and ODP_HOMES with this one home as the primary and no backup.
+ * The settings the app's functions need once a home exists and its admission Space is known: lab mode
+ * (the closed network's private names) and ODP_HOMES with that home as the primary and no backup.
+ * `home` names the home's slug and https port; an instance with its own home is that home, and the apps of
+ * the kept demo each point at the one home they share.
  */
-export function homeSettings(values, spaceUri) {
+export function sharedHomeSettings(values, { slug, port, spaceUri }) {
   // Service names end in .localhost so a browser resolves them to loopback; atproto refuses that
   // ending for handles, which keep the .odp.test domain.
-  const port = values.CS_HOME_PORT ?? '9443'
-  const pdsHost = `pds.${values.CS_SLUG}.localhost:${port}`
   return {
     CS_LAB_MODE: 'true',
     CS_HOMES: JSON.stringify({
       primary: 'local',
       defaultBackup: null,
       homes: [{
-        id: 'local', name: 'Local home', pdsUrl: `https://${pdsHost}`, handleDomain: `pds.${values.CS_SLUG}.odp.test`, backup: false,
-        accountsUrl: `https://accounts.${values.CS_SLUG}.localhost:${port}`, spaceUri, appJwk: JSON.parse(values.CS_APP_JWK),
+        id: 'local', name: 'Local home', pdsUrl: `https://pds.${slug}.localhost:${port}`, handleDomain: `pds.${slug}.odp.test`, backup: false,
+        accountsUrl: `https://accounts.${slug}.localhost:${port}`, spaceUri, appJwk: JSON.parse(values.CS_APP_JWK),
       }],
     }),
   }
@@ -227,7 +227,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       // `node lib.mjs home-settings <state dir> <space uri>` adds the home's settings to the env file.
       const [, , , dir, spaceUri] = process.argv
       const values = readInstance(dir)
-      fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv({ ...values, ...homeSettings(values, spaceUri) }), { mode: 0o600 })
+      fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv({ ...values, ...sharedHomeSettings(values, { slug: values.CS_SLUG, port: values.CS_HOME_PORT ?? '9443', spaceUri }) }), { mode: 0o600 })
       process.exit(0)
     }
     if (process.argv[2] === 'production') {

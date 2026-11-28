@@ -58,6 +58,10 @@ live home or `accounts.opendatingprotocol.com`. Members' handles end in `.pds.<s
 app's directory, which members do through their own sign-in. An instance made without `--with-home` stays
 without a home; remove it with `down.sh` first to add one.
 
+`home.mjs` has a lab-only mode for the kept demo (`demo/run.sh --keep`, see `demo/README.md`): with `CS_PARTNERS_FILE` the
+home serves every app in that file, and with `CS_SAMPLE_HOST` it loads the ten fictional samples as `did:web` accounts
+under that host instead of the three example profiles. `up.sh` sets neither.
+
 `check.mjs` also walks the app's journey through the instance's API with two test accounts (sign-up and sign-in, a
 profile each read back, Browse, like, match, chat) and deletes them. That walk writes the test profiles through the
 app's database functions; the leg through a member's own sign-in at the home (the browser's) is not driven by the check.
@@ -99,8 +103,10 @@ Every image is pinned by digest or built here from pinned sources, and nothing u
 [supabase/supabase](https://github.com/supabase/supabase) `docker/` at commit
 `4466cc4e456aabd487699e0873b415f7a076478f` (Apache-2.0), the last one that used Kong as the gateway
 (Supabase's current default is Envoy): `db/*.sql` and `functions-main/index.ts` are copied unmodified,
-`kong.yml` and `kong-entrypoint.sh` are trimmed. The app image is built from `apps/cherry-seed/Dockerfile`
-unchanged, with its two base images replaced by digests through Compose `additional_contexts`.
+`kong.yml` and `kong-entrypoint.sh` are trimmed. The app image is built from `app-image/Dockerfile`, which is
+`apps/cherry-seed/Dockerfile` with one added line that puts the fictional portraits in `app-image/portraits/`
+into the app's `public/images/people/` before the build (the exported app itself is not changed), and its
+two base images are replaced by digests through Compose `additional_contexts`.
 
 To bump: choose a Supabase commit, copy the same files, update the image tags in the header of
 `compose.yaml`, resolve each with `docker buildx imagetools inspect <tag> --format '{{.Manifest.Digest}}'`,

@@ -1,0 +1,148 @@
+# The kept demo's one shared home (demo/run.sh --keep): a PLC directory, a PDS, and `home`, which answers for the
+# home's names, runs the authority service for every kept app and loads the ten fictional samples. Its own network has
+# no route out; `home` and `plc` also join each kept instance's internal network (the instances are started first), so an
+# instance's functions reach the home by its names and the home reaches an instance's gateway, and the instances never
+# see each other. Only `home-edge` is also on `edge`, to publish the home on 127.0.0.1 for a browser.
+x-pds-image: &pds-image odp-pds-lab:a51ac0e6e2eb
+
+services:
+  pg:
+    image: postgres@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
+    environment:
+      POSTGRES_USER: plc
+      POSTGRES_PASSWORD: ${ODP_DEMO_PG_PASSWORD:?Run demo/run.sh}
+      POSTGRES_DB: plc
+    volumes:
+      - plc-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, plc, -d, plc]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
+  plc:
+    image: odp-plc-lab:29f1a70
+    depends_on:
+      pg: { condition: service_healthy }
+    environment:
+      DB_CREDS_JSON: '{"username":"plc","password":"${ODP_DEMO_PG_PASSWORD}","host":"pg","port":"5432","database":"plc"}'
+      DB_MIGRATE_CREDS_JSON: '{"username":"plc","password":"${ODP_DEMO_PG_PASSWORD}","host":"pg","port":"5432","database":"plc"}'
+      ENABLE_MIGRATIONS: "true"
+      OTEL_SDK_DISABLED: "true"
+      PORT: "3000"
+    networks:
+      default: {}
+      instance-1: {}
+      instance-2: {}
+      instance-3: {}
+
+  pds:
+    image: *pds-image
+    depends_on:
+      plc: { condition: service_started }
+    environment:
+      PDS_PORT: "3000"
+      PDS_DEV_MODE: "true"
+      PDS_DISABLE_SSRF_PROTECTION: "true"
+      PDS_DID_PLC_URL: http://plc:3000
+      PDS_INVITE_REQUIRED: "true"
+      PDS_CRAWLERS: ""
+      PDS_DATA_DIRECTORY: /app/data
+      PDS_BLOBSTORE_DISK_LOCATION: /app/data/blocks
+      NODE_EXTRA_CA_CERTS: /demo-tls/ca.pem
+      PDS_HOSTNAME: pds.${KEPT_HOME_SLUG}.localhost:${KEPT_HOME_PORT}
+      # The sample accounts are did:web identities under the sample host; their account requests name this service.
+      PDS_SERVICE_DID: did:web:pds.${KEPT_HOME_SLUG}.odp.test
+      PDS_SERVICE_HANDLE_DOMAINS: .pds.${KEPT_HOME_SLUG}.odp.test
+      PDS_JWT_SECRET: ${ODP_DEMO_JWT_A:?Run demo/run.sh}
+      PDS_ADMIN_PASSWORD: ${ODP_DEMO_ADMIN_A:?Run demo/run.sh}
+      PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: ${ODP_DEMO_PLC_A:?Run demo/run.sh}
+    volumes:
+      - pds-data:/app/data
+      - ${ODP_DEMO_TLS_DIR:?Run demo/run.sh}/ca.pem:/demo-tls/ca.pem:ro
+
+  home:
+    image: *pds-image
+    user: "0:0"
+    entrypoint: [node, /code/home.mjs]
+    depends_on:
+      pds: { condition: service_started }
+    environment:
+      NODE_EXTRA_CA_CERTS: /tls/ca.pem
+      CS_SLUG: ${KEPT_HOME_SLUG}
+      CS_HOME_PORT: ${KEPT_HOME_PORT}
+      CS_APP_ID: ${KEPT_HOME_APP_ID}
+      CS_NAME: ${KEPT_HOME_APP_NAME}
+      CS_SPACE_PASSWORD: ${ODP_DEMO_ADMIN_B:?Run demo/run.sh}
+      CS_PARTNERS_FILE: /config/partners.json
+      CS_FEED_TOKENS_FILE: /config/feed-tokens.json
+      CS_SAMPLE_HOST: pds.${KEPT_HOME_SLUG}.odp.test
+      PDS_ADMIN_PASSWORD: ${ODP_DEMO_ADMIN_A}
+    volumes:
+      - ../deploy/cherry-seed/home.mjs:/code/home.mjs:ro
+      - ../deploy/cherry-seed/feed-client.mjs:/code/feed-client.mjs:ro
+      - ../deploy/authority-service:/code/authority-service:ro
+      - ../fixtures:/code/fixtures:ro
+      - home-data:/home-data
+      # The sample loader reads the PDS's account database to see which accounts exist.
+      - pds-data:/home-data/pds
+      - ${ODP_DEMO_TLS_DIR}:/tls:ro
+      - ${KEPT_HOME_CONFIG_DIR:?Run demo/run.sh}:/config:ro
+    healthcheck:
+      test: [CMD, test, -e, /tmp/ready]
+      interval: 3s
+      timeout: 2s
+      retries: 200
+    networks:
+      default: &home-names
+        aliases:
+          - pds.${KEPT_HOME_SLUG}.localhost
+          - accounts.${KEPT_HOME_SLUG}.localhost
+          - demo-01.pds.${KEPT_HOME_SLUG}.odp.test
+          - demo-02.pds.${KEPT_HOME_SLUG}.odp.test
+          - demo-03.pds.${KEPT_HOME_SLUG}.odp.test
+          - demo-04.pds.${KEPT_HOME_SLUG}.odp.test
+          - demo-05.pds.${KEPT_HOME_SLUG}.odp.test
+          - demo-06.pds.${KEPT_HOME_SLUG}.odp.test
+          - demo-07.pds.${KEPT_HOME_SLUG}.odp.test
+          - demo-08.pds.${KEPT_HOME_SLUG}.odp.test
+          - demo-09.pds.${KEPT_HOME_SLUG}.odp.test
+          - demo-10.pds.${KEPT_HOME_SLUG}.odp.test
+      instance-1: *home-names
+      instance-2: *home-names
+      instance-3: *home-names
+
+  # A plain TCP forwarder that publishes the home on 127.0.0.1:${KEPT_HOME_PORT}; the home still presents the lab certificate.
+  home-edge:
+    image: *pds-image
+    entrypoint:
+      - node
+      - -e
+      - |
+        require('node:net').createServer((client) => {
+          const home = require('node:net').connect(Number(process.env.KEPT_HOME_PORT), 'home')
+          client.on('error', () => home.destroy()); home.on('error', () => client.destroy())
+          client.pipe(home).pipe(client)
+        }).listen(Number(process.env.KEPT_HOME_PORT), '0.0.0.0')
+    environment:
+      KEPT_HOME_PORT: ${KEPT_HOME_PORT}
+    depends_on:
+      home: { condition: service_healthy }
+    ports:
+      - 127.0.0.1:${KEPT_HOME_PORT}:${KEPT_HOME_PORT}/tcp
+    networks:
+      default: {}
+      edge: {}
+
+networks:
+  default:
+    internal: true
+  edge: {}
+  instance-1: { external: true, name: "${KEPT_INSTANCE_NETWORK_1:?Run demo/run.sh}" }
+  instance-2: { external: true, name: "${KEPT_INSTANCE_NETWORK_2:?Run demo/run.sh}" }
+  instance-3: { external: true, name: "${KEPT_INSTANCE_NETWORK_3:?Run demo/run.sh}" }
+
+volumes:
+  plc-data:
+  pds-data:
+  home-data:

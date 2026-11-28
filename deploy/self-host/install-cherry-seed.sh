@@ -421,7 +421,12 @@ else
 fi
 
 # ---- the service ------------------------------------------------------------------------------
-image_tag="$(git -C "$source_dir" rev-parse --short=12 HEAD:apps/cherry-seed 2>/dev/null || echo local)"
+# The app image is built from the exported app and the files beside it (deploy/cherry-seed/app-image).
+if trees="$(git -C "$source_dir" rev-parse HEAD:apps/cherry-seed HEAD:deploy/cherry-seed/app-image 2>/dev/null)"; then
+  image_tag="$(sha1sum <<< "$trees" | cut -c1-12)"
+else
+  image_tag=local
+fi
 compose_args="--progress quiet --project-name cherry-seed-$slug --file $cherry/compose.yaml --file $cherry/compose.production.yaml --env-file $instance_env"
 step "Build the images (the first run takes minutes) and write $unit so the instance starts on boot."
 run env CS_STATE_DIR="$state" CS_APP_IMAGE_TAG="$image_tag" docker compose $compose_args build

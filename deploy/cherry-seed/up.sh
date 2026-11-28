@@ -86,7 +86,12 @@ setting() { sed -n "s/^$1='\(.*\)'$/\1/p" "$env_file"; }
 
 export CS_STATE_DIR="$state_dir"
 export CS_APP_IMAGE_TAG
-CS_APP_IMAGE_TAG="$(git -C "$repo" rev-parse --short=12 HEAD:apps/cherry-seed 2>/dev/null || echo local)"
+# The app image is built from the exported app and the files beside it (deploy/cherry-seed/app-image).
+if trees="$(git -C "$repo" rev-parse HEAD:apps/cherry-seed HEAD:deploy/cherry-seed/app-image 2>/dev/null)"; then
+  CS_APP_IMAGE_TAG="$(sha1sum <<< "$trees" | cut -c1-12)"
+else
+  CS_APP_IMAGE_TAG=local
+fi
 compose=(docker compose --progress quiet --project-name "$project" --file "$here/compose.yaml" --env-file "$env_file")
 profiles=()
 if [[ "$with_home" == true && "$(setting CS_WITH_HOME)" != true ]]; then

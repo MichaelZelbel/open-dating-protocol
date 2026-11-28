@@ -11,7 +11,7 @@ RUN = (ROOT / 'demo/run.sh').read_text(encoding='utf-8')
 
 
 class DemoKeepTests(unittest.TestCase):
-    def run_keep(self, existing_instance, marker=False):
+    def run_keep(self, existing_instance, marker=False, option='--keep', marker_text='work=/nowhere\n'):
         with tempfile.TemporaryDirectory() as temp:
             scratch = Path(temp)
             log = scratch / 'docker.log'
@@ -23,24 +23,30 @@ exit 0
 ''', encoding='utf-8')
             docker.chmod(0o755)
             if marker:
-                (scratch / f'odp-demo-keep-{os.getuid()}.env').write_text('work=/nowhere\n', encoding='utf-8')
+                (scratch / f'odp-demo-keep-{os.getuid()}.env').write_text(marker_text, encoding='utf-8')
             env = {**os.environ, 'PATH': f'{scratch}:{os.environ["PATH"]}', 'TMPDIR': str(scratch),
                    'DOCKER_LOG': str(log), 'EXISTING_PROJECT': existing_instance}
-            result = subprocess.run(['bash', str(ROOT / 'demo/run.sh'), '--keep'], env=env, capture_output=True, text=True)
+            result = subprocess.run(['bash', str(ROOT / 'demo/run.sh'), option], env=env, capture_output=True, text=True)
             calls = log.read_text(encoding='utf-8') if log.exists() else ''
             return result, calls
-
-    def test_keep_refuses_a_same_named_instance_before_touching_anything(self):
-        result, calls = self.run_keep('cherry-seed-city-walks')
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('already exists', result.stderr)
-        self.assertNotRegex(calls, r'(^|\n)(rm|compose --progress)')
 
     def test_keep_refuses_while_a_kept_demo_exists(self):
         result, calls = self.run_keep('none', marker=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn('already running', result.stderr)
         self.assertNotIn('ps ', calls)
+
+    def test_stop_removes_every_project_the_kept_demo_recorded_and_no_other(self):
+        result, calls = self.run_keep('none', marker=True, option='--stop',
+                                      marker_text='work=/nowhere\nproject=odp-two-homes-abc\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        projects = set(re.findall(r'label=com\.docker\.compose\.project=(\S+)', calls))
+        self.assertEqual(projects, {'odp-two-homes-abc', 'odp-two-homes-abc-home', 'odp-two-homes-abc-cherry-seed',
+                                    'odp-two-homes-abc-city-walks', 'odp-two-homes-abc-world-hangouts'})
+
+    def test_kept_instances_never_use_the_names_up_sh_gives_a_persons_own_instance(self):
+        self.assertNotIn('up.sh', re.sub(r'#.*', '', RUN))
+        self.assertNotIn('cherry-seed-$', RUN)
 
     def test_instance_slugs_equal_slug_of_name(self):
         rows = re.search(r'^instances=\((.*)\)$', RUN, re.M).group(1)
