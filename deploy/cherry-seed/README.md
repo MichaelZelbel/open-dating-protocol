@@ -68,13 +68,18 @@ member's authenticated `owner-session`, writes the profile in the member's own S
 back to compare the display name.
 
 If an owner-session request fails, its failure line shows UTC time, HTTP status (or `unavailable`), a fixed response
-signature and the request ID. Matching local events show whether Kong generated the response, the functions
-dispatcher failed, or the managed worker returned it. Missing events are marked `evidence-unavailable`. The line
-omits credentials, authorization headers, and profile payloads.
+signature and the request ID. When matching events agree, the line identifies whether Kong generated the response, the functions
+dispatcher failed, or the managed worker returned it. `upstream of Kong` means Kong proxied the response but
+the functions events do not establish which component produced it. `unknown` means the Kong evidence is missing,
+ambiguous, or disagrees with the HTTP status. Missing events are marked `evidence-unavailable`, and interrupted
+log reads are marked `collection-incomplete`. The line omits credentials, authorization headers, and profile payloads.
 
 Start the instance with the `up.sh --with-home` command above from this revision to enable both service events.
 To refresh an older local instance while retaining its data, run `down.sh --keep-data` with the same `--name`, then
-start it again with the command above.
+start it again with the command above. If the saved lab certificates have expired, remove only the
+`ca.pem`, `cert.pem`, and `key.pem` files from `${XDG_STATE_HOME:-~/.local/state}/cherry-seed/<slug>/tls/`
+while the instance is stopped. The next start generates a new chain and uses the saved settings and volumes.
+Trust the new CA if you browse the home.
 
 ### Browsing the home
 
@@ -121,4 +126,7 @@ two base images are replaced by digests through Compose `additional_contexts`.
 
 To bump: choose a Supabase commit, copy the same files, reapply the gateway and dispatcher adaptations, update the image tags in the header of
 `compose.yaml`, resolve each with `docker buildx imagetools inspect <tag> --format '{{.Manifest.Digest}}'`,
-write the digests into `compose.yaml`, and run the three commands above. The PDS base digest lives in `deploy/pds-patched/Dockerfile`; bump it there, re-check `patch-pds.mjs`, then write the new tag printed by `deploy/pds-patched/build.sh` into the `&pds-image` line of `compose.yaml`.
+write the digests into `compose.yaml`, and run the standalone smoke check and teardown above. From a checkout
+with the pin changes committed, run `node deploy/cherry-seed/managed-check.runtime.mjs`. This starts and removes
+a disposable local-home project and runs the documented check against controlled worker, dispatcher, and gateway
+failures. It also probes requests that should produce no diagnostic events. The PDS base digest lives in `deploy/pds-patched/Dockerfile`; bump it there, re-check `patch-pds.mjs`, then write the new tag printed by `deploy/pds-patched/build.sh` into the `&pds-image` line of `compose.yaml`.

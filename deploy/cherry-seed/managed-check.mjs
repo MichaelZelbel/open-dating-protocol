@@ -1,6 +1,6 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { setTimeout } from 'node:timers/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
 const docker = promisify(execFile)
@@ -37,24 +37,55 @@ export async function readSession(response) {
 }
 
 export function projectEvents(service, raw, id) {
+  return raw.split('\n').flatMap((line) => projectEvent(service, line, id) ?? [])
+}
+
+function projectEvent(service, line, id) {
+  const time = timestamp.exec(line)
+  if (!time) return
   const pattern = service === 'kong' ? kongEvent : functionsEvent
-  const events = []
-  for (const line of raw.split('\n')) {
-    const time = timestamp.exec(line)
-    if (!time) continue
-    const ms = `${time[1]}.${time[2].slice(0, 3)}Z`
-    const parsed = new Date(ms)
-    if (!Number.isFinite(+parsed) || parsed.toISOString() !== ms) continue
-    const match = pattern.exec(line.slice(time[0].length))
-    if (!match || match[1] !== id) continue
-    const [, , stage, status] = match
-    events.push({
-      time: time[0].trimEnd(),
-      stage: stage.startsWith('worker ') ? 'worker' : stage,
-      status: status ? Number(status) : undefined,
-    })
+  const match = pattern.exec(line.slice(time[0].length))
+  if (!match || match[1] !== id) return
+
+  const ms = `${time[1]}.${time[2].slice(0, 3)}Z`
+  const parsed = new Date(ms)
+  if (!Number.isFinite(+parsed) || parsed.toISOString() !== ms) return
+  const [, , stage, status] = match
+  return {
+    time: time[0].trimEnd(),
+    stage: stage.startsWith('worker ') ? 'worker' : stage,
+    status: status ? Number(status) : undefined,
   }
-  return events
+}
+
+function scanLines(stream, visit) {
+  const maxLineLength = 16 * 1024
+  let pending = ''
+  stream.setEncoding('utf8')
+  stream.on('data', (chunk) => {
+    const parts = chunk.split('\n')
+    for (const part of parts.slice(0, -1)) {
+      if (pending !== null && pending.length + part.length <= maxLineLength) visit(pending + part)
+      pending = ''
+    }
+    const tail = parts.at(-1)
+    pending = pending !== null && pending.length + tail.length <= maxLineLength ? pending + tail : null
+  })
+}
+
+function readLogs(container, since, timeout, visit) {
+  return new Promise((resolve) => {
+    const child = spawn('docker', ['logs', '--timestamps', '--since', since, container], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeout)
+    child.on('error', () => {})
+    for (const stream of [child.stdout, child.stderr]) {
+      scanLines(stream, visit)
+    }
+    child.once('close', (code) => {
+      clearTimeout(timer)
+      resolve(code === 0)
+    })
+  })
 }
 
 function origin(status, kong, functions) {
@@ -73,46 +104,57 @@ function origin(status, kong, functions) {
   return 'upstream of Kong (finer attribution unavailable)'
 }
 
-export function formatFailure({ id, time, status, signature }, { kong, functions }) {
-  const evidence = (events) => events.map(({ time, stage, status }) =>
-    [time, stage, status].filter((part) => part !== undefined).join(' ')).join(', ') || 'evidence-unavailable'
-  return `owner-session at ${time}; HTTP ${status ?? 'unavailable'}; signature=${signature}; request-id=${id}; origin=${origin(status, kong, functions)}; Kong=[${evidence(kong)}]; functions=[${evidence(functions)}]`
+export function formatFailure({ id, time, status, signature }, { kong, functions, incomplete = {} }) {
+  const evidence = (events, partial) => {
+    const fields = events.map(({ time, stage, status }) =>
+      [time, stage, status].filter((part) => part !== undefined).join(' '))
+    if (partial) fields.push('collection-incomplete')
+    return fields.join(', ') || 'evidence-unavailable'
+  }
+  return `owner-session at ${time}; HTTP ${status ?? 'unavailable'}; signature=${signature}; request-id=${id}; origin=${origin(status, kong, functions)}; Kong=[${evidence(kong, incomplete.kong)}]; functions=[${evidence(functions, incomplete.functions)}]`
 }
 
 async function collectEvents(project, id, start, status) {
   const deadline = performance.now() + 2_000
   const since = new Date(start - 1_000).toISOString()
-  const evidence = { kong: [], functions: [] }
-
-  async function command(...args) {
-    const timeout = Math.floor(deadline - performance.now())
-    if (timeout <= 0) return
+  const evidence = { kong: [], functions: [], incomplete: {} }
+  const services = await Promise.all(['kong', 'functions'].map(async (service) => {
     try {
-      return await docker('docker', args, { timeout, maxBuffer: 256 * 1024, killSignal: 'SIGKILL' })
+      const { stdout } = await docker('docker', ['ps', '-a', '--filter', `label=com.docker.compose.project=${project}`,
+        '--filter', `label=com.docker.compose.service=${service}`, '--format', '{{.ID}}'],
+      { timeout: Math.floor(deadline - performance.now()), maxBuffer: 4096, killSignal: 'SIGKILL' })
+      const container = stdout.trim()
+      if (/^[a-f0-9]{12,64}$/.test(container)) return { service, container, seen: new Set() }
     } catch {
-      // Docker errors may contain raw logs or configuration.
+      // Docker errors can contain local configuration.
     }
-  }
-
-  const services = Object.keys(evidence)
-  const containers = await Promise.all(services.map(async (service) => {
-    const result = await command('ps', '-a', '--filter', `label=com.docker.compose.project=${project}`,
-      '--filter', `label=com.docker.compose.service=${service}`, '--format', '{{.ID}}')
-    const container = result?.stdout.trim()
-    return /^[a-f0-9]{12,64}$/.test(container) ? container : undefined
   }))
-  if (!containers.some(Boolean)) return evidence
+  const available = services.filter(Boolean)
+  if (!available.length) return evidence
 
   while (performance.now() < deadline) {
-    await Promise.all(services.map(async (service, index) => {
-      if (!containers[index]) return
-      const logs = await command('logs', '--timestamps', '--since', since, containers[index])
-      if (!logs) return
-      evidence[service] = [...projectEvents(service, logs.stdout, id), ...projectEvents(service, logs.stderr, id)]
+    await Promise.all(available.map(async ({ service, container, seen }) => {
+      const timeout = Math.floor(deadline - performance.now())
+      if (timeout <= 0) return
+      let truncated = false
+      const complete = await readLogs(container, since, timeout, (line) => {
+        const event = projectEvent(service, line, id)
+        if (!event) return
+        // Each retry rereads the same window. Keep each distinct projected record once.
+        const key = JSON.stringify(event)
+        if (seen.has(key)) return
+        if (seen.size >= 16) {
+          truncated = true
+          return
+        }
+        seen.add(key)
+        evidence[service].push(event)
+      })
+      evidence.incomplete[service] = !complete || truncated
     }))
     if (['Kong', 'managed worker', 'functions dispatch'].includes(origin(status, evidence.kong, evidence.functions))) break
     const remaining = deadline - performance.now()
-    if (remaining > 0) await setTimeout(Math.min(100, remaining))
+    if (remaining > 0) await delay(Math.min(100, remaining))
   }
   return evidence
 }

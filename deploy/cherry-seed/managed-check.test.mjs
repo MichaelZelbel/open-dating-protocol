@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { formatFailure, openOwnerSession, projectEvents, readSession } from './managed-check.mjs'
 
@@ -77,3 +81,32 @@ test('transport failure prints fixed evidence when the project has no containers
   assert.match(result.failure, /HTTP unavailable; signature=transport-failure/)
   assert.doesNotMatch(result.failure, /auth-sentinel/)
 })
+
+for (const mode of ['noisy', 'delayed', 'interrupted']) {
+  test(`collector preserves matching events with ${mode} Docker reads`, async (t) => {
+    const scratch = mkdtempSync(join(tmpdir(), 'cherry-seed-check-'))
+    const fixture = join(scratch, 'request.json')
+    const script = fileURLToPath(new URL('./managed-check-docker.fixture.mjs', import.meta.url))
+    writeFileSync(join(scratch, 'docker'), `#!/bin/sh\nexec node "$CS_DOCKER_SCRIPT" "$@"\n`, { mode: 0o755 })
+    const env = { PATH: `${scratch}:${process.env.PATH}`, CS_DOCKER_FIXTURE: fixture, CS_DOCKER_SCRIPT: script }
+    for (const [key, value] of Object.entries(env)) {
+      const before = process.env[key]
+      process.env[key] = value
+      t.after(() => {
+        if (before === undefined) delete process.env[key]
+        else process.env[key] = before
+      })
+    }
+    t.after(() => rmSync(scratch, { recursive: true, force: true }))
+
+    const { failure } = await openOwnerSession((id) => {
+      writeFileSync(fixture, JSON.stringify({ id, time, mode }))
+      return Response.json({ error: knownError }, { status: 503 })
+    }, 'cherry-seed-collector-fixture')
+    assert.match(failure, /HTTP 503;.*origin=managed worker;/)
+    assert.ok(failure.includes(`Kong=[${time} service 503]`))
+    assert.ok(failure.includes(`functions=[${time} entered, ${time} worker 503`))
+    assert.equal(failure.includes('collection-incomplete'), mode === 'interrupted')
+    assert.doesNotMatch(failure, /profile-sentinel/)
+  })
+}
