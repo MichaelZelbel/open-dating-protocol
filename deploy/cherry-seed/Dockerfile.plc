@@ -1,0 +1,27 @@
+# Builds the lab PLC from the pinned did-method-plc context in up.sh.
+FROM node:24.22-alpine3.23@sha256:3946fb783fdce8a2812136ea694bc95c698c4f4096f3fd18568dc27a8ac389dc AS build
+RUN npm install --global pnpm@11.11.0
+WORKDIR /app
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc tsconfig.json ./
+COPY tsconfig ./tsconfig
+COPY packages/lib ./packages/lib
+COPY packages/server ./packages/server
+
+# Keep the store and both installs in one writable layer so pnpm can reuse its
+# files directly during the production install, avoiding overlay copy-up.
+RUN pnpm install --frozen-lockfile \
+ && pnpm run build \
+ && pnpm install --prod --shamefully-hoist --frozen-lockfile --prefer-offline --config.confirm-modules-purge=false
+
+FROM node:24.22-alpine3.23@sha256:3946fb783fdce8a2812136ea694bc95c698c4f4096f3fd18568dc27a8ac389dc
+RUN apk add --no-cache dumb-init
+COPY --from=build /app /app
+WORKDIR /app/packages/server/service
+ENV PORT=3000 NODE_ENV=production
+EXPOSE 3000
+USER node
+LABEL org.opencontainers.image.source="https://github.com/did-method-plc/did-method-plc" \
+      org.opencontainers.image.description="DID PLC server" \
+      org.opencontainers.image.licenses="MIT"
+ENTRYPOINT ["dumb-init", "--"]
+CMD ["node", "--enable-source-maps", "--import=@did-plc/server/telemetry", "index.js"]

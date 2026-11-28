@@ -149,15 +149,35 @@ fail_closed() {
   exit 1
 }
 
-echo "Building images for \"$name\"..."
-if [[ "$(setting CS_WITH_HOME)" == true ]] && ! docker image inspect odp-plc-lab:29f1a70 >/dev/null 2>&1; then
-  docker build --quiet --tag odp-plc-lab:29f1a70 --file packages/server/Dockerfile \
-    'https://github.com/did-method-plc/did-method-plc.git#29f1a70ee9f6f80a25946cac103b2f745e371334' >/dev/null
-fi
+echo "Preparing images for \"$name\"..."
+# Pull registry images while the independent local images build. The home images
+# have local tags and are deliberately excluded from the registry pulls.
+registry_services=(db auth rest storage kong functions)
+image_jobs=()
 if [[ "$(setting CS_WITH_HOME)" == true ]]; then
-  bash "$repo/deploy/pds-patched/build.sh" >/dev/null
+  registry_services+=(pg)
+  if ! docker image inspect odp-plc-lab:29f1a70 >/dev/null 2>&1; then
+    docker build --quiet --tag odp-plc-lab:29f1a70 --file - \
+      'https://github.com/did-method-plc/did-method-plc.git#29f1a70ee9f6f80a25946cac103b2f745e371334' < "$here/Dockerfile.plc" >/dev/null &
+    image_jobs+=("$!")
+  fi
+  bash "$repo/deploy/pds-patched/build.sh" >/dev/null &
+  image_jobs+=("$!")
 fi
-"${compose[@]}" "${profiles[@]}" build >/dev/null
+"${compose[@]}" "${profiles[@]}" pull --policy missing "${registry_services[@]}" &
+image_jobs+=("$!")
+"${compose[@]}" "${profiles[@]}" build >/dev/null &
+image_jobs+=("$!")
+
+# Reap every worker before creating the project, including after a preparation error.
+images_ready=true
+for job in "${image_jobs[@]}"; do
+  wait "$job" || images_ready=false
+done
+if [[ "$images_ready" != true ]]; then
+  echo 'Cherry Seed images could not be prepared.' >&2
+  exit 1
+fi
 "${compose[@]}" "${profiles[@]}" up --no-start >/dev/null
 [[ "$(docker network inspect --format '{{.Internal}}' "${project}_internal")" == true ]] ||
   fail_closed 'The internal network is not isolated from the outside.'
