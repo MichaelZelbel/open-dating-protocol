@@ -29,8 +29,6 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd -- "$root/.." && pwd)"
 seed="$repo/deploy/cherry-seed"
 source "$root/keep-record.sh"
-source "$root/bind-conflict.sh"
-source "$seed/standalone-compose.sh"
 
 # Name, app id and look of the three Cherry Seed instances; the first two use home A, the third home B.
 instances=("Cherry Seed:cherry-seed:cherry-seed" "City Walks:city-walks:harbour" "World Hangouts:world-hangouts:meadow")
@@ -46,7 +44,7 @@ remove_projects() {
   check_docker_engine || return 1
   for instance in "${instances[@]}"; do names+=("$project-$(slug_of "$instance")"); done
   for name in "${names[@]}"; do
-    if ids="$(project_resources "$name" ps --all)"; then
+    if ids="$(resources_to_remove "$name" container ps --all)"; then
       [[ -z "$ids" ]] || docker rm --force --volumes $ids >/dev/null || true
     else
       code=1
@@ -54,7 +52,7 @@ remove_projects() {
   done
   for name in "${names[@]}"; do
     for kind in network volume; do
-      if ids="$(project_resources "$name" "$kind" ls)"; then
+      if ids="$(resources_to_remove "$name" "$kind" "$kind" ls)"; then
         [[ -z "$ids" ]] || docker "$kind" rm $ids >/dev/null || true
       else
         code=1
@@ -79,6 +77,16 @@ project_resources() {
   local name="$1"
   shift
   docker "$@" --quiet --filter "label=com.docker.compose.project=$name"
+}
+
+resources_to_remove() {
+  local name="$1" kind="$2"
+  shift 2
+  if [[ "$legacy_verified" == true ]]; then
+    printf '%s' "${legacy_resources[$name:$kind]}"
+  else
+    project_resources "$name" "$@"
+  fi
 }
 
 private_directory() {
@@ -110,11 +118,96 @@ check_docker_engine() {
 }
 
 remove_run() {
-  if ! remove_projects || ! rm -rf -- "$work"; then
-    echo "Could not clean up Docker project $project and its work directory: $work" >&2
-    return 1
+  remove_projects || return 1
+  if [[ "$legacy_verified" == true ]]; then
+    [[ "$(stat -c '%d:%i:%z' -- "$keep_record")" == "$legacy_marker_id" && ! -L "$work" ]] || return 1
+    if [[ -e "$work" ]]; then
+      legacy_scratch_has_identity || return 1
+    fi
   fi
-  if [[ "$keep" == true || "$stop" == true ]]; then rm -f -- "$keep_record"; fi
+  rm -rf -- "$work" || return 1
+  if [[ "$keep" == true || "$stop" == true ]]; then rm -f -- "$keep_record" || return 1; fi
+  if [[ "$legacy_verified" == true ]]; then rm -f -- "$legacy_journal"; fi
+}
+
+# The old file has no Engine ID. The labelled containers' original read-only
+# bind mounts link the selected Engine and each occupied project to this scratch tree.
+legacy_verified=false
+declare -A legacy_resources=()
+legacy_proof=()
+verify_legacy_projects() {
+  local name ids networks volumes source target instance kind id identity entry
+  local -a inventory=()
+  local -A saved_inventory=()
+  local -a names=("$project" "$project-home")
+  local confirmed=false
+  for instance in "${instances[@]}"; do names+=("$project-$(slug_of "$instance")"); done
+  if [[ ${#legacy_proof[@]} == 0 ]]; then
+    engine="$(docker_engine)" || return 1
+  else
+    for entry in "${legacy_proof[@]:4}"; do saved_inventory["$entry"]=true; done
+  fi
+  check_docker_engine || return 1
+  for name in "${names[@]}"; do
+    ids="$(project_resources "$name" ps --all --no-trunc)" &&
+      networks="$(project_resources "$name" network ls --no-trunc)" &&
+      volumes="$(project_resources "$name" volume ls)" || return 1
+    legacy_resources[$name:container]="$ids"
+    legacy_resources[$name:network]="$networks"
+    legacy_resources[$name:volume]="$volumes"
+    for kind in container network volume; do
+      while IFS= read -r id; do
+        [[ -n "$id" ]] || continue
+        identity="$id"
+        if [[ "$kind" == volume ]]; then
+          # Docker lists volumes by name. Include their creation metadata so a
+          # replacement under a previously verified name fails the retry.
+          identity="$(docker volume inspect --format '{{json .}}' -- "$id" | sha256sum)" || return 1
+        fi
+        entry="$name:$kind:$id:$identity"
+        if [[ ${#legacy_proof[@]} != 0 ]]; then
+          [[ "${saved_inventory[$entry]:-}" == true ]] || return 1
+        else
+          inventory+=("$entry")
+        fi
+      done <<< "${legacy_resources[$name:$kind]}"
+    done
+    [[ ${#legacy_proof[@]} == 0 && -n "$ids$networks$volumes" ]] || continue
+    [[ -n "$ids" && "$name" != "$project" ]] || return 1
+    if [[ "$name" == "$project-home" ]]; then
+      source="$work/keep-home-config"
+      target=/config
+    else
+      source="$work/state/cherry-seed/${name#"$project-"}/tls"
+      target=/home/kong/tls
+    fi
+    docker container inspect --format '{{json .Mounts}}' $ids |
+      node --input-type=module -e '
+        import { readFileSync, realpathSync, statSync } from "node:fs";
+        const [source, target] = process.argv.slice(1);
+        const mounts = readFileSync(0, "utf8").trim().split("\n").flatMap(line => JSON.parse(line) ?? []);
+        const expectedPath = realpathSync(source);
+        const expected = statSync(source, { bigint: true });
+        const matches = mounts.some(m => {
+          if (m.Type !== "bind" || m.Destination !== target || m.RW !== false ||
+              !m.Source?.startsWith("/")) return false;
+          try {
+            if (realpathSync(m.Source) !== expectedPath) return false;
+            const actual = statSync(m.Source, { bigint: true });
+            return actual.dev === expected.dev && actual.ino === expected.ino;
+          } catch {
+            return false;
+          }
+        });
+        if (!matches) process.exit(1);
+      ' "$source" "$target" || return 1
+    confirmed=true
+  done
+  check_docker_engine || return 1
+  if [[ ${#legacy_proof[@]} == 0 ]]; then
+    [[ "$confirmed" == true ]] && legacy_scratch_has_identity &&
+      save_legacy_proof "${inventory[@]}"
+  fi
 }
 
 if [[ "$keep" == true || "$stop" == true ]]; then
@@ -123,17 +216,34 @@ if [[ "$keep" == true || "$stop" == true ]]; then
   done
   canonical_path user_state -m -- "$user_state"
   keep_dir="$user_state/odp-demo"
-  private_directory "$keep_dir"
-  # Lock the directory inode, which remains in place across starts and stops.
-  exec {state_lock}<"$keep_dir"
-  flock --exclusive --wait 1800 "$state_lock"
+  legacy_scratch="${TMPDIR:-/tmp}"
+  legacy_marker="$legacy_scratch/odp-demo-keep-$(id -u).env"
+  if [[ "$stop" == true && -d "$user_state" && -x "$user_state" &&
+        ! -w "$user_state" && ! -e "$keep_dir" && ! -L "$keep_dir" &&
+        ( -e "$legacy_marker" || -L "$legacy_marker" ) ]]; then
+    # Legacy installs used TMPDIR only. Their marker supplies the lock.
+    :
+  else
+    private_directory "$keep_dir"
+    # Lock the directory inode, which remains in place across starts and stops.
+    exec {state_lock}<"$keep_dir"
+    flock --exclusive --wait 1800 "$state_lock"
+  fi
   keep_record="$keep_dir/run"
   if [[ "$stop" == true ]]; then
     if read_keep_record "$keep_record" "$user_state"; then
       :
     elif [[ "$?" == 2 ]]; then
-      echo 'No kept demo to stop.' >&2
-      exit 1
+      if [[ ! -e "$legacy_marker" && ! -L "$legacy_marker" ]]; then
+        echo 'No kept demo to stop.' >&2
+        exit 1
+      fi
+      if ! read_legacy_keep_record "$legacy_marker" "$legacy_scratch" || ! verify_legacy_projects; then
+        echo 'Could not verify the legacy kept demo on this Docker daemon. Its recovery files were left in place.' >&2
+        exit 1
+      fi
+      keep_record="$legacy_marker_path"
+      legacy_verified=true
     else
       echo "Invalid kept demo record: $keep_record" >&2
       exit 1
@@ -144,6 +254,10 @@ if [[ "$keep" == true || "$stop" == true ]]; then
       printf 'A kept demo is already running or needs cleanup. Run: %s\n' "$stop_command" >&2
       exit 1
     }
+    if [[ -e "$legacy_marker" || -L "$legacy_marker" ]]; then
+      echo 'A legacy kept demo is already running or needs cleanup. Run bash demo/run.sh --stop with its original TMPDIR and Docker daemon.' >&2
+      exit 1
+    fi
   fi
   if [[ "$stop" == true ]]; then
     remove_run || { echo 'The kept demo could not be removed completely; run --stop again.' >&2; exit 1; }
@@ -156,17 +270,20 @@ cleanup() {
   trap - EXIT
   trap '' INT TERM
   if [[ -n "$scenario" && ! -e "$ODP_DEMO_HANDSHAKE_DIR/instances-ready" ]]; then
-    touch "$ODP_DEMO_HANDSHAKE_DIR/instances-aborted"
+    if ! printf 'cancelled\n' > "$ODP_DEMO_HANDSHAKE_DIR/instances-aborted"; then
+      echo 'Could not write the scenario cancellation marker. Stopping the scenario if it is ready.' >&2
+      # homes-ready proves Compose has started the worker. Before that, let the
+      # worker finish or hit its existing deadlines before inventorying the project.
+      if [[ -e "$ODP_DEMO_HANDSHAKE_DIR/homes-ready" ]] && check_docker_engine; then
+        docker kill "$project-scenario" >/dev/null || true
+      fi
+    fi
   fi
   for pid in "${instance_pids[@]}"; do wait "$pid" || true; done
   if [[ -n "$scenario" ]]; then wait "$scenario" || true; fi
   if [[ "$code" == 0 && "$kept_ready" == true ]]; then exit 0; fi
   if [[ "$provisioning" == true ]]; then
-    if [[ "$cleanup_failed" == true ]]; then
-      echo "Could not clean up Docker project $project; retained work directory: $work" >&2
-    else
-      remove_run || code=1
-    fi
+    if [[ "$cleanup_failed" == false ]]; then remove_run || code=1; fi
   else
     if [[ "$work_acquired" == true ]]; then rm -rf -- "$work" || code=1; fi
     if [[ -n "$scratch_record" ]]; then
@@ -177,27 +294,16 @@ cleanup() {
       fi
     fi
   fi
-  if [[ "$code" == 0 && "$keep" == false ]]; then
-    echo 'Nothing is left running. To open the apps in a browser, run: bash demo/run.sh --keep (remove them with: bash demo/run.sh --stop).'
-  fi
   exit "$code"
 }
 instance_pids=()
 scenario=
-defer_signals() {
-  trap 'pending_signal=130' INT
-  trap 'pending_signal=143' TERM
-}
-resume_signals() {
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  (( pending_signal == 0 )) || exit "$pending_signal"
-}
 kept_ready=false cleanup_failed=false provisioning=false work_acquired=false scratch_record=
 trap cleanup EXIT
 # Defer signals while an acquisition can succeed before Bash records its ownership.
 pending_signal=0
-defer_signals
+trap 'pending_signal=130' INT
+trap 'pending_signal=143' TERM
 project="odp-two-homes-$(openssl rand -hex 6)"
 if [[ "$keep" == true ]]; then
   engine="$(docker_engine)" || { echo 'Could not identify the Docker daemon.' >&2; exit 1; }
@@ -214,7 +320,9 @@ else
   work="$(trap '' INT TERM; mktemp -d "${TMPDIR:-/tmp}/odp-two-homes.XXXXXXXX")"
   work_acquired=true
 fi
-resume_signals
+trap 'exit 130' INT
+trap 'exit 143' TERM
+(( pending_signal == 0 )) || exit "$pending_signal"
 provisioning=true
 
 run_user="$(id -u):$(id -g)"
@@ -354,9 +462,16 @@ check_internal() {
   }
 }
 check_internal "$ODP_DEMO_LAB_NETWORK"
+# Compose quiet mode emits the daemon error without progress messages.
 record_bind_conflict() {
-  is_bind_conflict "$@" || return 1
-  rejected_ports+=("$1")
+  local port="$1" diagnostic="$2"
+  local address="127\\.0\\.0\\.1:$port"
+  local conflict="Bind for $address failed: port is already allocated"
+  local rootless="RootlessKit PortManager\\.AddPort\\(\\): listen tcp4 $address: bind: address already in use"
+  local host_bind="failed to bind host port $address/tcp: (.*bind: )?address already in use"
+  local daemon_error="^Error response from daemon: .*($conflict|$rootless|$host_bind)[[:space:]]*$"
+  [[ -n "$port" && "$diagnostic" != *$'\n'* && "$diagnostic" =~ $daemon_error ]] || return 1
+  rejected_ports+=("$port")
 }
 
 # Join the whole wave before classifying failures or removing any project.
@@ -367,10 +482,8 @@ on_instances() {
   local failed=0 unrelated=0
   for instance in "${instances[@]}"; do
     slug="$(slug_of "$instance")"
-    defer_signals
     instance_compose "$instance" "$@" >/dev/null 2>"$work/$slug.stderr" &
     instance_pids+=($!)
-    resume_signals
   done
   for pid in "${instance_pids[@]}"; do
     if wait "$pid"; then statuses+=(0); else statuses+=("$?"); fi
@@ -411,10 +524,8 @@ for instance in "${instances[@]}"; do check_internal "$(instance_project "$insta
 
 # The scenario creates both homes and writes each instance's home settings into its env file; the instances' functions
 # and apps start from those files, and the scenario goes on once they are up.
-defer_signals
-"${compose[@]}" run --rm --no-deps --use-aliases --user "$run_user" scenario &
+"${compose[@]}" run --rm --no-deps --use-aliases --name "$project-scenario" --user "$run_user" scenario &
 scenario=$!
-resume_signals
 for _ in $(seq 300); do
   [[ -e "$ODP_DEMO_HANDSHAKE_DIR/homes-ready" ]] && break
   kill -0 "$scenario" 2>/dev/null || break
@@ -423,9 +534,6 @@ done
 if [[ -e "$ODP_DEMO_HANDSHAKE_DIR/homes-ready" ]]; then
   on_instances '' up --detach --wait --wait-timeout 600 --no-deps functions app
   touch "$ODP_DEMO_HANDSHAKE_DIR/instances-ready"
-elif kill -0 "$scenario" 2>/dev/null; then
-  echo 'The scenario did not prepare the homes in time.' >&2
-  exit 1
 fi
 if ! wait "$scenario"; then
   scenario=
@@ -462,11 +570,26 @@ take_port() {
 }
 
 standalone_ports() (
-  local model saved_home project
-  local -a compose
-  export CS_STATE_DIR="${1%/*}"
-  if ! standalone_compose "$seed" "$1" ||
-    ! model="$("${compose[@]}" config --format json 2>/dev/null)"; then
+  unset CS_APP_PORT CS_API_PORT CS_HOME_PORT CS_WITH_HOME
+  local selection model
+  local -a compose=(docker compose --project-name odp-port-claims --env-file "$1")
+  local -a profiles=()
+  # Use Compose to parse the saved home flag, then read actual publications
+  # from the standalone model, including Compose defaults and active profiles.
+  if ! selection="$("${compose[@]}" --file - config --format json 2>/dev/null <<'YAML'
+services:
+  claims:
+    image: scratch
+    environment:
+      CS_WITH_HOME: ${CS_WITH_HOME:-false}
+YAML
+)" ||
+    ! selection="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(0)).services.claims.environment.CS_WITH_HOME)' <<< "$selection" 2>/dev/null)"; then
+    echo 'Could not parse standalone Cherry Seed settings.' >&2
+    return 1
+  fi
+  if [[ "$selection" == true ]]; then profiles=(--profile home); fi
+  if ! model="$(CS_STATE_DIR="${1%/*}" "${compose[@]}" "${profiles[@]}" --file "$seed/compose.yaml" config --format json 2>/dev/null)"; then
     echo 'Could not render standalone Cherry Seed publications. Check the saved instance settings.' >&2
     return 1
   fi
@@ -488,10 +611,6 @@ configure_kept() {
     [[ -e "$file" ]] || continue
     ports="$(standalone_ports "$file")" || return 1
     while IFS= read -r port; do claimed+=("$port"); done <<< "$ports"
-    if [[ -v CS_APP_PORT || -v CS_API_PORT || -v CS_HOME_PORT || -v COMPOSE_PROFILES ]]; then
-      ports="$(unset CS_APP_PORT CS_API_PORT CS_HOME_PORT COMPOSE_PROFILES; standalone_ports "$file")" || return 1
-      while IFS= read -r port; do claimed+=("$port"); done <<< "$ports"
-    fi
   done
   take_port 9443 || return 1
   home_port="$taken"
@@ -587,7 +706,11 @@ if [[ "$keep" == true ]]; then
   for attempt in 1 2 3; do
     rm -rf -- "$ODP_DEMO_STATE_DIR/cherry-seed" "$home_config"
     if provision_kept; then break; else result=$?; fi
-    if [[ "$result" != 2 || "$attempt" == 3 ]]; then exit 1; fi
+    [[ "$result" == 2 ]] || exit 1
+    if [[ "$attempt" == 3 ]]; then
+      echo 'A selected loopback port was taken on the final startup attempt.' >&2
+      exit 1
+    fi
     remove_projects || { cleanup_failed=true; exit 1; }
     echo 'A selected loopback port was taken during startup. Retrying the kept demo.' >&2
   done
@@ -610,3 +733,4 @@ if [[ "$keep" == true ]]; then
   exit 0
 fi
 echo 'Every instance ran on networks without outbound access and published no port.'
+echo 'Nothing is left running. To open the apps in a browser, run: bash demo/run.sh --keep (remove them with: bash demo/run.sh --stop).'

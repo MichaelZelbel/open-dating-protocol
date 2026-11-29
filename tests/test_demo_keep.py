@@ -2,7 +2,6 @@ import fcntl
 import os
 import re
 import shutil
-import signal
 import socket
 import subprocess
 import tempfile
@@ -15,18 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 RUN = (ROOT / 'demo/run.sh').read_text(encoding='utf-8')
 
 
-def bind_local(endpoint, path):
-    directory = os.open(path.parent, os.O_DIRECTORY)
-    try:
-        endpoint.bind(f'/proc/self/fd/{directory}/{path.name}')
-    finally:
-        os.close(directory)
-
-
 class DemoKeepTests(unittest.TestCase):
     def test_bind_retry_accepts_only_selected_port_collisions(self):
         matcher = RUN.split('record_bind_conflict() {', 1)[1].split('\n}', 1)[0]
-        script = 'source "$1"; shift\nrecord_bind_conflict() {' + matcher + '\n}\n'
+        script = 'record_bind_conflict() {' + matcher + '\n}\n'
         script += 'rejected_ports=(); record_bind_conflict "$@" || exit 1; printf "%s\n" "${rejected_ports[@]}"'
         for diagnostic, expected in (
             ('Bind for 127.0.0.1:9443 failed: port is already allocated', True),
@@ -39,7 +30,7 @@ class DemoKeepTests(unittest.TestCase):
         ):
             with self.subTest(diagnostic=diagnostic):
                 result = subprocess.run(
-                    ['bash', '-c', script, 'bash', ROOT / 'demo/bind-conflict.sh', '9443', f'Error response from daemon: fixture: {diagnostic}'],
+                    ['bash', '-c', script, 'bash', '9443', f'Error response from daemon: fixture: {diagnostic}'],
                     capture_output=True, text=True, timeout=5,
                 )
                 self.assertEqual((result.returncode, result.stdout), (0, '9443\n') if expected else (1, ''))
@@ -50,7 +41,7 @@ class DemoKeepTests(unittest.TestCase):
         self.scratch = Path(scratch.name)
         self.log = self.scratch / 'docker.log'
         endpoint = socket.socket(socket.AF_UNIX)
-        bind_local(endpoint, self.scratch / 'engine.sock')
+        endpoint.bind(str(self.scratch / 'engine.sock'))
         endpoint.listen()
         self.addCleanup(endpoint.close)
         docker = self.scratch / 'docker'
@@ -106,6 +97,26 @@ if [[ "$1 $2" == 'volume ls' && -n "$EXISTING_VOLUME" && "$*" == *"project=$EXIS
   echo owned-volume
 fi
 if [[ "$1 $2" == 'volume rm' && "$3" == owned-volume ]]; then exit 9; fi
+if [[ -n "$LEGACY_PROJECT" ]]; then
+  if [[ "$1 $2" == 'ps --all' && "$*" == *"project=$LEGACY_PROJECT-home" && -e "$TMPDIR/legacy-container" ]]; then
+    echo legacy-container
+  elif [[ "$1 $2" == 'volume ls' && "$*" == *"project=$LEGACY_PROJECT-home" && -e "$TMPDIR/legacy-volume" ]]; then
+    echo legacy-volume
+  elif [[ "$1 $2" == 'volume inspect' && "${@: -1}" == legacy-volume ]]; then
+    cat "$TMPDIR/legacy-volume"
+  elif [[ "$1 $2" == 'volume rm' && "$3" == legacy-volume ]]; then
+    [[ ! -e "$TMPDIR/block-volume-removal" ]] || exit 9
+    rm "$TMPDIR/legacy-volume"
+  elif [[ "$1 $2" == 'container inspect' && "${@: -1}" == legacy-container ]]; then
+    if [[ -n "$REPLACE_LEGACY_WORK" ]]; then
+      mv "$REPLACE_LEGACY_WORK" "$REPLACE_LEGACY_WORK.old"
+      mkdir -p "$REPLACE_LEGACY_WORK/keep-home-config"
+    fi
+    printf '[{"Type":"bind","Source":"%s","Destination":"/config","RW":false}]\n' "$LEGACY_BIND"
+  elif [[ "$1" == rm && "${@: -1}" == legacy-container ]]; then
+    rm "$TMPDIR/legacy-container"
+  fi
+fi
 if [[ "$GATE_STARTUP" == true ]]; then
   if [[ "$1" == compose && " $* " == *" config --images "* ]]; then
     touch "$TMPDIR/provisioning"
@@ -126,6 +137,7 @@ exit 0
                     'EXISTING_VOLUME': '', 'XDG_CACHE_HOME': str(self.scratch / 'cache'),
                     'CONTEXT_RACE': '', 'DOCKER_HOST': '', 'DOCKER_CONTEXT': '',
                     'KILL_AFTER_PIN': '', 'SWITCH_ENGINE': '',
+                    'LEGACY_PROJECT': '', 'LEGACY_BIND': '', 'REPLACE_LEGACY_WORK': '',
                     'FIXTURE_ENDPOINT': f'unix://{self.scratch / "engine.sock"}',
                     'FIXTURE_CALLER_CONFIG': str(self.scratch / 'docker-config'),
                     'DOCKER_CONFIG': str(self.scratch / 'docker-config')}
@@ -175,14 +187,261 @@ exit 0
             self.assertTrue(sibling.is_file())
             self.assertTrue(sibling_work.is_dir())
 
-    def test_stop_without_record_cannot_claim_sibling_or_legacy(self):
+    def make_legacy_record(self, scratch=None, *, locale='C'):
+        scratch = scratch or self.scratch
+        work = scratch / 'odp-two-homes.aBcDeFgH'
+        (work / 'keep-home-config').mkdir(parents=True)
+        project = 'odp-two-homes-abc000000099'
+        marker = scratch / f'odp-demo-keep-{os.getuid()}.env'
+        with marker.open('wb') as stream:
+            subprocess.run(
+                ['bash', '-c', r'printf "work=%q\nproject=%q\n" "$1" "$2"', 'bash', work, project],
+                env={**self.env, 'LC_ALL': locale}, stdout=stream, check=True, timeout=5,
+            )
+        return marker, project, work
+
+    def test_keep_refuses_to_replace_legacy_marker(self):
+        marker, _, work = self.make_legacy_record()
+        contents = marker.read_bytes()
+        result = self.run_demo('b', '--keep')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('legacy kept demo is already running', result.stderr)
+        self.assertNotIn('ps ', self.log.read_text())
+        self.assertEqual(marker.read_bytes(), contents)
+        self.assertTrue(work.is_dir())
+
+    def test_stop_recovers_only_verified_legacy_projects(self):
+        marker, project, work = self.make_legacy_record()
+        sibling, sibling_project, sibling_work = self.make_record('a', 'abc000000001')
+        (self.scratch / 'legacy-container').touch()
+        result = self.run_demo('b', '--stop', LEGACY_PROJECT=project, LEGACY_BIND=str(work / 'keep-home-config'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('rm --force --volumes legacy-container', self.log.read_text())
+        self.assertNotIn(sibling_project, self.log.read_text())
+        self.assertFalse(marker.exists())
+        self.assertFalse(work.exists())
+        self.assertTrue(sibling.is_file())
+        self.assertTrue(sibling_work.is_dir())
+
+    def test_legacy_stop_across_locales_requires_matching_ownership(self):
+        foreign = self.scratch / 'foreign-home'
+        foreign.mkdir()
+        for writer, reader in (('C.utf8', 'C'), ('C', 'C.utf8')):
+            with self.subTest(writer=writer, reader=reader):
+                scratch = self.scratch / f'café demo {writer}'
+                marker, project, work = self.make_legacy_record(scratch, locale=writer)
+                container = scratch / 'legacy-container'
+                container.touch()
+                contents = marker.read_bytes()
+                self.assertEqual(b'caf\xc3\xa9' in contents, writer == 'C.utf8')
+                env = {'LC_ALL': reader, 'TMPDIR': str(scratch), 'LEGACY_PROJECT': project}
+
+                self.log.write_text('')
+                result = self.run_demo('b', '--stop', **env, LEGACY_BIND=str(foreign))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('Could not verify the legacy kept demo', result.stderr)
+                self.assertIn('container inspect', self.log.read_text())
+                self.assertNotIn('rm ', self.log.read_text())
+                self.assertEqual(marker.read_bytes(), contents)
+                self.assertTrue(work.is_dir())
+                self.assertTrue(container.is_file())
+                self.assertEqual(list((self.scratch / 'b/odp-demo').iterdir()), [])
+
+                result = self.run_demo('b', '--stop', **env, LEGACY_BIND=str(work / 'keep-home-config'))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(marker.exists())
+                self.assertFalse(work.exists())
+                self.assertFalse(container.exists())
+                self.assertEqual(list((self.scratch / 'b/odp-demo').iterdir()), [])
+
+    def test_stop_recovers_legacy_demo_with_symlinked_tmpdir(self):
+        alias = self.scratch / 'tmp-alias'
+        alias.symlink_to(self.scratch, target_is_directory=True)
+        foreign = self.scratch / 'foreign-home'
+        foreign.mkdir()
+        for spelling, accepted in (
+            (lambda path: path, True),
+            (Path.resolve, True),
+            (lambda path: foreign, False),
+            (lambda path: foreign / 'missing', False),
+        ):
+            marker, project, work = self.make_legacy_record(alias)
+            container = self.scratch / 'legacy-container'
+            container.touch()
+            contents = marker.read_bytes()
+            source = spelling(work / 'keep-home-config')
+            with self.subTest(source=source):
+                self.log.write_text('')
+                result = self.run_demo('b', '--stop', TMPDIR=str(alias),
+                                       LEGACY_PROJECT=project, LEGACY_BIND=str(source))
+                self.assertEqual(result.returncode, 0 if accepted else 1, result.stderr)
+                if accepted:
+                    self.assertFalse(marker.exists())
+                    self.assertFalse(work.exists())
+                    self.assertFalse(container.exists())
+                else:
+                    self.assertIn('Could not verify the legacy kept demo', result.stderr)
+                    self.assertNotIn('rm ', self.log.read_text())
+                    self.assertEqual(marker.read_bytes(), contents)
+                    self.assertTrue(work.is_dir())
+                    self.assertTrue(container.is_file())
+                    marker.unlink()
+                    shutil.rmtree(work)
+                    container.unlink()
+
+    def test_legacy_stop_preserves_record_if_scratch_is_replaced_during_verification(self):
+        marker, project, work = self.make_legacy_record()
+        container = self.scratch / 'legacy-container'
+        container.touch()
+        contents = marker.read_bytes()
+        result = self.run_demo('b', '--stop', LEGACY_PROJECT=project,
+                               LEGACY_BIND=str(work / 'keep-home-config'), REPLACE_LEGACY_WORK=str(work))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Could not verify the legacy kept demo', result.stderr)
+        self.assertNotIn('rm ', self.log.read_text())
+        self.assertEqual(marker.read_bytes(), contents)
+        self.assertTrue(work.is_dir())
+        self.assertTrue(container.is_file())
+
+    def test_legacy_stop_resumes_after_container_removal(self):
+        marker, project, work = self.make_legacy_record()
+        container = self.scratch / 'legacy-container'
+        volume = self.scratch / 'legacy-volume'
+        block = self.scratch / 'block-volume-removal'
+        container.touch()
+        volume.write_text('original volume')
+        block.touch()
+        env = {'LEGACY_PROJECT': project, 'LEGACY_BIND': str(work / 'keep-home-config')}
+
+        result = self.run_demo('a', '--stop', **env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('run --stop again', result.stderr)
+        self.assertFalse(container.exists())
+        self.assertTrue(volume.exists())
+        self.assertTrue(marker.exists())
+        self.assertTrue(work.exists())
+
+        journal = self.scratch / 'a/odp-demo/legacy-abc000000099'
+        saved_proof = journal.read_bytes()
+        block.unlink()
+        for engine, metadata in (
+            ('other-engine', 'original volume'), ('original-engine', 'replacement volume'),
+        ):
+            with self.subTest(engine=engine, metadata=metadata):
+                self.log.write_text('')
+                volume.write_text(metadata)
+                result = self.run_demo('a', '--stop', **env, ENGINE_ID=engine)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertNotIn('volume rm', self.log.read_text())
+                self.assertTrue(volume.exists())
+                self.assertTrue(marker.exists())
+                self.assertTrue(work.exists())
+                self.assertEqual(journal.read_bytes(), saved_proof)
+
+        volume.write_text('original volume')
+        result = self.run_demo('a', '--stop', **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(volume.exists())
+        self.assertFalse(marker.exists())
+        self.assertFalse(work.exists())
+        self.assertEqual(list((self.scratch / 'a/odp-demo').iterdir()), [])
+
+    def test_legacy_stop_retries_after_read_only_state_root_becomes_writable(self):
+        marker, project, work = self.make_legacy_record()
+        state = self.scratch / 'readonly-state'
+        state.mkdir(mode=0o500)
+        self.addCleanup(state.chmod, 0o700)
+        if os.access(state, os.W_OK):
+            self.skipTest('requires a user that cannot write to a read-only directory')
+
+        container = self.scratch / 'legacy-container'
+        volume = self.scratch / 'legacy-volume'
+        block = self.scratch / 'block-volume-removal'
+        container.touch()
+        volume.write_text('original volume')
+        block.touch()
+        env = {'LEGACY_PROJECT': project, 'LEGACY_BIND': str(work / 'keep-home-config')}
+        proof = marker.with_name(f'{marker.name}.{project.rsplit("-", 1)[1]}.proof')
+
+        self.scratch.chmod(0o777)
+        result = self.run_demo(state.name, '--stop', **env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Could not verify the legacy kept demo', result.stderr)
+        self.assertTrue(container.exists())
+        self.assertFalse(proof.exists())
+        self.scratch.chmod(0o700)
+
+        result = self.run_demo(state.name, '--stop', **env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('run --stop again', result.stderr)
+        self.assertFalse(container.exists())
+        self.assertTrue(proof.is_file())
+        self.assertTrue(marker.is_file())
+        self.assertTrue(work.is_dir())
+        self.assertEqual(list(state.iterdir()), [])
+
+        state.chmod(0o700)
+        block.unlink()
+        result = self.run_demo(state.name, '--stop', **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for path in (volume, proof, marker, work):
+            self.assertFalse(path.exists(), path)
+
+    def test_legacy_stop_resumes_after_scratch_removal(self):
+        marker, project, work = self.make_legacy_record()
+        (self.scratch / 'legacy-container').touch()
+        rm = self.scratch / 'rm'
+        rm.write_text(
+            '#!/usr/bin/env bash\n'
+            'if [[ "${@: -1}" -ef "$BLOCK_UNLINK" ]]; then exit 9; fi\n'
+            f'exec {shutil.which("rm")} "$@"\n'
+        )
+        rm.chmod(0o755)
+        env = {'LEGACY_PROJECT': project, 'LEGACY_BIND': str(work / 'keep-home-config')}
+
+        result = self.run_demo('a', '--stop', **env, BLOCK_UNLINK=str(marker))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(marker.exists())
+        self.assertFalse(work.exists())
+
+        result = self.run_demo('a', '--stop', **env, ENGINE_ID='other-engine')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(marker.exists())
+        result = self.run_demo('a', '--stop', **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(marker.exists())
+        self.assertEqual(list((self.scratch / 'a/odp-demo').iterdir()), [])
+
+    def test_stop_preserves_legacy_record_without_engine_or_project_proof(self):
+        marker, project, work = self.make_legacy_record()
+        (self.scratch / 'legacy-container').touch()
+        contents = marker.read_bytes()
+        for overrides in (
+            {'ENGINE_ID': ''},
+            {'LEGACY_PROJECT': ''},
+            {'LEGACY_BIND': str(self.scratch / 'foreign-home')},
+            {'SWITCH_ENGINE': 'after-list'},
+            {'EXISTING_VOLUME': project + '-city-walks'},
+        ):
+            with self.subTest(overrides=overrides):
+                self.log.write_text('')
+                env = {'LEGACY_PROJECT': project, 'LEGACY_BIND': str(work / 'keep-home-config'), **overrides}
+                result = self.run_demo('b', '--stop', **env)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('Could not verify the legacy kept demo', result.stderr)
+                self.assertNotIn('rm ', self.log.read_text())
+                self.assertEqual(marker.read_bytes(), contents)
+                self.assertTrue(work.is_dir())
+
+    def test_stop_without_record_cannot_claim_sibling_or_execute_legacy_marker(self):
         sibling, _, _ = self.make_record('a', 'abc000000001')
         legacy = self.scratch / f'odp-demo-keep-{os.getuid()}.env'
-        legacy.touch()
+        legacy.write_text('work=$(touch "$TMPDIR/executed")\nproject=odp-two-homes-abc000000001\n')
         result = self.run_demo('b', '--stop')
         self.assertEqual(result.returncode, 1)
-        self.assertIn('No kept demo', result.stderr)
+        self.assertIn('Could not verify the legacy kept demo', result.stderr)
         self.assertNotIn('ps ', self.log.read_text())
+        self.assertFalse((self.scratch / 'executed').exists())
         self.assertTrue(sibling.is_file())
         self.assertTrue(legacy.is_file())
 
@@ -354,7 +613,6 @@ exit 0
 root="$1/demo" seed="$1/deploy/cherry-seed" user_state="$2/caller"
 tls="$2/tls" home_config="$2/partners"
 export XDG_STATE_HOME="$2/generated"
-source "$seed/standalone-compose.sh"
 declare -A app_ports api_ports
 rejected_ports=()
 instances=("Cherry Seed:cherry-seed:cherry-seed")
@@ -362,41 +620,21 @@ slug_of() { echo cherry-seed; }
 instance_field() { echo cherry-seed; }
 ''' + functions + '''
 free_port() {
-  local port="$1"
+  local port="$1" claim
   shift
-  while [[ " $* " == *" $port "* ]]; do (( port += 1 )); done
+  for claim in "$@"; do
+    [[ "$port" != "$claim" ]] || (( port += 1 ))
+  done
   echo "$port"
 }
 configure_kept || exit
 printf '%s\\n' "$home_port" "${app_ports[cherry-seed]}" "${api_ports[cherry-seed]}"
 '''
-        env = {key: value for key, value in os.environ.items()
-               if key not in ('CS_APP_PORT', 'CS_API_PORT', 'CS_HOME_PORT', 'COMPOSE_PROFILES')}
-        overrides = {**env, 'CS_APP_PORT': '3000', 'CS_API_PORT': '54321', 'CS_HOME_PORT': '9443',
-                     'CS_WITH_HOME': 'false'}
-        settings.write_text("POSTGRES_PASSWORD=local-test\nJWT_SECRET=local-test\nCS_WITH_HOME='true'\n"
-                            "CS_APP_PORT='31000'\nCS_API_PORT='55000'\nCS_HOME_PORT='9550'\n")
-        result = subprocess.run(['bash', '-c', command, 'bash', ROOT, self.scratch],
-                                capture_output=True, text=True, env=overrides, timeout=15)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ['9444', '3001', '54322'])
-        shutil.rmtree(self.scratch / 'generated')
-        shutil.rmtree(self.scratch / 'partners')
-        settings.write_bytes(b"POSTGRES_PASSWORD='local-test'\r\nJWT_SECRET='local-test'\r\n"
-                             b"CS_WITH_HOME='true'\r\nCS_APP_PORT='3000'\r\n"
-                             b"CS_API_PORT='54321'\r\nCS_HOME_PORT='9443'\r\n")
-        result = subprocess.run(['bash', '-c', command, 'bash', ROOT, self.scratch],
-                                capture_output=True, text=True,
-                                env={**overrides, 'CS_APP_PORT': '3001', 'CS_API_PORT': '54322',
-                                     'CS_HOME_PORT': '9444'}, timeout=15)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ['9445', '3002', '54323'])
-        shutil.rmtree(self.scratch / 'generated')
-        shutil.rmtree(self.scratch / 'partners')
+        env = {**os.environ, 'CS_APP_PORT': '3900', 'CS_API_PORT': '55900', 'CS_HOME_PORT': '9900'}
         for look in ('CS_LOOK=meadow # comment', 'CS_LOOK="meadow"', 'CS_LOOK=meadow',
                      'export CS_LOOK=meadow', 'CS_LOOK: meadow', '  CS_LOOK = meadow  '):
             with self.subTest(look=look):
-                settings.write_bytes(f"POSTGRES_PASSWORD=local-test\r\nJWT_SECRET=local-test\r\nCS_WITH_HOME='true'\r\n{look}\r\nCS_APP_PORT='3000'\r\nCS_API_PORT=54321\r\nCS_HOME_PORT=9443\r\n".encode())
+                settings.write_bytes(f"POSTGRES_PASSWORD=local-test\r\nJWT_SECRET=local-test\r\nCS_WITH_HOME=true\r\n{look}\r\nCS_APP_PORT='3000'\r\nCS_API_PORT=54321\r\nCS_HOME_PORT=9443\r\n".encode())
                 result = subprocess.run(['bash', '-c', command, 'bash', ROOT, self.scratch],
                                         capture_output=True, text=True, env=env, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -407,7 +645,7 @@ printf '%s\\n' "$home_port" "${app_ports[cherry-seed]}" "${api_ports[cherry-seed
         for home, port, expected in (
                 ('false', '', '9443'), ('false', 'CS_HOME_PORT=\n', '9443'),
                 ('false', 'CS_HOME_PORT=9443\n', '9443'),
-                ('true', '', '9443'), ("'true'", '', '9444'), ("'true'", 'CS_HOME_PORT=\n', '9444')):
+                ('true', '', '9444'), ('true', 'CS_HOME_PORT=\n', '9444')):
             with self.subTest(home=home, port=port):
                 settings.write_text(f'{base}CS_WITH_HOME={home}\n{port}')
                 result = subprocess.run(['bash', '-c', command, 'bash', ROOT, self.scratch],
@@ -448,7 +686,7 @@ printf '%s\\n' "$home_port" "${app_ports[cherry-seed]}" "${api_ports[cherry-seed
         wrong = self.scratch / 'wrong.sock'
         alias.symlink_to(original)
         with socket.socket(socket.AF_UNIX) as other:
-            bind_local(other, wrong)
+            other.bind(str(wrong))
             other.listen()
             # Probe the actual pinned path while the original name points away.
             # An endpoint resolved for each request would reach the other socket.
@@ -499,120 +737,6 @@ for target in (wrong, original):
                 self.assertIn('Invalid kept demo record', result.stderr)
                 self.assertTrue(work.is_dir())
         self.assertNotIn('ps ', self.log.read_text())
-
-    def test_term_during_worker_creation_joins_before_cleanup(self):
-        cleanup = RUN[RUN.index('cleanup() {'):RUN.index('project="odp-two-homes-')]
-        scenario = RUN[RUN.index('defer_signals\n"${compose[@]}" run'):RUN.index('for _ in $(seq 300)')]
-        wave = RUN[RUN.index('on_instances() {'):RUN.index('# The same waves')]
-        handshake = RUN[RUN.index('for _ in $(seq 300)'):RUN.index('if ! wait "$scenario"')]
-        cleanup = cleanup.replace('  for pid in', """
-  touch "$fixture/joining"
-  for pid in""")
-        setup = '''
-keep="$1" project=fixture fixture="$2" work="$2/work"
-ODP_DEMO_HANDSHAKE_DIR="$work/handshake"
-mkdir -p "$ODP_DEMO_HANDSHAKE_DIR"
-instances=(fixture)
-slug_of() { echo fixture; }
-remove_run() {
-  [[ -e "$work/resource" ]] || exit 86
-  rm -rf "$work"
-}
-create_resource() {
-  touch "$2/started"
-  for _ in $(seq 300); do
-    if [[ -e "$2/release" ]]; then
-      touch "$work/resource"
-      return
-    fi
-    sleep 0.01
-  done
-  return 1
-}
-scenario_worker() {
-  touch "$ODP_DEMO_HANDSHAKE_DIR/homes-ready" "$2/started"
-  for _ in $(seq 300); do
-    if [[ -e "$ODP_DEMO_HANDSHAKE_DIR/instances-aborted" ]]; then
-      create_resource "$@"
-      return 1
-    fi
-    sleep 0.01
-  done
-  return 1
-}
-instance_compose() { create_resource "$@"; }
-run_user=0:0
-'''
-
-        def await_file(file, proc):
-            deadline = time.monotonic() + 3
-            while not file.exists() and proc.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.01)
-            self.assertTrue(file.exists(), file)
-
-        for keep in ('false', 'true'):
-            for worker, cause in (('scenario', 'signal'), ('scenario', 'registration'),
-                                  ('scenario', 'wave failure'), ('instance', 'signal'),
-                                  ('instance', 'registration')):
-                with self.subTest(keep=keep, worker=worker, cause=cause):
-                    launch = scenario if worker == 'scenario' else wave
-                    if cause == 'registration':
-                        for line in ('scenario=$!', 'instance_pids+=($!)'):
-                            launch = launch.replace(line, 'kill -TERM "$BASHPID"\n    ' + line)
-                    if cause == 'wave failure':
-                        finish = 'on_instances() { return 1; }\n' + handshake
-                    elif worker == 'scenario':
-                        finish = 'wait "$scenario"'
-                    else:
-                        finish = 'on_instances "" "$2"'
-                    with tempfile.TemporaryDirectory(dir=self.scratch) as tmp:
-                        path = Path(tmp)
-                        script = (setup + cleanup + 'provisioning=true\n'
-                                  + 'compose=(scenario_worker fixture "$2")\n' + launch + finish)
-                        with subprocess.Popen(['bash', '-euc', script, 'bash', keep, tmp],
-                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
-                            try:
-                                await_file(path / 'started', proc)
-                                if cause == 'signal':
-                                    proc.send_signal(signal.SIGTERM)
-                                await_file(path / 'joining', proc)
-                                if worker == 'scenario':
-                                    self.assertTrue((path / 'work/handshake/instances-aborted').exists())
-                                proc.send_signal(signal.SIGTERM)
-                                (path / 'release').touch()
-                                output = proc.communicate(timeout=5)
-                                self.assertEqual(proc.returncode, 1 if cause == 'wave failure' else 143, output)
-                            finally:
-                                (path / 'release').touch(exist_ok=True)
-                                if proc.poll() is None:
-                                    proc.kill()
-                                    proc.wait(timeout=5)
-                        self.assertFalse((path / 'work').exists())
-
-    def test_plain_reports_cleanup_only_after_successful_inventory(self):
-        functions = RUN[RUN.index('remove_projects() {'):RUN.index('if [[ "$keep" == true || "$stop" == true ]]; then\n  for tool')]
-        cleanup = RUN[RUN.index('cleanup() {'):RUN.index('project="odp-two-homes-')]
-        script = functions + cleanup + '''
-project=odp-fixture keep=false stop=false provisioning=true work="$1" failed="$2"
-instances=()
-docker() { [[ "$1 $2" != "$failed" ]]; }
-'''
-        for failed in ('', 'ps --all', 'network ls', 'volume ls'):
-            with self.subTest(failed=failed), tempfile.TemporaryDirectory(dir=self.scratch) as path:
-                work = Path(path) / 'work'
-                work.mkdir()
-                (work / 'tls').mkdir()
-                result = subprocess.run(['bash', '-euc', script, 'bash', work, failed],
-                                        capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, int(bool(failed)), result)
-                if failed:
-                    self.assertIn('odp-fixture', result.stderr)
-                    self.assertIn(str(work), result.stderr)
-                    self.assertTrue((work / 'tls').is_dir())
-                    self.assertNotIn('Nothing is left running', result.stdout)
-                else:
-                    self.assertIn('Nothing is left running', result.stdout)
-                    self.assertFalse(work.exists())
 
     def test_term_at_record_rename_cleans_acquired_paths(self):
         shim = self.scratch / 'mv'

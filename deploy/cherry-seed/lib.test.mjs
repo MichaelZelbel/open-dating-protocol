@@ -189,11 +189,12 @@ test('endpoint projections use the instance env codec without exposing other set
       name: settings.CS_NAME, appUrl: settings.CS_APP_URL, apiUrl: settings.CS_API_URL,
       appPort: 3000, apiPort: 54321, homePort: 9443,
     })
+    assert.equal(cli(['endpoints', dir, 'ports']).stdout, '3000\n54321\n9443\n')
     assert.equal(cli(['endpoints', dir, 'app-url']).stdout.trim(), settings.CS_APP_URL)
     assert.deepEqual(cli(['setting-keys', dir]).stdout.trim().split('\n'), Object.keys(settings))
     fs.appendFileSync(path.join(dir, 'instance.env'), "CS_APP_PORT='0'\n")
-    for (const format of [[], ['app-url']]) assert.match(cli(['endpoints', dir, ...format]).stderr, /CS_APP_PORT must be a port/)
+    assert.match(cli(['endpoints', dir, 'ports']).stderr, /CS_APP_PORT must be a port/)
     fs.appendFileSync(path.join(dir, 'instance.env'), "invalid=setting\n")
-    for (const format of [[], ['app-url']]) assert.match(cli(['endpoints', dir, ...format]).stderr, /expected format/)
+    assert.match(cli(['endpoints', dir, 'ports']).stderr, /expected format/)
   })
 })

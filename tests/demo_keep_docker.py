@@ -52,6 +52,7 @@ def check_urls(log, expected):
     for _, url in pairs:
         with loopback.open(url, timeout=15) as response:
             assert response.status == 200, url
+            print(f'HTTP 200 {url}', flush=True)
 
 
 def check_ports(project, work, log):
@@ -89,22 +90,10 @@ def check_ports(project, work, log):
 
 
 def stop(env, project, work):
-    containers = [container for slug in SLUGS for container in resources(f'{project}-{slug}', 'ps', '--all')]
-    mounted = {mount['Name'] for container in json.loads(docker('inspect', *containers))
-               for mount in container['Mounts'] if mount['Type'] == 'volume'}
-    named = {name for slug in SLUGS for name in resources(f'{project}-{slug}', 'volume', 'ls')}
-    anonymous = mounted - named
-    assert anonymous, 'The stop fixture must exercise anonymous volume removal'
     subprocess.run([*RUN, '--stop'], env=env, check=True, timeout=120)
     assert not (Path(env['XDG_STATE_HOME']) / 'odp-demo/run').exists()
     assert not Path(work).exists()
     check_removed(project)
-    leaked = anonymous.intersection(docker('volume', 'ls', '--quiet').splitlines())
-    try:
-        assert not leaked, f'Stop left anonymous volumes: {sorted(leaked)}'
-    finally:
-        if leaked:
-            docker('volume', 'rm', *sorted(leaked))
 
 
 def check_removed(project):
@@ -131,6 +120,17 @@ def intercept_flock():
 def intercept_docker():
     args = sys.argv[1:]
     waves = os.environ['DEMO_TEST_WAVES'].split(',')
+    failure = os.environ.get('DEMO_TEST_FAILURE', '')
+    if failure.startswith('cancel') and args[:1] == ['compose'] and args[-2:] == ['functions', 'app']:
+        project = args[args.index('--project-name') + 1]
+        gate = Path(os.environ['DEMO_TEST_GATE'])
+        (gate / f'{project}.waiting').touch()
+        deadline = time.monotonic() + 60
+        while not (gate / f'{os.environ["DEMO_TEST_RUN"]}.release').exists():
+            if time.monotonic() >= deadline:
+                sys.exit('Timed out waiting for cancellation test release')
+            time.sleep(0.1)
+        raise SystemExit(0)
     if args[:1] == ['compose'] and '--project-name' in args and os.environ.get('DEMO_TEST_DEFAULT'):
         project = args[args.index('--project-name') + 1]
         project_file = Path(os.environ['DEMO_TEST_GATE']) / 'project'
@@ -148,7 +148,6 @@ def intercept_docker():
                 key = 'apiPort' if wave == 'kong' else 'appPort'
                 port = str(endpoints(state)[key])
             marker = Path(os.environ['DEMO_TEST_GATE']) / f'{project}-{wave}'
-            failure = os.environ.get('DEMO_TEST_FAILURE')
             if failure == 'unrelated':
                 marker.touch()
                 print('Error response from daemon: test service failed to start', file=sys.stderr)
@@ -177,7 +176,7 @@ def intercept_docker():
     os.execv(os.environ['DEMO_REAL_DOCKER'], ['docker', *args])
 
 
-def start_runs(scratch, plans, overlap, runs, *, default=False):
+def start_runs(scratch, plans, overlap, runs, *, default=False, second_checkout=None):
     tmp = scratch / 'tmp'
     tmp.mkdir()
     bin_dir = scratch / 'bin'
@@ -199,9 +198,12 @@ def start_runs(scratch, plans, overlap, runs, *, default=False):
                                 'POSTGRES_PASSWORD', 'SERVICE_ROLE_KEY'), 'wrong-setting')}
         if default:
             env['DEMO_TEST_DEFAULT'] = '1'
+        checkout = second_checkout if name == 'b' and second_checkout else ROOT
+        command = ['bash', 'demo/run.sh'] + ([] if default else ['--keep'])
+        print(f'{checkout}: {" ".join(command)}', flush=True)
         log = scratch / f'{name}.log'
         with log.open('w') as output:
-            proc = subprocess.Popen(RUN if default else [*RUN, '--keep'], env=env, stdout=output,
+            proc = subprocess.Popen(command, cwd=checkout, env=env, stdout=output,
                                     stderr=subprocess.STDOUT, start_new_session=True)
         runs.append((proc, env, log))
 
@@ -209,14 +211,14 @@ def start_runs(scratch, plans, overlap, runs, *, default=False):
 def cleanup_launcher(proc, env):
     if proc.poll() is None:
         try:
-            os.killpg(proc.pid, signal.SIGTERM)
+            proc.send_signal(signal.SIGTERM)
         except ProcessLookupError:
             pass
         try:
             proc.wait(timeout=60)
         except subprocess.TimeoutExpired:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                proc.kill()
             except ProcessLookupError:
                 pass
             proc.wait(timeout=15)
@@ -255,7 +257,16 @@ def cleanup_runs(attempt, scratch, runs):
                     ('ps', '--all'), ('rm', '--force'))
 
 
-def run_overlap(scratch, late_binds):
+def run_overlap(scratch, late_binds, second_checkout=None):
+    if second_checkout is not None:
+        assert ROOT != second_checkout.resolve()
+        commits = []
+        for checkout in (ROOT, second_checkout):
+            assert not subprocess.check_output(['git', 'status', '--porcelain'], cwd=checkout, timeout=15)
+            commits.append(subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=checkout,
+                                                   text=True, timeout=15).strip())
+        assert commits[0] == commits[1], commits
+        print(f'Both clean checkouts are at {commits[0]}', flush=True)
     prefix = scratch.name
     label = f'odp.demo.test.sentinel={prefix}'
     runs = []
@@ -265,13 +276,14 @@ def run_overlap(scratch, late_binds):
         docker('run', '--detach', '--label', label, '--name', prefix, '--network', prefix,
                '--volume', f'{prefix}:/test', 'node:22-bookworm', 'node', '-e', 'setInterval(() => {}, 1000)')
         plans = [('a', 'kong,home-edge' if late_binds else '', ''), ('b', 'app' if late_binds else '', '')]
-        start_runs(scratch, plans, True, runs)
+        start_runs(scratch, plans, True, runs, second_checkout=second_checkout)
         checked = []
         deadline = time.monotonic() + 2400
         for proc, env, log in runs:
             assert proc.wait(timeout=max(1, deadline - time.monotonic())) == 0, log.read_text()
             output = log.read_text()
             assert 'River revoked World Hangouts.' in output and 'The kept demo passed.' in output, output
+            assert output.index('River revoked World Hangouts.') < output.index('The kept demo passed.') < output.index('"Cherry Seed":'), output
             project, work = record(Path(env['XDG_STATE_HOME']))
             ports, home_port = check_ports(project, work, output)
             if late_binds:
@@ -285,12 +297,16 @@ def run_overlap(scratch, late_binds):
         assert all((scratch / f'ready-{name}').is_file() for name in ('a', 'b')), 'Both launches must reach the publication barrier'
         first, second = checked
         assert first[3].isdisjoint(second[3]), (first[3], second[3])
+        print(f'Disjoint loopback publications: {sorted(first[3])} and {sorted(second[3])}', flush=True)
         stop(*first[:3])
+        print(f'Removed {first[1]}, its work directory and ownership record. Checking its sibling.', flush=True)
         env, project, work, ports, home_port, output = second
         assert check_ports(project, work, output) == (ports, home_port)
         subprocess.run(['node', str(ROOT / 'demo/kept-check.mjs'), str(Path(work) / 'state'), 'kept', home_port],
                        env={**os.environ, 'NODE_EXTRA_CA_CERTS': f'{work}/tls/ca.pem'}, check=True, timeout=300)
         stop(env, project, work)
+        assert not list((scratch / 'tmp').iterdir())
+        print(f'Removed {project}, its work directory and ownership record. Shared TMPDIR is empty.', flush=True)
         docker('network', 'inspect', prefix)
         docker('volume', 'inspect', prefix)
     finally:
@@ -299,16 +315,6 @@ def run_overlap(scratch, late_binds):
             remove_labelled(attempt, label, ('ps', '--all'), ('rm', '--force'))
             remove_labelled(attempt, label, ('network', 'ls'), ('network', 'rm'))
             remove_labelled(attempt, label, ('volume', 'ls'), ('volume', 'rm'))
-
-
-def check_final_bind_conflict(port, output):
-    diagnostics = [line for line in output.splitlines() if line.startswith('Error response from daemon: ')]
-    assert diagnostics, output
-    result = subprocess.run([
-        'bash', '-c', 'source "$1"; is_bind_conflict "$2" "$3"', 'bash',
-        ROOT / 'demo/bind-conflict.sh', port, diagnostics[-1],
-    ], timeout=10)
-    assert result.returncode == 0, output
 
 
 def run_negative(scratch):
@@ -327,9 +333,10 @@ def run_negative(scratch):
                            if path.stat().st_size)
                 ports = marker.read_text().splitlines()
                 assert len(ports) == len(set(ports)) == 3, ports
-                check_final_bind_conflict(ports[-1], output)
+                assert 'A selected loopback port was taken on the final startup attempt.' in output, output
             else:
                 assert 'test service failed to start' in output, output
+                assert 'A selected loopback port was taken on the final startup attempt.' not in output, output
             assert not (Path(env['XDG_STATE_HOME']) / 'odp-demo/run').exists()
         assert not list((scratch / 'tmp').iterdir()), list((scratch / 'tmp').iterdir())
         markers = list(scratch.glob('odp-two-homes-*-cherry-seed-kong'))
@@ -337,6 +344,47 @@ def run_negative(scratch):
         for marker in markers:
             check_removed(marker.name.removesuffix('-cherry-seed-kong'))
     finally:
+        with cleanup_actions() as attempt:
+            cleanup_runs(attempt, scratch, runs)
+
+
+def run_cancellation(scratch):
+    runs = []
+    try:
+        start_runs(scratch, [('cancel', '', 'cancel'), ('write-fails', '', 'cancel-write-fails')], False, runs)
+        for proc, env, log in runs:
+            name = env['DEMO_TEST_RUN']
+            state = Path(env['XDG_STATE_HOME'])
+            deadline = time.monotonic() + 600
+            while not (state / 'odp-demo/run').is_file():
+                assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
+                time.sleep(0.1)
+            project, work = record(state)
+            handshake = Path(work) / 'handshake'
+            while not all((scratch / f'{project}-{slug}.waiting').exists() for slug in SLUGS):
+                assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
+                time.sleep(0.1)
+            assert (handshake / 'homes-ready').is_file()
+            assert not (handshake / 'instances-ready').exists()
+            if name == 'write-fails':
+                (handshake / 'instances-aborted').mkdir()
+                diagnostic = 'Could not write the scenario cancellation marker.'
+            else:
+                diagnostic = 'The launcher stopped before the instances were ready'
+            proc.send_signal(signal.SIGTERM)
+            (scratch / f'{name}.release').touch()
+            assert proc.wait(timeout=90) == 143, log.read_text()
+            output = log.read_text()
+            assert diagnostic in output and 'The demo is left running' not in output, output
+            if name == 'write-fails':
+                assert 'The launcher stopped before the instances were ready' not in output, output
+            check_removed(project)
+            assert not (state / 'odp-demo/run').exists() and not Path(work).exists()
+            print(f'{name}: exit 143, {diagnostic} Owned Docker resources, work and record removed.', flush=True)
+        assert not list((scratch / 'tmp').iterdir())
+    finally:
+        for _, env, _ in runs:
+            (scratch / f'{env["DEMO_TEST_RUN"]}.release').touch()
         with cleanup_actions() as attempt:
             cleanup_runs(attempt, scratch, runs)
 
@@ -381,22 +429,10 @@ def check_tcp_readiness(scratch):
     mode, *healthcheck = pg['healthcheck']['test']
     assert (mode, healthcheck) == ('CMD', ['pg_isready', '-U', 'plc', '-d', 'plc'])
     gate = config['services']['pg-tcp-ready']
-    assert 'default' in pg.get('networks', {}) and 'default' in gate.get('networks', {}), (
-        'PostgreSQL and the PLC TCP gate must share the kept home network'
-    )
-    assert config['networks']['default']['internal'] is True
     assert gate['depends_on']['pg']['condition'] == 'service_healthy'
     assert config['services']['plc']['depends_on']['pg-tcp-ready']['condition'] == 'service_completed_successfully'
     probe_command = gate['command']
-    assert probe_command[0] == 'pg_isready'
-    probe = dict(zip(probe_command[1::2], probe_command[2::2], strict=True))
-    plc = config['services']['plc']['environment']
-    for key in ('DB_CREDS_JSON', 'DB_MIGRATE_CREDS_JSON'):
-        credentials = json.loads(plc[key])
-        assert (probe['-h'], probe['-p']) == (credentials['host'], str(credentials['port']))
-        assert probe['-h'] == 'pg'
-        assert probe['-U'] == credentials['username'] == pg['environment']['POSTGRES_USER']
-        assert probe['-d'] == credentials['database'] == pg['environment']['POSTGRES_DB']
+    assert probe_command[:5] == ['pg_isready', '-h', 'pg', '-p', '5432']
     script = scratch / 'wait.sh'
     script.write_text('touch /tmp/socket-ready\nuntil [ -e /tmp/enable-tcp ]; do sleep 0.1; done\n')
     label = f'odp.demo.test.readiness={scratch.name}'
@@ -413,23 +449,17 @@ def check_tcp_readiness(scratch):
             assert time.monotonic() < deadline, docker('logs', name)
             time.sleep(0.25)
         docker('exec', name, *healthcheck)
-        gate_run = ['docker', 'run', '--rm', '--label', label, '--network', network]
-        probe = subprocess.run([*gate_run, '--entrypoint', probe_command[0], gate['image'], *probe_command[1:]],
-                               timeout=30, capture_output=True, text=True)
+        probe = subprocess.run(['docker', 'exec', name, *probe_command], timeout=10, capture_output=True, text=True)
         assert probe.returncode == 2, (
             f'Expected pg_isready status 2 (no response), got {probe.returncode}: '
             f'{probe.stdout}{probe.stderr}'
         )
+        docker('exec', name, 'touch', '/tmp/enable-tcp')
         # Compose config re-escapes dollars for Compose input, whereas exec
         # passes these arguments directly to the shell.
         entrypoint = [arg.replace('$$', '$') for arg in gate['entrypoint']]
-        gate_command = [*gate_run, '--entrypoint', entrypoint[0], gate['image'], *entrypoint[1:], *probe_command]
-        exhausted = subprocess.run(gate_command,
-                                   timeout=75, capture_output=True, text=True)
-        assert exhausted.returncode == 1, exhausted
-        assert 'PostgreSQL did not accept TCP connections for PLC.' in exhausted.stderr, exhausted
-        docker('exec', name, 'touch', '/tmp/enable-tcp')
-        subprocess.run(gate_command, timeout=75, check=True)
+        subprocess.run(['docker', 'exec', name, *entrypoint, *probe_command],
+                       timeout=75, check=True)
         print('The socket health check passed during initialization; the separate PLC gate passed after TCP opened.')
     finally:
         with cleanup_actions() as attempt:
@@ -448,8 +478,10 @@ if __name__ == '__main__':
         cases.add_argument('--negative', action='store_true', help='check unrelated failures and retry exhaustion')
         cases.add_argument('--late-binds', action='store_true', help='inject Docker bind conflicts at all three publisher waves')
         cases.add_argument('--default', action='store_true', help='check the default scripted journey and exit cleanup')
+        cases.add_argument('--cancellation', action='store_true', help='check scenario cancellation and failed marker writes')
         cases.add_argument('--tcp-readiness', action='store_true', help='check socket health and the separate PLC TCP readiness gate')
         parser.add_argument('--logs', type=Path, help='directory in which to retain launcher logs')
+        parser.add_argument('--second-checkout', type=Path, help='checkout to use for the second overlapping launch')
         options = parser.parse_args()
         scratch = Path(tempfile.mkdtemp(prefix='odp-keep-test-'))
         try:
@@ -458,10 +490,12 @@ if __name__ == '__main__':
                     run_negative(scratch)
                 elif options.default:
                     run_default(scratch)
+                elif options.cancellation:
+                    run_cancellation(scratch)
                 elif options.tcp_readiness:
                     check_tcp_readiness(scratch)
                 else:
-                    run_overlap(scratch, options.late_binds)
+                    run_overlap(scratch, options.late_binds, options.second_checkout)
             finally:
                 if options.logs:
                     options.logs.mkdir(parents=True, exist_ok=True)

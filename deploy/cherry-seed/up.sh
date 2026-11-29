@@ -54,7 +54,7 @@ here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd -- "$here/../.." && pwd)"
 lib=(node "$here/lib.mjs")
 slug="$(node --input-type=module -e "import { slugOf } from '$here/lib.mjs'; console.log(slugOf(process.argv[1]))" "$name")"
-source "$here/standalone-compose.sh"
+project="cherry-seed-$slug"
 
 # The first port from $1 that nothing listens on, and that no other Cherry Seed instance has chosen.
 free_port() {
@@ -70,8 +70,7 @@ free_port() {
 claimed_ports() {
   local file
   for file in "${XDG_STATE_HOME:-$HOME/.local/state}"/cherry-seed/*/instance.env; do
-    [[ -e "$file" ]] || continue
-    standalone_settings "$here" "$file" CS_APP_PORT CS_API_PORT CS_HOME_PORT
+    [[ -e "$file" ]] && sed -n "s/^CS_\(APP\|API\|HOME\)_PORT='\(.*\)'$/\2/p" "$file"
   done
 }
 
@@ -83,6 +82,7 @@ state_dir="$("${lib[@]}" init --name "$name" \
   $([[ "$no_confirm" == true ]] && echo --no-email-confirm) \
   $([[ "$with_home" == true ]] && echo --with-home))"
 env_file="$state_dir/instance.env"
+setting() { sed -n "s/^$1='\(.*\)'$/\1/p" "$env_file"; }
 
 export CS_STATE_DIR="$state_dir"
 export CS_APP_IMAGE_TAG
@@ -92,12 +92,14 @@ if trees="$(git -C "$repo" rev-parse HEAD:apps/cherry-seed HEAD:deploy/cherry-se
 else
   CS_APP_IMAGE_TAG=local
 fi
-standalone_compose "$here" "$env_file"
-if [[ "$with_home" == true && "$saved_home" != true ]]; then
+compose=(docker compose --progress quiet --project-name "$project" --file "$here/compose.yaml" --env-file "$env_file")
+profiles=()
+if [[ "$with_home" == true && "$(setting CS_WITH_HOME)" != true ]]; then
   echo "Instance \"$name\" was made without a home; remove it with down.sh first." >&2
   exit 1
 fi
-if [[ "$saved_home" == true ]]; then
+if [[ "$(setting CS_WITH_HOME)" == true ]]; then
+  profiles=(--profile home)
   export CS_CHECK_DIAGNOSTICS=true
   # The lab names only exist on the internal network; the gateway answers https there on 8443.
   export CS_FUNCTIONS_SUPABASE_URL=https://supabase.test:8443
@@ -105,47 +107,23 @@ else
   export CS_CHECK_DIAGNOSTICS=false
 fi
 
-if [[ -n "$("${compose[@]}" ps --quiet 2>/dev/null)" ]]; then
+if [[ -n "$("${compose[@]}" "${profiles[@]}" ps --quiet 2>/dev/null)" ]]; then
   echo "Instance \"$name\" is already running. Stop it with: bash deploy/cherry-seed/down.sh --name \"$name\"" >&2
   exit 1
 fi
 
-if ! model="$("${compose[@]}" config --format json 2>/dev/null)" ||
-  ! endpoints="$(node -e '
-    const { services } = JSON.parse(require("fs").readFileSync(0))
-    const app = services.app.ports[0].published
-    const api = services.kong.ports[0].published
-    const home = services["home-edge"]?.ports[0].published ?? ""
-    for (const port of [app, api, ...(home === "" ? [] : [home])]) {
-      if (!/^[0-9]+$/.test(port) || Number(port) < 1 || Number(port) > 65535) process.exit(1)
-    }
-    function atPort(value, port) {
-      const url = new URL(value)
-      url.port = port
-      return url.origin
-    }
-    console.log([app, api, home,
-      atPort(services.auth.environment.GOTRUE_SITE_URL, app),
-      atPort(services.app.environment.APP_SUPABASE_URL, api)].join("\n"))
-  ' <<< "$model" 2>/dev/null)"; then
-  echo 'Could not determine standalone Cherry Seed endpoints. Check the instance settings.' >&2
-  exit 1
-fi
-unset model
-mapfile -t endpoints <<< "$endpoints"
-app_port="${endpoints[0]}" api_port="${endpoints[1]}" home_port="${endpoints[2]}"
-export CS_APP_URL="${endpoints[3]}" CS_API_URL="${endpoints[4]}"
-for published in "$api_port" "$app_port" ${home_port:+"$home_port"}; do
+api_port="$(setting CS_API_PORT)"
+app_port="$(setting CS_APP_PORT)"
+for published in "$api_port" "$app_port" $([[ "$(setting CS_WITH_HOME)" == true ]] && setting CS_HOME_PORT); do
   if [[ "$(free_port "$published")" != "$published" ]]; then
     echo "Port $published is taken; choose another with --port or --api-port." >&2
     exit 1
   fi
 done
 
-anon_key="$(standalone_settings "$here" "$env_file" ANON_KEY)"
 if [[ ! -s "$state_dir/tls/cert.pem" ]]; then
   mkdir -p "$state_dir/tls"
-  sans="DNS:supabase.test,DNS:accounts.$slug.odp.test,DNS:pds.$slug.odp.test,DNS:accounts.$slug.localhost,DNS:pds.$slug.localhost,DNS:$(standalone_settings "$here" "$env_file" CS_APP_ID).odp.test"
+  sans="DNS:supabase.test,DNS:accounts.$slug.odp.test,DNS:pds.$slug.odp.test,DNS:accounts.$slug.localhost,DNS:pds.$slug.localhost,DNS:$(setting CS_APP_ID).odp.test"
   # The functions' TLS client refuses a certificate that is both CA and server, so a one-use CA signs the
   # server certificate; ca.pem is what the containers trust, and the CA key is deleted at once.
   tls="$state_dir/tls"
@@ -161,41 +139,42 @@ fi
 
 fail_closed() {
   echo "$1 Stopping the instance." >&2
-  "${compose[@]}" down --remove-orphans >/dev/null 2>&1 || true
+  "${compose[@]}" "${profiles[@]}" down --remove-orphans >/dev/null 2>&1 || true
   exit 1
 }
 
 echo "Building images for \"$name\"..."
-if [[ "$saved_home" == true ]] && ! docker image inspect odp-plc-lab:29f1a70 >/dev/null 2>&1; then
+if [[ "$(setting CS_WITH_HOME)" == true ]] && ! docker image inspect odp-plc-lab:29f1a70 >/dev/null 2>&1; then
   docker build --quiet --tag odp-plc-lab:29f1a70 --file packages/server/Dockerfile \
     'https://github.com/did-method-plc/did-method-plc.git#29f1a70ee9f6f80a25946cac103b2f745e371334' >/dev/null
 fi
-if [[ "$saved_home" == true ]]; then
+if [[ "$(setting CS_WITH_HOME)" == true ]]; then
   bash "$repo/deploy/pds-patched/build.sh" >/dev/null
 fi
-"${compose[@]}" build >/dev/null
-"${compose[@]}" up --no-start >/dev/null
+"${compose[@]}" "${profiles[@]}" build >/dev/null
+"${compose[@]}" "${profiles[@]}" up --no-start >/dev/null
 [[ "$(docker network inspect --format '{{.Internal}}' "${project}_internal")" == true ]] ||
   fail_closed 'The internal network is not isolated from the outside.'
 
-if [[ "$saved_home" == true ]]; then
+if [[ "$(setting CS_WITH_HOME)" == true ]]; then
   # The functions need the home's admission Space, which exists once the home has started.
   echo 'Starting the home...'
-  "${compose[@]}" up --detach --wait --wait-timeout 600 home >/dev/null ||
+  "${compose[@]}" "${profiles[@]}" up --detach --wait --wait-timeout 600 home >/dev/null ||
     fail_closed 'The home did not become ready.'
-  space_uri="$("${compose[@]}" exec -T home cat /home-data/space.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).spaceUri')"
-  "${lib[@]}" home-settings "$state_dir" "$space_uri" "$home_port"
+  space_uri="$("${compose[@]}" "${profiles[@]}" exec -T home cat /home-data/space.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).spaceUri')"
+  "${lib[@]}" home-settings "$state_dir" "$space_uri"
   # home-settings changed what the functions are configured with; recreate them now, not during the final wait.
-  "${compose[@]}" up --no-start >/dev/null
+  "${compose[@]}" "${profiles[@]}" up --no-start >/dev/null
 fi
 
 echo "Starting \"$name\"..."
-"${compose[@]}" up --detach --wait --wait-timeout 600 >/dev/null ||
+"${compose[@]}" "${profiles[@]}" up --detach --wait --wait-timeout 600 >/dev/null ||
   fail_closed 'The instance did not become ready.'
 
 # The functions download their modules on first use, which needs the `warm` network; once each has loaded
 # they run from the cache and the container is left on the internal network alone.
 echo 'Loading the functions...'
+anon_key="$(setting ANON_KEY)"
 for function_name in odp-bind odp-managed; do
   ANON_KEY="$anon_key" node --input-type=module -e "
     const url = 'http://127.0.0.1:' + process.argv[1] + '/functions/v1/' + process.argv[2]
@@ -206,9 +185,9 @@ for function_name in odp-bind odp-managed; do
     }
     process.exit(1)" "$api_port" "$function_name" || fail_closed "The function $function_name did not load."
 done
-docker network disconnect "${project}_warm" "$("${compose[@]}" ps --quiet functions)" ||
+docker network disconnect "${project}_warm" "$("${compose[@]}" "${profiles[@]}" ps --quiet functions)" ||
   fail_closed 'The functions could not be cut off from the outside network.'
 
 echo "Cherry Seed \"$name\" is ready."
-echo "  app: $CS_APP_URL"
-echo "  api: $CS_API_URL"
+echo "  app: http://localhost:$app_port"
+echo "  api: http://api.$slug.localhost:$api_port"

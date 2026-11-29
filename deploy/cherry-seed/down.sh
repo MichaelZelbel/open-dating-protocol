@@ -28,10 +28,8 @@ command -v docker >/dev/null || { echo 'Cherry Seed requires docker.' >&2; exit 
 command -v node >/dev/null || { echo 'Cherry Seed requires node.' >&2; exit 1; }
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 slug="$(node --input-type=module -e "import { slugOf } from '$here/lib.mjs'; console.log(slugOf(process.argv[1]))" "$name")"
+project="cherry-seed-$slug"
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/cherry-seed/$slug"
-
-source "$here/standalone-compose.sh"
-project="$(standalone_project "$state_dir")"
 
 # Everything Compose made for the instance carries its project label, so removal needs no copy of Compose's settings.
 # --volumes also removes the anonymous volumes the images declare, which carry no label.

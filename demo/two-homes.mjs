@@ -384,7 +384,8 @@ function writeInstanceSettings() {
 async function waitForInstances() {
   fs.writeFileSync('/handshake/homes-ready', '')
   for (let attempt = 0; !fs.existsSync('/handshake/instances-ready'); attempt += 1) {
-    assert(!fs.existsSync('/handshake/instances-aborted'), 'The launcher stopped before the instances were ready')
+    assert(!fs.statSync('/handshake/instances-aborted', { throwIfNoEntry: false })?.isFile(),
+      'The launcher stopped before the instances were ready')
     assert(attempt < 900, 'The instances did not start')
     await delay(1000)
   }
