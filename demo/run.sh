@@ -216,13 +216,20 @@ if [[ "$keep" == true || "$stop" == true ]]; then
   done
   canonical_path user_state -m -- "$user_state"
   keep_dir="$user_state/odp-demo"
-  private_directory "$keep_dir"
-  # Lock the directory inode, which remains in place across starts and stops.
-  exec {state_lock}<"$keep_dir"
-  flock --exclusive --wait 1800 "$state_lock"
-  keep_record="$keep_dir/run"
   legacy_scratch="${TMPDIR:-/tmp}"
   legacy_marker="$legacy_scratch/odp-demo-keep-$(id -u).env"
+  if [[ "$stop" == true && -d "$user_state" && -x "$user_state" &&
+        ! -w "$user_state" && ! -e "$keep_dir" && ! -L "$keep_dir" &&
+        ( -e "$legacy_marker" || -L "$legacy_marker" ) ]]; then
+    # Legacy installs used TMPDIR only. Their marker supplies the lock.
+    :
+  else
+    private_directory "$keep_dir"
+    # Lock the directory inode, which remains in place across starts and stops.
+    exec {state_lock}<"$keep_dir"
+    flock --exclusive --wait 1800 "$state_lock"
+  fi
+  keep_record="$keep_dir/run"
   if [[ "$stop" == true ]]; then
     if read_keep_record "$keep_record" "$user_state"; then
       :

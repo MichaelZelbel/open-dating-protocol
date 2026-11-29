@@ -72,7 +72,7 @@ PY
 }
 
 read_legacy_keep_record() {
-  local marker="$1" scratch="$2" candidate locked_marker
+  local marker="$1" scratch="$2" candidate locked_marker scratch_journal
   [[ -f "$marker" && ! -L "$marker" && -O "$marker" ]] || return 1
   exec {legacy_lock}<"$marker"
   flock --exclusive --wait 30 "$legacy_lock" || return 1
@@ -83,6 +83,15 @@ read_legacy_keep_record() {
     IFS= read -r -d '' candidate && IFS= read -r -d '' project
   } < <(decode_legacy_keep_record "$locked_marker") || return 1
   legacy_journal="$keep_dir/legacy-${project##*-}"
+  scratch_journal="$marker.${project##*-}.proof"
+  if [[ -e "$scratch_journal" || -L "$scratch_journal" ]]; then
+    # Keep using the same proof after an interrupted stop, even if state
+    # becomes writable between attempts.
+    [[ ! -e "$legacy_journal" && ! -L "$legacy_journal" ]] || return 1
+    legacy_journal="$scratch_journal"
+  elif [[ ! -e "$legacy_journal" && ! -L "$legacy_journal" && ! -w "$keep_dir" ]]; then
+    legacy_journal="$scratch_journal"
+  fi
   if [[ -e "$legacy_journal" || -L "$legacy_journal" ]]; then
     [[ -f "$legacy_journal" && ! -L "$legacy_journal" && -O "$legacy_journal" ]] || return 1
     mapfile -d '' -t legacy_proof < "$legacy_journal" || return 1

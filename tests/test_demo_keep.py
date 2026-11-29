@@ -346,6 +346,39 @@ exit 0
         self.assertFalse(work.exists())
         self.assertEqual(list((self.scratch / 'a/odp-demo').iterdir()), [])
 
+    def test_legacy_stop_retries_after_read_only_state_root_becomes_writable(self):
+        marker, project, work = self.make_legacy_record()
+        state = self.scratch / 'readonly-state'
+        state.mkdir(mode=0o500)
+        self.addCleanup(state.chmod, 0o700)
+        if os.access(state, os.W_OK):
+            self.skipTest('requires a user that cannot write to a read-only directory')
+
+        container = self.scratch / 'legacy-container'
+        volume = self.scratch / 'legacy-volume'
+        block = self.scratch / 'block-volume-removal'
+        container.touch()
+        volume.write_text('original volume')
+        block.touch()
+        env = {'LEGACY_PROJECT': project, 'LEGACY_BIND': str(work / 'keep-home-config')}
+        proof = marker.with_name(f'{marker.name}.{project.rsplit("-", 1)[1]}.proof')
+
+        result = self.run_demo(state.name, '--stop', **env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('run --stop again', result.stderr)
+        self.assertFalse(container.exists())
+        self.assertTrue(proof.is_file())
+        self.assertTrue(marker.is_file())
+        self.assertTrue(work.is_dir())
+        self.assertEqual(list(state.iterdir()), [])
+
+        state.chmod(0o700)
+        block.unlink()
+        result = self.run_demo(state.name, '--stop', **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for path in (volume, proof, marker, work):
+            self.assertFalse(path.exists(), path)
+
     def test_legacy_stop_resumes_after_scratch_removal(self):
         marker, project, work = self.make_legacy_record()
         (self.scratch / 'legacy-container').touch()
