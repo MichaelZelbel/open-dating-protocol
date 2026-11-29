@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { generateInstance } from './lib.mjs'
 
@@ -50,16 +52,21 @@ test('every published port is bound to 127.0.0.1', () => {
   assert.ok(ports.includes('127.0.0.1:${CS_HOME_PORT:-9443}:${CS_HOME_PORT:-9443}/tcp'))
 })
 
+function renderCompose(files, env) {
+  const { services } = JSON.parse(execFileSync('docker', [
+    'compose', '--env-file', '/dev/null', ...files, 'config', '--format', 'json',
+  ], { cwd: import.meta.dirname, env: { PATH: process.env.PATH, ...env }, encoding: 'utf8', timeout: 10_000, stdio: 'pipe' }))
+  return services
+}
+
 function renderServices(files, activation = {}) {
   const config = generateInstance({
     name: 'Render Fixture', slug: 'render-fixture', appId: 'render-fixture',
     appPort: 3000, apiPort: 54321, withHome: true,
   })
-  const env = { PATH: process.env.PATH, ...config, CS_STATE_DIR: '/tmp/cherry-seed-render-fixture' }
-  const { services } = JSON.parse(execFileSync('docker', [
-    'compose', '--env-file', '/dev/null', '-f', 'compose.yaml', ...files, 'config', '--format', 'json',
-  ], { cwd: import.meta.dirname, env: { ...env, ...activation }, encoding: 'utf8', timeout: 10_000, stdio: 'pipe' }))
-  return services
+  return renderCompose(['-f', 'compose.yaml', ...files], {
+    ...config, CS_STATE_DIR: '/tmp/cherry-seed-render-fixture', ...activation,
+  })
 }
 
 test('PLC waits for PostgreSQL readiness on the TCP endpoint it uses', () => {
@@ -80,4 +87,38 @@ test('Kong and functions activate together only for standalone local-home config
       assert.equal(services[service].environment.CS_CHECK_DIAGNOSTICS, expected, `${label}: ${service}`)
     }
   }
+})
+
+
+function assertProxyHeadersMount(home) {
+  const [, entrypoint] = home.entrypoint
+  const source = target => home.volumes.find(volume => volume.target === target)
+  const entry = source(entrypoint)
+  assert.ok(entry?.type === 'bind' && entry.read_only, entrypoint)
+  assert.equal(entry.source, fileURLToPath(new URL('./home.mjs', import.meta.url)))
+
+  const imports = fs.readFileSync(entry.source, 'utf8')
+  const specifier = /import \{[^}]*\bproxyRequestHeaders\b[^}]*\} from ['"](\.\.?\/[^'"]+)['"]/.exec(imports)?.[1]
+  assert.ok(specifier, 'home must import the shared proxy header module')
+  const target = path.posix.resolve(path.posix.dirname(entrypoint), specifier)
+  const helper = source(target)
+  assert.ok(helper?.type === 'bind' && helper.read_only, target)
+  assert.equal(helper.source, fileURLToPath(new URL('../../demo/proxy-headers.mjs', import.meta.url)))
+}
+
+test('standalone home mounts the proxy header import at its resolved path', () => {
+  assertProxyHeadersMount(renderServices(['--profile', 'home']).home)
+})
+
+test('kept demo home mounts the proxy header import at its resolved path', () => {
+  const { home } = renderCompose(['-f', '../../demo/kept-home.yaml'], {
+    KEPT_HOME_SLUG: 'render-fixture', KEPT_HOME_PORT: '9443',
+    KEPT_HOME_APP_ID: 'render-fixture', KEPT_HOME_APP_NAME: 'Render Fixture',
+    KEPT_HOME_CONFIG_DIR: '/tmp/kept-render-fixture/config',
+    KEPT_INSTANCE_NETWORK_1: 'fixture-one', KEPT_INSTANCE_NETWORK_2: 'fixture-two',
+    KEPT_INSTANCE_NETWORK_3: 'fixture-three', ODP_DEMO_PG_PASSWORD: 'fixture',
+    ODP_DEMO_TLS_DIR: '/tmp/kept-render-fixture/tls', ODP_DEMO_JWT_A: 'fixture',
+    ODP_DEMO_ADMIN_A: 'fixture', ODP_DEMO_ADMIN_B: 'fixture', ODP_DEMO_PLC_A: 'fixture',
+  })
+  assertProxyHeadersMount(home)
 })
