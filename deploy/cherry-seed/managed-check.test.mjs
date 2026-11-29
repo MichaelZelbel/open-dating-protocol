@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { describeKongMismatch } from './managed-check-report.mjs'
 import { formatFailure, openOwnerSession, projectEvents, readSession } from './managed-check.mjs'
 
 const id = 'a'.repeat(32)
@@ -73,6 +74,56 @@ test('exact marker and event fields separate overlapping requests with the same 
     /origin=unknown \(Kong evidence incomplete\)/)
   assert.match(formatFailure(failure, { ...noEvidence, incomplete: { kong: true } }),
     /Kong=\[evidence-unavailable, collection-incomplete\]/)
+})
+
+const failPrefix = 'FAIL each account has an account on the home, and its profile is written there and read back from the home'
+const kongFailure = (evidence) => `${failPrefix} (${formatFailure({ ...failure, signature: 'other-json' }, evidence)})`
+const expectedKong = { status: 503, signature: 'other-json', gateway: 'exit 503', functions: 'evidence-unavailable' }
+const report = (stdout) => describeKongMismatch(stdout, failPrefix, '\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z', expectedKong)
+const kongExit = projectEvents('kong', kongLine(id, 'exit', 503), id)
+
+for (const [field, alter] of [
+  ['formatted FAIL line', () => 'PASS the test accounts are removed'],
+  ['owner-session time', (line) => line.replace(time, 'unknown')],
+  ['HTTP status', (line) => line.replace('HTTP 503', 'HTTP unavailable').replace('origin=Kong', 'origin=unknown')],
+  ['signature', (line) => line.replace('other-json', 'non-json')],
+  ['request ID', (line) => line.replace(id, 'invalid')],
+  ['origin', (line) => line.replace('origin=Kong', 'origin=unknown')],
+  ['Kong evidence', (line) => line.replace('exit 503', 'error 503')],
+  ['functions evidence', (line) => line.replace('functions=[evidence-unavailable]', `functions=[${time} entered]`)],
+  ['line ending', (line) => line + '; extra field'],
+]) {
+  test(`Kong mismatch report identifies the first mismatch in ${field}`, () => {
+    const line = alter(kongFailure({ ...noEvidence, kong: kongExit }))
+    const diagnostic = report(line)
+    assert.equal(diagnostic.split('\n')[0], field === 'formatted FAIL line' ? 'Formatted FAIL line absent' : line)
+    assert.ok(diagnostic.includes(`\nFirst mismatch: ${field}\n`))
+  })
+}
+
+test('Kong mismatch report preserves projected events and in-window collection status', async () => {
+  const response = Response.json({ profile: 'fixture-profile-sentinel', accessJwt: 'Bearer eyJsecret.token' }, { status: 503 })
+  const { signature } = await readSession(response)
+  const kong = projectEvents('kong', [
+    kongLine(otherId, 'exit', 503),
+    kongLine(id, 'exit', 503) + ' Bearer eyJsecret.token fixture-profile-sentinel accessJwt',
+    kongLine(id, 'error', 503),
+  ].join('\n'), id)
+  const output = report(`${failPrefix} (${formatFailure({ ...failure, signature }, {
+    ...noEvidence, kong, incomplete: { kong: true },
+  })})`)
+  assert.ok(output.includes(`Kong events for ${id}: ${time} exit 503, ${time} error 503`))
+  assert.ok(output.includes('In-window collector status: Kong incomplete; functions no incomplete flag'))
+  assert.doesNotMatch(output, /fixture-profile-sentinel|Bearer |eyJsecret|accessJwt/)
+  assert.ok(!output.includes(otherId))
+
+  const missing = report(kongFailure({ ...noEvidence, incomplete: { functions: true } }))
+  assert.ok(missing.includes(`Kong events for ${id}: absent`))
+  assert.ok(missing.includes('In-window collector status: Kong no incomplete flag; functions incomplete'))
+
+  const unavailable = report('')
+  assert.ok(unavailable.includes('Kong events unavailable without a valid request ID'))
+  assert.ok(unavailable.includes('In-window collector status: Kong unavailable; functions unavailable'))
 })
 
 test('transport failure prints fixed evidence when the project has no containers', async () => {

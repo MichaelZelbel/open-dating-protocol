@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { request } from 'node:http'
 import { join } from 'node:path'
 import { readInstance, stateDir } from './lib.mjs'
+import { describeKongMismatch } from './managed-check-report.mjs'
 
 const repo = join(import.meta.dirname, '..', '..')
 // Both worker and state directories are interpolated into short Compose bind mounts.
@@ -52,6 +53,9 @@ function verifyFailure(status, signature, origin, gateway, functions) {
   const expected = new RegExp(`^${prefix} \\(owner-session at ${time}; HTTP ${status}; signature=${signature}; `
     + `request-id=([a-f0-9]{32}); origin=${origin}; Kong=\\[${time} ${gateway}\\]; functions=\\[${functions.replaceAll('TIME', time)}\\]\\)$`, 'm')
   const match = expected.exec(result.stdout)
+  if (!match && origin === 'Kong') {
+    console.error(describeKongMismatch(result.stdout, prefix, time, { status, signature, gateway, functions }))
+  }
   assert.ok(match, `${origin}: expected the marked check request to produce matching service evidence`)
   console.log(match[0])
   return match[1]
