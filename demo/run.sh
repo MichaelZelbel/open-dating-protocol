@@ -336,7 +336,7 @@ record_bind_conflict() {
   local address="127\\.0\\.0\\.1:$port"
   local conflict="Bind for $address failed: port is already allocated"
   local rootless="RootlessKit PortManager\\.AddPort\\(\\): listen tcp4 $address: bind: address already in use"
-  local host_bind="failed to bind host port $address/tcp: .*bind: address already in use"
+  local host_bind="failed to bind host port $address/tcp: (.*bind: )?address already in use"
   local daemon_error="^Error response from daemon: .*($conflict|$rootless|$host_bind)[[:space:]]*$"
   [[ -n "$port" && "$diagnostic" != *$'\n'* && "$diagnostic" =~ $daemon_error ]] || return 1
   rejected_ports+=("$port")

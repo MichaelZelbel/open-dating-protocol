@@ -15,6 +15,26 @@ RUN = (ROOT / 'demo/run.sh').read_text(encoding='utf-8')
 
 
 class DemoKeepTests(unittest.TestCase):
+    def test_bind_retry_accepts_only_selected_port_collisions(self):
+        matcher = RUN.split('record_bind_conflict() {', 1)[1].split('\n}', 1)[0]
+        script = 'record_bind_conflict() {' + matcher + '\n}\n'
+        script += 'rejected_ports=(); record_bind_conflict "$@" || exit 1; printf "%s\n" "${rejected_ports[@]}"'
+        for diagnostic, expected in (
+            ('Bind for 127.0.0.1:9443 failed: port is already allocated', True),
+            ('failed to bind host port 127.0.0.1:9443/tcp: address already in use', True),
+            ('failed to bind host port 127.0.0.1:9443/tcp: bind: address already in use', True),
+            ('RootlessKit PortManager.AddPort(): listen tcp4 127.0.0.1:9443: bind: address already in use', True),
+            ('failed to bind host port 127.0.0.1:9444/tcp: address already in use', False),
+            ('failed to bind host port 127.0.0.1:9443/tcp: permission denied', False),
+            ('failed to bind host port 127.0.0.1:9443/tcp: address already in use\nservice failed', False),
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                result = subprocess.run(
+                    ['bash', '-c', script, 'bash', '9443', f'Error response from daemon: fixture: {diagnostic}'],
+                    capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual((result.returncode, result.stdout), (0, '9443\n') if expected else (1, ''))
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
