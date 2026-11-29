@@ -1,10 +1,8 @@
-import { proxyResponseHeaders } from './proxy-response-headers.mjs'
+import { proxyRequestHeaders, proxyResponseHeaders } from './proxy-headers.mjs'
 
 export async function forward(request, response, target, port) {
   try {
-    const headers = new Headers(request.headers)
-    for (const name of ['host', 'connection', 'transfer-encoding', 'content-length', 'accept-encoding'])
-      headers.delete(name)
+    const headers = proxyRequestHeaders(request.headers)
     let body
     if (!['GET', 'HEAD'].includes(request.method)) {
       const parts = []

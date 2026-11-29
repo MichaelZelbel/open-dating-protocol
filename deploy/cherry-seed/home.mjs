@@ -21,6 +21,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { registerFeedClient } from './feed-client.mjs'
+import { proxyRequestHeaders } from './proxy-headers.mjs'
 
 const pdsPackage = fs.realpathSync('/app/services/pds/node_modules/@atproto/pds')
 const requirePds = createRequire(path.join(pdsPackage, 'package.json'))
@@ -89,8 +90,7 @@ async function listen(server, port, host) {
 }
 async function forward(request, response, target, port) {
   try {
-    const headers = new Headers(request.headers)
-    for (const name of ['host', 'connection', 'transfer-encoding', 'content-length', 'accept-encoding']) headers.delete(name)
+    const headers = proxyRequestHeaders(request.headers)
     const parts = []
     if (!['GET', 'HEAD'].includes(request.method)) for await (const part of request) parts.push(part)
     const upstream = await fetch(`http://${target}:${port}${request.url}`, {

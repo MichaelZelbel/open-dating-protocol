@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { proxyRequestHeaders } from './proxy-headers.mjs'
 
 // Isolated lab for tools/account-migration. Home A is the home a fictional member leaves, home B the one
 // she moves to. Every name is fictional and lives in a private PLC directory; the public one is never used.
@@ -68,8 +69,7 @@ function startRouting() {
     const target = Object.values(homes).find(home => home.hostname === request.headers.host)
     if (!target) return response.writeHead(404).end()
     try {
-      const headers = new Headers(request.headers)
-      for (const name of ['host', 'connection', 'transfer-encoding', 'content-length', 'accept-encoding']) headers.delete(name)
+      const headers = proxyRequestHeaders(request.headers)
       let body
       if (!['GET', 'HEAD'].includes(request.method)) {
         const parts = []

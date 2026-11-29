@@ -1,4 +1,4 @@
-import { proxyResponseHeaders } from './proxy-response-headers.mjs'
+import { proxyRequestHeaders, proxyResponseHeaders } from './proxy-headers.mjs'
 
 // After home A is destroyed its name answers at once, like a refused connection. Without
 // this the lab's four-thread DNS pool fills with lookups of the vanished container name.
@@ -10,9 +10,7 @@ export function markHostDestroyed(target) {
 export async function forward(request, response, target, port) {
   try {
     if (deadHosts.has(target)) throw new Error('connection refused (home destroyed)')
-    const headers = new Headers(request.headers)
-    for (const name of ['host', 'connection', 'transfer-encoding', 'content-length', 'accept-encoding'])
-      headers.delete(name)
+    const headers = proxyRequestHeaders(request.headers)
     let body
     if (!['GET', 'HEAD'].includes(request.method)) {
       const parts = []

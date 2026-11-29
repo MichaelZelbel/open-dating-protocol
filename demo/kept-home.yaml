@@ -99,6 +99,7 @@ services:
       PDS_ADMIN_PASSWORD: ${ODP_DEMO_ADMIN_A}
     volumes:
       - ../deploy/cherry-seed/home.mjs:/code/home.mjs:ro
+      - ./proxy-headers.mjs:/code/proxy-headers.mjs:ro
       - ../deploy/cherry-seed/feed-client.mjs:/code/feed-client.mjs:ro
       - ../deploy/authority-service:/code/authority-service:ro
       - ../fixtures:/code/fixtures:ro
