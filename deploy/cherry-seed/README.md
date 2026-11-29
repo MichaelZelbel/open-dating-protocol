@@ -63,8 +63,26 @@ home serves every app in that file, and with `CS_SAMPLE_HOST` it loads the ten f
 under that host instead of the three example profiles. `up.sh` sets neither.
 
 `check.mjs` also walks the app's journey through the instance's API with two test accounts (sign-up and sign-in, a
-profile each read back, Browse, like, match, chat) and deletes them. That walk writes the test profiles through the
-app's database functions; the leg through a member's own sign-in at the home (the browser's) is not driven by the check.
+profile each read back, Browse, like, match, chat) and deletes them. With a local home, the check also opens each
+member's authenticated `owner-session`, writes the profile in the member's own Space on the home PDS, and reads it
+back to compare the display name.
+
+If an owner-session request fails, its failure line shows UTC time, HTTP status (or `unavailable`), a fixed response
+signature and the request ID. When matching events agree, the line identifies whether Kong generated the response, the functions
+dispatcher failed, or the managed worker returned it. `upstream of Kong` means Kong proxied the response but
+the functions events do not establish which component produced it. `unknown` means the Kong evidence is missing,
+ambiguous, incomplete, or disagrees with the HTTP status. Missing events are marked `evidence-unavailable`.
+Failed container lookups, interrupted log reads, and more than 16 matching records from a service can leave that
+service marked `collection-incomplete`. The check retries recoverable reads within its two-second budget and
+shows retained records. Kong attribution requires complete Kong evidence. Worker and dispatcher attribution
+also require complete functions evidence. The line omits credentials, authorization headers, and profile payloads.
+
+Start the instance with the `up.sh --with-home` command above from this revision to enable both service events.
+To refresh an older local instance while retaining its data, run `down.sh --keep-data` with the same `--name`, then
+start it again with the command above. If the saved lab certificates have expired, remove only the
+`ca.pem`, `cert.pem`, and `key.pem` files from `${XDG_STATE_HOME:-~/.local/state}/cherry-seed/<slug>/tls/`
+while the instance is stopped. The next start generates a new chain and uses the saved settings and volumes.
+Trust the new CA if you browse the home.
 
 ### Browsing the home
 
@@ -102,12 +120,29 @@ The browser and the app's server use one API address, `http://api.<slug>.localho
 Every image is pinned by digest or built here from pinned sources, and nothing uses `latest`. The Supabase files are trimmed from
 [supabase/supabase](https://github.com/supabase/supabase) `docker/` at commit
 `4466cc4e456aabd487699e0873b415f7a076478f` (Apache-2.0), the last one that used Kong as the gateway
-(Supabase's current default is Envoy): `db/*.sql` and `functions-main/index.ts` are copied unmodified,
-`kong.yml` and `kong-entrypoint.sh` are trimmed. The app image is built from `app-image/Dockerfile`, which is
+(Supabase's current default is Envoy). The files in `db/*.sql` are copied unmodified.
+`kong.yml` and `kong-entrypoint.sh` are trimmed, and the gateway and `functions-main/index.ts` add request
+correlation for the standalone local-home check. The app image is built from `app-image/Dockerfile`, which is
 `apps/cherry-seed/Dockerfile` with one added line that puts the fictional portraits in `app-image/portraits/`
 into the app's `public/images/people/` before the build (the exported app itself is not changed), and its
 two base images are replaced by digests through Compose `additional_contexts`.
 
-To bump: choose a Supabase commit, copy the same files, update the image tags in the header of
+To bump: choose a Supabase commit, copy the same files, reapply the gateway and dispatcher adaptations, update the image tags in the header of
 `compose.yaml`, resolve each with `docker buildx imagetools inspect <tag> --format '{{.Manifest.Digest}}'`,
-write the digests into `compose.yaml`, and run the three commands above. The PDS base digest lives in `deploy/pds-patched/Dockerfile`; bump it there, re-check `patch-pds.mjs`, then write the new tag printed by `deploy/pds-patched/build.sh` into the `&pds-image` line of `compose.yaml`.
+write the digests into `compose.yaml`, and run the standalone smoke check and teardown above. From a checkout
+with the pin changes committed, run `node deploy/cherry-seed/managed-check.runtime.mjs`. This starts and removes
+a disposable local-home project and runs the documented check against controlled worker, dispatcher, and gateway
+failures. It also probes requests that should produce no diagnostic events.
+
+The fixture prints its instance name and scratch directory before startup. If you cancel it with Ctrl-C or
+teardown fails, wait for the fixture command to exit, then use those two printed values from the original checkout:
+
+```sh
+name='<printed fixture instance name>'
+scratch='<printed fixture scratch directory>'
+XDG_STATE_HOME="$scratch/state" bash deploy/cherry-seed/down.sh --name "$name"
+git worktree remove --force "$scratch/checkout"  # if still listed by git worktree list
+rm -rf -- "$scratch"
+```
+
+The PDS base digest lives in `deploy/pds-patched/Dockerfile`; bump it there, re-check `patch-pds.mjs`, then write the new tag printed by `deploy/pds-patched/build.sh` into the `&pds-image` line of `compose.yaml`.

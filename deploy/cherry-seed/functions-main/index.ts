@@ -1,5 +1,5 @@
 // Vendored from supabase/supabase docker/volumes/functions/main/index.ts at commit 4466cc4e456aabd487699e0873b415f7a076478f (Apache-2.0).
-// Unmodified; bump it with the procedure in the README.
+// Adapted for request correlation in the standalone local-home check.
 import * as jose from 'jsr:@panva/jose@6'
 
 console.log('main function started')
@@ -7,6 +7,7 @@ console.log('main function started')
 const JWT_SECRET = Deno.env.get('JWT_SECRET')
 const SUPABASE_JWKS = parseJwks(Deno.env.get('SUPABASE_JWKS'))
 const VERIFY_JWT = Deno.env.get('VERIFY_JWT') === 'true'
+const CHECK_DIAGNOSTICS = Deno.env.get('CS_CHECK_DIAGNOSTICS') === 'true'
 
 // NOTE:(kallebysantos) We don't check for valid keys but just the bare array parsing,
 // let this for 'jose' lib verification
@@ -147,6 +148,11 @@ Deno.serve(async (req: Request) => {
   const servicePath = `/home/deno/functions/${service_name}`
   console.error(`serving the request with ${servicePath}`)
 
+  const marker = CHECK_DIAGNOSTICS && req.method === 'POST' && pathname === '/odp-managed' && !url.search
+    ? req.headers.get('x-cherry-seed-check-id') : null
+  const checkId = marker?.length === 32 && /^[a-f0-9]+$/.test(marker) ? marker : null
+  if (checkId) console.log(`cs-check-functions ${checkId} entered`)
+
   const memoryLimitMb = 150
   const workerTimeoutMs = 1 * 60 * 1000
   const noModuleCache = false
@@ -163,8 +169,11 @@ Deno.serve(async (req: Request) => {
       importMapPath,
       envVars,
     })
-    return await worker.fetch(req)
+    const response = await worker.fetch(req)
+    if (checkId) console.log(`cs-check-functions ${checkId} worker ${response.status}`)
+    return response
   } catch (e) {
+    if (checkId) console.log(`cs-check-functions ${checkId} dispatch-error`)
     const error = { msg: e.toString() }
     return new Response(JSON.stringify(error), {
       status: 500,

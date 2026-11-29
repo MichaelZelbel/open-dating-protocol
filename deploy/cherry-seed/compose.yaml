@@ -130,6 +130,7 @@ services:
       storage: { condition: service_healthy }
     environment:
       KONG_DATABASE: "off"
+      CS_CHECK_DIAGNOSTICS: ${CS_CHECK_DIAGNOSTICS:-false}
       KONG_DECLARATIVE_CONFIG: /usr/local/kong/kong.yml
       KONG_ROUTER_FLAVOR: expressions
       KONG_DNS_ORDER: LAST,A,CNAME
@@ -173,6 +174,7 @@ services:
     environment:
       JWT_SECRET: ${JWT_SECRET}
       SUPABASE_URL: ${CS_FUNCTIONS_SUPABASE_URL:-http://kong:${CS_API_PORT}}
+      CS_CHECK_DIAGNOSTICS: ${CS_CHECK_DIAGNOSTICS:-false}
       SUPABASE_ANON_KEY: ${ANON_KEY}
       SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       SUPABASE_DB_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/postgres

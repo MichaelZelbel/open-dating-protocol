@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import test from 'node:test'
+import { generateInstance } from './lib.mjs'
 
 const lines = fs.readFileSync(new URL('./compose.yaml', import.meta.url), 'utf8').split('\n').filter((line) => !line.trim().startsWith('#'))
 // Built here, from pinned sources: the app and migrator from their Dockerfiles (base images by digest), the
@@ -46,4 +48,24 @@ test('every published port is bound to 127.0.0.1', () => {
   assert.equal(ports.length, 3)
   for (const port of ports) assert.match(port, /^127\.0\.0\.1:/, port)
   assert.ok(ports.includes('127.0.0.1:${CS_HOME_PORT:-9443}:${CS_HOME_PORT:-9443}/tcp'))
+})
+
+test('Kong and functions activate together only for standalone local-home configuration', () => {
+  const config = generateInstance({
+    name: 'Render Fixture', slug: 'render-fixture', appId: 'render-fixture',
+    appPort: 3000, apiPort: 54321, withHome: true,
+  })
+  const env = { PATH: process.env.PATH, ...config, CS_STATE_DIR: '/tmp/cherry-seed-render-fixture' }
+  for (const [label, activation, files, expected] of [
+    ['default', {}, [], 'false'],
+    ['local home', { CS_CHECK_DIAGNOSTICS: 'true' }, ['--profile', 'home'], 'true'],
+    ['production', { CS_CHECK_DIAGNOSTICS: 'true' }, ['-f', 'compose.production.yaml'], 'false'],
+  ]) {
+    const { services } = JSON.parse(execFileSync('docker', [
+      'compose', '--env-file', '/dev/null', '-f', 'compose.yaml', ...files, 'config', '--format', 'json',
+    ], { cwd: import.meta.dirname, env: { ...env, ...activation }, encoding: 'utf8', timeout: 10_000, stdio: 'pipe' }))
+    for (const service of ['kong', 'functions']) {
+      assert.equal(services[service].environment.CS_CHECK_DIAGNOSTICS, expected, `${label}: ${service}`)
+    }
+  }
 })
