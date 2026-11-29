@@ -36,7 +36,7 @@ class CherrySeedUpTests(unittest.TestCase):
                 env.pop(key, None)
             instance = subprocess.check_output(
                 ['node', SEED / 'lib.mjs', 'init', '--name', 'Startup Fixture', '--port', saved[0],
-                 '--api-port', saved[1], '--home-port', saved[2], '--with-home'],
+                 '--api-port', saved[1], '--home-port', saved[2], '--with-home', '--app-id', 'fixture-app'],
                 text=True, env=env, timeout=15).strip()
             settings = Path(instance) / 'instance.env'
             settings.write_bytes(settings.read_bytes().replace(b'\n', b'\r\n'))
@@ -93,6 +93,10 @@ esac
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f'app: http://localhost:{app}', result.stdout)
             self.assertIn(f'api: http://api.startup-fixture.localhost:{api}', result.stdout)
+            san = subprocess.check_output(
+                ['openssl', 'x509', '-in', Path(instance) / 'tls/cert.pem', '-noout', '-ext', 'subjectAltName'],
+                text=True, timeout=10)
+            self.assertIn('DNS:fixture-app.odp.test', san)
             values = settings.read_text()
             for name, port in zip(('APP', 'API', 'HOME'), saved):
                 self.assertIn(f"CS_{name}_PORT='{port}'\n", values)

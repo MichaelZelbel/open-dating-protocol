@@ -142,6 +142,7 @@ for published in "$api_port" "$app_port" ${home_port:+"$home_port"}; do
   fi
 done
 
+anon_key="$(standalone_settings "$here" "$env_file" ANON_KEY)"
 if [[ ! -s "$state_dir/tls/cert.pem" ]]; then
   mkdir -p "$state_dir/tls"
   sans="DNS:supabase.test,DNS:accounts.$slug.odp.test,DNS:pds.$slug.odp.test,DNS:accounts.$slug.localhost,DNS:pds.$slug.localhost,DNS:$(standalone_settings "$here" "$env_file" CS_APP_ID).odp.test"
@@ -195,7 +196,6 @@ echo "Starting \"$name\"..."
 # The functions download their modules on first use, which needs the `warm` network; once each has loaded
 # they run from the cache and the container is left on the internal network alone.
 echo 'Loading the functions...'
-anon_key="$(standalone_settings "$here" "$env_file" ANON_KEY)"
 for function_name in odp-bind odp-managed; do
   ANON_KEY="$anon_key" node --input-type=module -e "
     const url = 'http://127.0.0.1:' + process.argv[1] + '/functions/v1/' + process.argv[2]
