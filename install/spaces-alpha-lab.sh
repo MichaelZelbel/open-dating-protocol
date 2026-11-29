@@ -67,12 +67,16 @@ owned_network() {
 
 wait_pg() {
   for _ in {1..30}; do
-    # The temporary init server accepts Unix socket connections before TCP is ready.
-    docker exec "$PG_NAME" pg_isready -h "$PG_NAME" -p 5432 -U plc -d plc -t 1 >/dev/null 2>&1 && return 0
+    docker exec "$PG_NAME" pg_isready -U plc -d plc "$@" >/dev/null 2>&1 && return 0
     sleep 1
   done
   echo 'Local PLC database did not become ready.' >&2
   return 1
+}
+
+wait_pg_tcp() {
+  # The temporary init server accepts Unix socket connections before TCP is ready.
+  wait_pg -h "$PG_NAME" -p 5432 -t 1
 }
 
 wait_plc() {
@@ -107,7 +111,7 @@ start_existing() {
   # outbound network or public PLC URL must never get a chance to run.
   python3 "$ROOT/tools/seed_demo.py" --check-config >/dev/null || return 1
   docker start "$PG_NAME" >/dev/null || return 1
-  wait_pg || return 1
+  wait_pg_tcp || return 1
   docker start "$PLC_NAME" >/dev/null || return 1
   wait_plc || return 1
   docker start "$PDS_NAME" >/dev/null || return 1
@@ -144,7 +148,7 @@ start() {
     --volume "${PG_VOLUME}:/var/lib/postgresql/data" \
     --env POSTGRES_USER=plc --env "POSTGRES_PASSWORD=$pg_password" --env POSTGRES_DB=plc \
     "$PG_IMAGE" >/dev/null
-  wait_pg
+  wait_pg_tcp
   docker run --detach --name "$PLC_NAME" --label "$LABEL" --network "$NETWORK" \
     --env "DB_CREDS_JSON=$db_creds" --env "DB_MIGRATE_CREDS_JSON=$db_creds" \
     --env ENABLE_MIGRATIONS=true --env OTEL_SDK_DISABLED=true --env PORT=3000 \
