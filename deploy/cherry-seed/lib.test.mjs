@@ -67,6 +67,9 @@ test('home settings exist only with a home, and the tokens fit what the function
   assert.equal(home.handleDomain, 'pds.cherry-seed.odp.test')
   assert.deepEqual(home.appJwk, JSON.parse(values.CS_APP_JWK))
   assert.equal(settings.CS_LAB_MODE, 'true')
+  // Only the kept demo's own script switches the identity bridge on.
+  assert.equal(values.CS_DEMO_IDENTITY_BRIDGE, undefined)
+  assert.equal(settings.CS_DEMO_IDENTITY_BRIDGE, undefined)
 })
 
 test('apps sharing one home point at that home, with their own key', () => {

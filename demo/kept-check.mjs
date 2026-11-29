@@ -4,10 +4,12 @@
 //   node demo/kept-check.mjs <state dir> <home slug> <home port>
 //   1. every kept app lists the ten fictional samples,
 //   2. every portrait the app ships is served by every app,
-//   3. a member who signs up in the first app is found, edited and withdrawn in the other two through the shared home,
+//   3. a member who signs up in the first app is found in the other two, signs in to the second, edits and withdraws there and
+//      from the first (the home tells the apps of each change of sharing),
 //   4. each instance publishes only its app, its API and, for the home, nothing else.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { api, browse, eventually, householdAbout, ownerSession, rpc, signUp, syncHomes } from './app-client.mjs'
@@ -83,62 +85,78 @@ for (const app of apps) {
 }
 console.log(`Every kept app serves all ${portraits.length} portraits.`)
 
-// 3. One member, three apps, one home.
+// 3. One member, three apps, one home. Listing and withdrawing never ask an app to synchronize: the home tells the apps itself.
 const stamp = Date.now().toString(36)
 const person = { name: 'Riverkept', email: `riverkept-${stamp}@example.test`, password: `pw-${stamp}-fictional`, openTo: ['friendship'], headline: `Kept check ${stamp}` }
+const owner = (app) => ({ origin: app.pageBase })
+const managed = (app, token, body) => api(app, '/functions/v1/odp-managed', { token, body, headers: owner(app) })
 const token = await signUp(first, person)
 const session = await ownerSession(first, token)
 const space = session.spaceUri
 assert.equal(session.pdsUrl, home.pds)
 assert.equal(space, `at://${session.did}/space/${SPACE}/profile`)
-const policy = { $type: 'com.atproto.memberspace.policy', publicRead: true, publicWrite: false, allowedApps: apps.map(clientId) }
+const { me } = await rpc(first, 'street_view', token)
 const profile = {
   $type: PROFILE, kind: 'single', displayName: person.name, about: 'Starts here.',
-  people: [{ name: person.name, memberKey: `riverkept-${stamp}`, age: 30, genders: [{ value: 'Woman' }] }],
+  people: [{ name: person.name, memberKey: `c-${createHash('sha256').update(me.person_id).digest('hex').slice(0, 32)}`, age: 30, genders: [{ value: 'Woman' }] }],
 }
 const listing = {
-  $type: LISTING, profile: `${space}/${session.did}/${PROFILE}/self`, headline: person.headline, status: 'on', timing: { kind: 'open' },
-  meet: [{ value: 'Woman' }, { value: 'Man' }], openTo: [{ value: 'friendship' }], where: [{ value: 'vrchat' }],
+  $type: LISTING, profile: `${space}/${session.did}/${PROFILE}/self`, createdBy: 'https://cherishly.love', headline: person.headline, status: 'on',
+  timing: { kind: 'open' }, meet: [{ value: 'Woman' }, { value: 'Man' }], openTo: [{ value: 'friendship' }], where: [{ value: 'vrchat' }],
 }
 const write = (record, collection, rkey, jwt) => pds('com.atproto.space.putRecord', {
   token: jwt, body: { space, repo: session.did, collection, rkey, validate: false, record },
 })
 await write(profile, PROFILE, 'self', session.accessJwt)
 await write(listing, LISTING, LISTING_KEY, session.accessJwt)
-await pds('com.atproto.space.updateSpace', { token: session.accessJwt, body: { space, policy } })
-const publish = async (jwt, allowed) => {
-  // Withdrawing is "home only": the profile stays at the home and no other app is told of it.
-  const delegation = await pds('com.atproto.space.getDelegationToken', { token: jwt }, { space: admissionSpace })
-  await json(`${home.accounts}/v1/profile-directory`, {
-    token, headers: { 'x-odp-client': first.id },
-    body: { mode: allowed.length ? 'selected' : 'home-only', appIds: allowed.map((app) => app.id), delegationToken: delegation.token },
-  })
-}
+await api(first, '/functions/v1/odp-bind', { token, body: { operation: 'bindOwner', ownerMemberKey: profile.people[0].memberKey }, headers: owner(first) })
+
 const viewers = new Map()
-for (const app of others) {
+for (const app of apps) {
   viewers.set(app.id, await signUp(app, { name: 'Viewer', email: `viewer-${app.id}-${stamp}@example.test`, password: `pw-${stamp}-viewer`, openTo: ['friendship'], headline: `Viewer ${app.id} ${stamp}` }))
 }
-const see = (app) => syncHomes(app).then(() => browse(app, viewers.get(app.id), person.headline))
-await publish(session.accessJwt, others)
-for (const app of others) {
-  const rows = await eventually(`${app.name} finds the member`, () => see(app), (found) => found.length === 1)
-  assert.equal(rows.length, 1)
-}
-console.log(`${person.name} signed up in ${first.name}; ${others.map((app) => app.name).join(' and ')} list them.`)
+const SOON = 45
+const see = (app) => browse(app, viewers.get(app.id), person.headline)
+const listedIn = (list, label) => Promise.all(list.map((app) =>
+  eventually(`${app.name} ${label}`, () => see(app), (found) => found.length === 1, SOON)))
+const droppedFrom = (list, label) => Promise.all(list.map((app) =>
+  eventually(`${app.name} ${label}`, () => see(app), (found) => found.length === 0, SOON)))
+const share = (app, jwt, mode) => managed(app, jwt, { operation: 'set-profile-sharing', mode, appIds: [] })
 
-const separate = await ownerSession(first, token, 'session')
-await write({ ...profile, about: 'Edited in the kept demo.' }, PROFILE, 'self', separate.accessJwt)
-for (const app of others) {
-  await eventually(`${app.name} sees the edit`, () => syncHomes(app).then(() => householdAbout(app, person.name)), (found) => found.includes('Edited in the kept demo.'))
-}
-console.log('The owner edited the profile; both other apps show the edit.')
+// Sharing with every connected app, as the member's page does it.
+await share(first, token, 'all')
+await listedIn(others, 'finds the member')
+console.log(`${person.name} signed up in ${first.name} and shared with all apps; ${others.map((app) => app.name).join(' and ')} list them.`)
 
-await pds('com.atproto.space.updateSpace', { token: separate.accessJwt, body: { space, policy: { ...policy, allowedApps: [] } } })
-await publish(separate.accessJwt, [])
-for (const app of others) {
-  await eventually(`${app.name} drops the member`, () => see(app), (found) => found.length === 0)
-}
-console.log('The owner withdrew the profile; both other apps dropped it.')
+// The same sign-in works in the second app, and the member edits their profile there.
+const [second, third] = others
+const secondToken = await eventually(`${second.name} accepts the sign-in`, () => api(second, '/auth/v1/token?grant_type=password', { body: { email: person.email, password: person.password } }).catch(() => null), Boolean, 30)
+  .then((signedIn) => signedIn.access_token)
+const adopted = await managed(second, secondToken, { operation: 'adopt-projected-profile' })
+assert(adopted.ok)
+const secondSession = await ownerSession(second, secondToken)
+assert.equal(secondSession.did, session.did, 'The second app opens the same account')
+const edited = { ...profile, about: 'Edited in the second app.' }
+await pds('com.atproto.space.putRecord', { token: secondSession.accessJwt, body: { space, repo: session.did, collection: PROFILE, rkey: 'self', validate: false, record: edited } })
+// The home announces a change of who may see a profile, not a change to its content. The other apps pick up an edit at
+// their next scheduled pull (every five minutes), which the check asks for; an app the profile was made in reads it
+// again when its member opens the page, which the check does for them.
+const about = (app, refresh) => eventually(`${app.name} sees the edit`, () => refresh().then(() => householdAbout(app, person.name)),
+  (found) => found.includes('Edited in the second app.'), SOON)
+await about(first, () => api(first, '/functions/v1/odp-bind', { token, body: { operation: 'refreshOwner' }, headers: owner(first) }))
+await about(third, () => syncHomes(third))
+console.log(`The owner signed in to ${second.name} and edited the profile; ${first.name} and ${third.name} show the edit.`)
+
+// Withdrawing: from the first app, which every other app follows through the home, then from the second.
+const first_only = await share(first, token, 'cherishly-only')
+assert.equal(first_only.sharing.mode, 'cherishly-only')
+await droppedFrom(others, 'drops the member after the first app withdraws')
+await share(first, token, 'all')
+await listedIn(others, 'finds the member again')
+const only = await share(second, secondToken, 'cherishly-only')
+assert.equal(only.sharing.mode, 'cherishly-only')
+await droppedFrom([third], 'drops the member after the second app withdraws')
+console.log('The owner withdrew the profile in the first app and in the second; the other apps dropped it each time.')
 
 // 4. Nothing beyond the apps, the APIs and the home is published.
 const published = execFileSync('docker', ['ps', '--format', '{{.Ports}}'], { encoding: 'utf8' })

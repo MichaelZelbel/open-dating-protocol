@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { claimOwnerLease } from "../_shared/owner-lease.ts";
 import { P256Keypair } from "@atproto/crypto";
 import { patchProfileInterests, type InterestChange } from "./assistant-interests.ts";
 import {
@@ -14,7 +15,7 @@ import {
   type BackupContext, type BackupHome, type StandbyState,
 } from "./backup-adapter.ts";
 import { isStandbyClient, recoveryKeypair } from "./standby.ts";
-import { plcDirectory } from "../_shared/lab.ts";
+import { identityBridge, plcDirectory } from "../_shared/lab.ts";
 import { acceptedOrigin, PRODUCTION_ORIGIN } from "../_shared/origins.ts";
 import { IntimateRequestError, ownerIntimateSettings, retireIntimateSettings, viewIntimateTags } from "./intimate-settings.ts";
 
@@ -250,12 +251,11 @@ async function sealExistingIntimate(admin: SupabaseClient, managed: Managed, did
 
 /** One request at a time works on a member's identity entry and Space policy (the sharing code's lease). */
 async function withOwnerLease<T>(admin: SupabaseClient, userId: string, run: () => Promise<T>): Promise<T | null> {
-  const claim = await admin.rpc("claim_odp_owner_migration", { p_user_id: userId });
-  if (claim.error) throw claim.error;
-  if (!claim.data) return null;
+  const claimed = await claimOwnerLease(admin, userId);
+  if (!claimed) return null;
   try { return await run(); }
   finally {
-    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: userId, p_claimed: claim.data });
+    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: userId, p_claimed: claimed });
     if (released.error) console.error("Could not release the backup lease", released.error);
   }
 }
@@ -510,9 +510,8 @@ async function writeSharing(admin: SupabaseClient, managed: Managed, did: string
 
 async function updateSharing(admin: SupabaseClient, managed: Managed, did: string, accessJwt: string,
   bearer: string, input: Input, published: boolean) {
-  const claim = await admin.rpc("claim_odp_owner_migration", { p_user_id: managed.user_id });
-  if (claim.error) throw claim.error;
-  if (!claim.data) return { busy: true } as const;
+  const claimed = await claimOwnerLease(admin, managed.user_id);
+  if (!claimed) return { busy: true } as const;
   try {
     // Re-read both sources inside the same per-owner lease used by migration. A delayed
     // automatic refresh must never undo another request's newer restrictive policy.
@@ -547,8 +546,44 @@ async function updateSharing(admin: SupabaseClient, managed: Managed, did: strin
     }
     return { sharing, apps: apps.map(({ id, name }) => ({ id, name })) } as const;
   } finally {
-    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: managed.user_id, p_claimed: claim.data });
+    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: managed.user_id, p_claimed: claimed });
     if (released.error) console.error("Could not release the profile sharing claim", released.error);
+  }
+}
+
+/**
+ * Demo only (`identityBridge()`): a member whose sign-in was copied here by the kept demo's bridge owns the profile this
+ * instance projected from the shared home. The profile's household becomes theirs and the projection's link names them
+ * as author, so the ordinary owner operations work on it. The link keeps its source home: the home's feed still governs
+ * it, so a withdrawal made in any instance reaches this one.
+ */
+async function adoptProjectedProfile(admin: SupabaseClient, userId: string, ownRow: Managed | null,
+  answer: (status: number, value: unknown) => Response): Promise<Response> {
+  if (!ownRow?.did) return answer(409, { error: "This sign-in has no portable account." });
+  const claimed = await claimOwnerLease(admin, userId);
+  if (!claimed) return answer(409, { error: "Your profile is updating. Try again in a moment." });
+  try {
+    const { data: link, error } = await admin.from("odp_profile_links").select("household_id,author_user_id,source_home")
+      .eq("did", ownRow.did).maybeSingle();
+    if (error) throw error;
+    if (!link) return answer(404, { error: "This app has not received your profile yet." });
+    if (link.author_user_id === userId) return answer(200, { ok: true, householdId: link.household_id });
+    if (link.author_user_id || !link.source_home) return answer(409, { error: "This profile belongs to another account." });
+    const { data: person, error: personError } = await admin.from("people").select("id")
+      .eq("household_id", link.household_id).order("position").limit(1).maybeSingle();
+    if (personError) throw personError;
+    if (!person) return answer(409, { error: "The profile has no member to sign in as." });
+    // The link goes last: once it names the member, a repeated request has nothing left to do.
+    for (const write of [
+      admin.from("people").update({ joined: true }).eq("id", person.id),
+      admin.from("accounts").update({ person_id: person.id, finished_at: new Date().toISOString() }).eq("user_id", userId),
+      admin.from("odp_profile_links").update({ author_user_id: userId })
+        .eq("household_id", link.household_id).is("author_user_id", null),
+    ]) { const { error: failed } = await write; if (failed) throw failed; }
+    return answer(200, { ok: true, householdId: link.household_id });
+  } finally {
+    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: userId, p_claimed: claimed });
+    if (released.error) console.error("Could not release the profile adoption claim", released.error);
   }
 }
 
@@ -581,9 +616,8 @@ async function operatorMigration(admin: SupabaseClient, bearer: string, househol
 
 async function retireProfileSharing(admin: SupabaseClient, managed: Managed, link: OwnerLink | null,
   did: string, accessJwt: string, bearer: string, clear: boolean): Promise<boolean> {
-  const claim = await admin.rpc("claim_odp_owner_migration", { p_user_id: managed.user_id });
-  if (claim.error) throw claim.error;
-  if (!claim.data) return false;
+  const claimed = await claimOwnerLease(admin, managed.user_id);
+  if (!claimed) return false;
   try {
     if (link?.space_uri) {
       const sharing = { mode: "cherishly-only" as const, appIds: [ownAppId()] };
@@ -607,7 +641,7 @@ async function retireProfileSharing(admin: SupabaseClient, managed: Managed, lin
     }
     return true;
   } finally {
-    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: managed.user_id, p_claimed: claim.data });
+    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: managed.user_id, p_claimed: claimed });
     if (released.error) console.error("Could not release the profile retirement claim", released.error);
   }
 }
@@ -748,8 +782,11 @@ async function handleOnce(request: Request): Promise<Response> {
         return answer(200, result);
       } catch (error) { return intimateResponseError(error, answer); }
     }
-    if (!["session", "owner-session", "status", "export", "home-settings", "set-backup", "retire", "retire-sharing", "profile-sharing", "set-profile-sharing"].includes(input.operation ?? ""))
+    const operations = ["session", "owner-session", "status", "export", "home-settings", "set-backup", "retire", "retire-sharing", "profile-sharing", "set-profile-sharing"];
+    if (identityBridge()) operations.push("adopt-projected-profile");
+    if (!operations.includes(input.operation ?? ""))
       return answer(400, { error: "Unknown operation" });
+    if (input.operation === "adopt-projected-profile") return await adoptProjectedProfile(admin, user.id, ownRow, answer);
     if (input.operation === "status") {
       const { data: own, error: ownError } = await admin.from("odp_managed_accounts")
         .select("did").eq("user_id", user.id).maybeSingle();

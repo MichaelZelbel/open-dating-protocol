@@ -185,7 +185,7 @@ nothing to do with them can drop every record carrying the flag. The field is
 absent on every ordinary record and must never be inferred from a display name.
 
 The ODP service can also call a registered client webhook after its five-minute
-scan. The first Cherishly webhook is configured only after its receiving Edge
+scan, and shortly after a sharing change or withdrawal (the scan stays as a backstop). The first Cherishly webhook is configured only after its receiving Edge
 function is live. External edits and deletes must purge client indexes;
 deleting a source record cannot erase an already exported copy or screenshot.
 

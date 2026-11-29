@@ -45,6 +45,8 @@ function readApps(warn){
     partnersJson:readPartnersFile({file:config.partnersFile,explicit:Boolean(process.env.ODP_PARTNERS_FILE),fs})})
 }
 const {partners,defaultAppId,webhooks}=readApps(console.error)
+// Tells the partner apps to sync now rather than at the next scheduled pull; notifyWebhooks logs failures and never rejects.
+const pushPartners=()=>{ void notifyWebhooks(webhooks) }
 // An app taken out of the partners file must lose its feed access without a restart. An unreadable file
 // refuses feed requests rather than serving from the list loaded at startup.
 function currentPartners(){
@@ -296,6 +298,7 @@ async function withdraw(token) {
       removePending.run(`@withdraw:${did}`,did,jtiHash)
       db.exec('COMMIT')
     }catch(error){db.exec('ROLLBACK');throw error}
+    pushPartners()
   }catch(error){
     if(removed){
       try{
@@ -336,6 +339,7 @@ async function updateProfileDirectory(sub,appId,input) {
     saveToken.run(hash,Date.now())
     db.exec('COMMIT')
   }catch(error){db.exec('ROLLBACK');throw error}
+  pushPartners()
   return {did,spaceUri,mode,appIds}
 }
 function profileDirectoryPage(request) {
