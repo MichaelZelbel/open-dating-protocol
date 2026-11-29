@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -116,6 +115,57 @@ def intercept_flock():
     os.execv(os.environ['DEMO_REAL_FLOCK'], ['flock', *args])
 
 
+def publication_conflict(diagnostic, port):
+    address = re.escape(f'127.0.0.1:{port}')
+    return re.fullmatch(
+        rf'Error response from daemon: [^\n]*(?:Bind for {address} failed: port is already allocated'
+        rf'|RootlessKit PortManager\.AddPort\(\): listen tcp4 {address}: bind: address already in use'
+        rf'|failed to bind host port {address}/tcp: (?:[^\n]*bind: )?address already in use)',
+        diagnostic.strip(),
+    ) is not None
+
+
+def inject_publication(args, marker, port):
+    engine = os.environ['DEMO_REAL_DOCKER']
+    prefix = os.environ['DEMO_TEST_PREFIX']
+    name = f'{prefix}-{marker.name}'
+    # Use the same daemon as Compose for every wave so Docker arbitrates both
+    # publications. A concurrent publisher can still win after port selection.
+    blocker = subprocess.run(
+        [engine, 'run', '--detach', '--rm', '--name', name,
+         '--label', f'odp.demo.test.injector={prefix}', '--publish', f'127.0.0.1:{port}:80',
+         'node:22-bookworm', 'node', '-e', 'setInterval(() => {}, 1000)'],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=60,
+    )
+    if blocker.returncode:
+        diagnostic = blocker.stderr.strip().removeprefix('docker: ').removesuffix(
+            "\n\nRun 'docker run --help' for more information"
+        )
+        if not publication_conflict(diagnostic, port):
+            sys.exit(f'Could not publish the bind injector for {marker.name}: {blocker.stderr.strip()}')
+
+    try:
+        result = subprocess.run([engine, *args], stderr=subprocess.PIPE, text=True, timeout=600)
+    finally:
+        if blocker.returncode == 0:
+            subprocess.run([engine, 'rm', '--force', name], stdout=subprocess.DEVNULL,
+                           check=True, timeout=60)
+
+    # Count a wave only when the actual service failed to publish the selected
+    # port, including when an existing publisher held it instead of our container.
+    if result.returncode == 0 or not publication_conflict(result.stderr, port):
+        sys.exit(f'Expected a publication conflict for {marker.name} on {port}; '
+                 f'Compose exited {result.returncode}: {result.stderr.strip()}')
+    with marker.open('a') as recorded:
+        recorded.write(port + '\n')
+    (marker.parent / f'{marker.name}-{port}.log').write_text(
+        f'Competing publisher: {blocker.stderr.strip() if blocker.returncode else name}\n'
+        f'{result.stderr}'
+    )
+    sys.stderr.write(result.stderr)
+    return result.returncode
+
+
 def intercept_docker():
     args = sys.argv[1:]
     waves = os.environ['DEMO_TEST_WAVES'].split(',')
@@ -142,26 +192,7 @@ def intercept_docker():
                 print('Error response from daemon: test service failed to start', file=sys.stderr)
                 raise SystemExit(1)
             if not marker.exists() or failure == 'exhausted':
-                name = f'{os.environ["DEMO_TEST_PREFIX"]}-{marker.name}'
-                with marker.open('a') as recorded:
-                    recorded.write(port + '\n')
-                if wave == 'home-edge':
-                    with socket.socket() as listener:
-                        listener.bind(('127.0.0.1', int(port)))
-                        listener.listen()
-                        raise SystemExit(subprocess.run([os.environ['DEMO_REAL_DOCKER'], *args],
-                                                        timeout=600).returncode)
-                subprocess.run([os.environ['DEMO_REAL_DOCKER'], 'run', '--detach', '--name', name,
-                                '--label', f'odp.demo.test.injector={os.environ["DEMO_TEST_PREFIX"]}',
-                                '--publish', f'127.0.0.1:{port}:80', 'node:22-bookworm',
-                                'node', '-e', 'setInterval(() => {}, 1000)'],
-                               stdout=subprocess.DEVNULL, check=True, timeout=60)
-                try:
-                    result = subprocess.run([os.environ['DEMO_REAL_DOCKER'], *args], timeout=600)
-                finally:
-                    subprocess.run([os.environ['DEMO_REAL_DOCKER'], 'rm', '--force', name],
-                                   stdout=subprocess.DEVNULL, check=True, timeout=60)
-                raise SystemExit(result.returncode)
+                raise SystemExit(inject_publication(args, marker, port))
     os.execv(os.environ['DEMO_REAL_DOCKER'], ['docker', *args])
 
 
