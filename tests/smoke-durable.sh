@@ -4,9 +4,6 @@ set -Eeuo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE='ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741'
 temporary="$(mktemp -d /tmp/odp-durable-smoke.XXXXXX)"
-project="${temporary##*/}"
-project="${project,,}"
-project="${project/./-}"
 compose_attempted=0
 data_setup_attempted=0
 
@@ -29,7 +26,7 @@ cleanup() {
     if (( result != 0 )); then
       compose logs --tail 35 pds >&2 || true
     fi
-    compose down || cleanup_result=$?
+    compose down --volumes || cleanup_result=$?
   fi
   if (( cleanup_result == 0 && data_setup_attempted )); then
     # Container root can remove files owned by subordinate IDs under rootless
@@ -48,6 +45,10 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Encode the case-sensitive mktemp suffix using Compose-safe characters.
+suffix="${temporary##*.}"
+project="odp-durable-smoke-$(printf '%s' "$suffix" | od -An -v -tx1 | tr -d '[:space:]')"
 
 printf 'Durable smoke project: %s\nDurable smoke scratch: %s\n' "$project" "$temporary"
 docker info >/dev/null
