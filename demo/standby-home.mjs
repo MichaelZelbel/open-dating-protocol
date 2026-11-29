@@ -538,7 +538,7 @@ try {
   step('7. Home A is destroyed for good')
   fs.writeFileSync('/ctl/destroy-pds-a', 'now')
   await until('the launcher to destroy home A', () => fs.existsSync('/ctl/pds-a-destroyed'), 60_000)
-  markHostDestroyed('pds-a')
+  markHostDestroyed(homeA.upstream)
   homeA.authorityProcess.kill()
   await assert.rejects(() => fetch(`${homeA.pds}/xrpc/_health`, { signal: AbortSignal.timeout(3000) }).then(async r => { if (!r.ok) throw new Error(`status ${r.status}`) }))
   pass('home A and its data are gone; its health check no longer answers')
