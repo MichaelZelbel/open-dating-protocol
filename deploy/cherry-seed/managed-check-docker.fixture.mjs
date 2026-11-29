@@ -13,9 +13,11 @@ if (command === 'ps') {
     process.exitCode = 1
   } else if (!kong && mode === 'ambiguous-lookup') {
     console.log(kongId + '\n' + functionsId)
-  } else {
+  } else if (mode !== (kong ? 'missing-kong' : 'missing-functions')) {
     console.log(kong ? kongId : functionsId)
   }
+} else if (command === 'logs' && ['missing-kong', 'missing-functions'].includes(mode)) {
+  appendFileSync(fixture + '.empty-read', 'complete\n')
 } else if (command === 'logs') {
   const kong = args.at(-1) === kongId
   const noise = ('profile-sentinel ' + 'x'.repeat(1024) + '\n').repeat(270)

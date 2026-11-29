@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { describeKongMismatch } from './managed-check-report.mjs'
-import { formatFailure, openOwnerSession, projectEvents, readSession } from './managed-check.mjs'
+import { verifyFailure, verifyKongFailure } from './managed-check.runtime.mjs'
+import { formatFailure, homeProfileCheck, openOwnerSession, projectEvents, readSession } from './managed-check.mjs'
 
 const id = 'a'.repeat(32)
 const otherId = 'b'.repeat(32)
@@ -76,14 +76,25 @@ test('exact marker and event fields separate overlapping requests with the same 
     /Kong=\[evidence-unavailable, collection-incomplete\]/)
 })
 
-const failPrefix = 'FAIL each account has an account on the home, and its profile is written there and read back from the home'
-const kongFailure = (evidence) => `${failPrefix} (${formatFailure({ ...failure, signature: 'other-json' }, evidence)})`
-const expectedKong = { status: 503, signature: 'other-json', gateway: 'exit 503', functions: 'evidence-unavailable' }
-const report = (stdout) => describeKongMismatch(stdout, failPrefix, '\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z', expectedKong)
+const failLine = (failure) => `FAIL ${homeProfileCheck} (${failure})`
+const kongFailure = (evidence) => failLine(formatFailure({ ...failure, signature: 'other-json' }, evidence))
 const kongExit = projectEvents('kong', kongLine(id, 'exit', 503), id)
+const childResult = (line, stderr = '') => ({
+  status: 1, stdout: `${line}\nPASS the test accounts are removed\n`, stderr,
+})
+const evidenceError = (origin) => ({
+  code: 'ERR_ASSERTION', message: `${origin}: expected the marked check request to produce matching service evidence`,
+})
+
+function report(t, result) {
+  const emitted = t.mock.method(console, 'error', () => {})
+  assert.throws(() => verifyKongFailure(result), evidenceError('Kong'))
+  assert.equal(emitted.mock.callCount(), 1)
+  return emitted.mock.calls[0].arguments[0]
+}
 
 for (const [field, alter] of [
-  ['formatted FAIL line', () => 'PASS the test accounts are removed'],
+  ['formatted FAIL line', () => ''],
   ['owner-session time', (line) => line.replace(time, 'unknown')],
   ['HTTP status', (line) => line.replace('HTTP 503', 'HTTP unavailable').replace('origin=Kong', 'origin=unknown')],
   ['signature', (line) => line.replace('other-json', 'non-json')],
@@ -93,37 +104,55 @@ for (const [field, alter] of [
   ['functions evidence', (line) => line.replace('functions=[evidence-unavailable]', `functions=[${time} entered]`)],
   ['line ending', (line) => line + '; extra field'],
 ]) {
-  test(`Kong mismatch report identifies the first mismatch in ${field}`, () => {
+  test(`Kong mismatch report identifies the first mismatch in ${field}`, (t) => {
     const line = alter(kongFailure({ ...noEvidence, kong: kongExit }))
-    const diagnostic = report(line)
+    const diagnostic = report(t, childResult(line))
     assert.equal(diagnostic.split('\n')[0], field === 'formatted FAIL line' ? 'Formatted FAIL line absent' : line)
     assert.ok(diagnostic.includes(`\nFirst mismatch: ${field}\n`))
   })
 }
 
-test('Kong mismatch report preserves projected events and in-window collection status', async () => {
+test('Kong mismatch report preserves all projected Kong stages and excludes sentinels', async (t) => {
   const response = Response.json({ profile: 'fixture-profile-sentinel', accessJwt: 'Bearer eyJsecret.token' }, { status: 503 })
   const { signature } = await readSession(response)
   const kong = projectEvents('kong', [
     kongLine(otherId, 'exit', 503),
     kongLine(id, 'exit', 503) + ' Bearer eyJsecret.token fixture-profile-sentinel accessJwt',
     kongLine(id, 'error', 503),
+    kongLine(id, 'service', 503),
   ].join('\n'), id)
-  const output = report(`${failPrefix} (${formatFailure({ ...failure, signature }, {
+  const output = report(t, childResult(failLine(formatFailure({ ...failure, signature }, {
     ...noEvidence, kong, incomplete: { kong: true },
-  })})`)
-  assert.ok(output.includes(`Kong events for ${id}: ${time} exit 503, ${time} error 503`))
-  assert.ok(output.includes('In-window collector status: Kong incomplete; functions no incomplete flag'))
+  })), `Owner-session collector ${otherId}: Kong complete; functions incomplete\n`
+    + `Owner-session collector ${id}: Kong incomplete; functions complete\n`))
+  assert.ok(output.includes(`Kong events for ${id}: ${time} exit 503, ${time} error 503, ${time} service 503\n`))
+  assert.ok(output.includes('In-window collector status: Kong incomplete; functions complete'))
   assert.doesNotMatch(output, /fixture-profile-sentinel|Bearer |eyJsecret|accessJwt/)
   assert.ok(!output.includes(otherId))
+})
 
-  const missing = report(kongFailure({ ...noEvidence, incomplete: { functions: true } }))
-  assert.ok(missing.includes(`Kong events for ${id}: absent`))
-  assert.ok(missing.includes('In-window collector status: Kong no incomplete flag; functions incomplete'))
+test('Kong mismatch report marks absent events and unavailable collector metadata', (t) => {
+  const output = report(t, childResult(kongFailure(noEvidence), `Owner-session collector ${otherId}: Kong complete; functions complete\n`))
+  assert.ok(output.includes(`Kong events for ${id}: absent`))
+  assert.ok(output.includes('In-window collector status: Kong unavailable; functions unavailable'))
+})
 
-  const unavailable = report('')
-  assert.ok(unavailable.includes('Kong events unavailable without a valid request ID'))
-  assert.ok(unavailable.includes('In-window collector status: Kong unavailable; functions unavailable'))
+test('verifier reports only after the existing checks pass and only for a Kong mismatch', (t) => {
+  const emitted = t.mock.method(console, 'error', () => {})
+  t.mock.method(console, 'log', () => {})
+  assert.equal(verifyKongFailure(childResult(kongFailure({ ...noEvidence, kong: kongExit }))), id)
+  for (const origin of ['managed worker', 'functions dispatch']) {
+    assert.throws(() => verifyFailure(childResult(''), 503, 'other-json', origin, 'service 503', 'TIME entered'),
+      evidenceError(origin))
+  }
+  for (const [result, message] of [
+    [{ ...childResult(''), status: 0 }, 'check must exit 1'],
+    [{ ...childResult(''), stdout: '' }, 'account cleanup must pass'],
+    [childResult('', 'fixture-profile-sentinel'), 'failure output must exclude response and credential sentinels'],
+  ]) {
+    assert.throws(() => verifyKongFailure(result), { code: 'ERR_ASSERTION', message: `Kong: ${message}` })
+  }
+  assert.equal(emitted.mock.callCount(), 0)
 })
 
 test('transport failure prints fixed evidence when the project has no containers', async () => {
@@ -137,7 +166,7 @@ test('transport failure prints fixed evidence when the project has no containers
   assert.doesNotMatch(result.failure, /auth-sentinel/)
 })
 
-for (const mode of ['noisy', 'delayed', 'replay', 'interrupted', 'overflow', 'stall', 'failed-lookup', 'ambiguous-lookup']) {
+for (const mode of ['noisy', 'delayed', 'replay', 'interrupted', 'overflow', 'stall', 'failed-lookup', 'ambiguous-lookup', 'missing-kong', 'missing-functions']) {
   test(`collector preserves matching events with ${mode} Docker reads`, { timeout: 8_000 }, async (t) => {
     const scratch = mkdtempSync(join(tmpdir(), 'cherry-seed-check-'))
     const fixture = join(scratch, 'request.json')
@@ -154,10 +183,23 @@ for (const mode of ['noisy', 'delayed', 'replay', 'interrupted', 'overflow', 'st
     }
     t.after(() => rmSync(scratch, { recursive: true, force: true }))
 
-    const { failure } = await openOwnerSession((id) => {
+    const emptyRead = mode === 'missing-kong' || mode === 'missing-functions'
+    if (emptyRead) {
+      const now = performance.now.bind(performance)
+      // Close the window after one empty snapshot so a deadline-killed reread cannot replace it.
+      t.mock.method(performance, 'now', () => now() + (existsSync(fixture + '.empty-read') ? 2_000 : 0))
+    }
+    const { failure, collectorStatus } = await openOwnerSession((id) => {
       writeFileSync(fixture, JSON.stringify({ id, time, mode }))
       return Response.json({ error: knownError }, { status: 503 })
     }, 'cherry-seed-collector-fixture')
+    if (emptyRead) {
+      const output = report(t, childResult(failLine(failure), collectorStatus))
+      const states = mode === 'missing-kong' ? 'Kong container missing; functions complete' : 'Kong complete; functions container missing'
+      assert.ok(output.includes(`In-window collector status: ${states}`), output)
+      assert.match(failure, /Kong=\[evidence-unavailable\]; functions=\[evidence-unavailable\]$/)
+      return
+    }
     const complete = ['noisy', 'delayed', 'replay'].includes(mode)
     const missing = ['failed-lookup', 'ambiguous-lookup'].includes(mode)
     const origin = complete ? 'managed worker' : 'upstream of Kong (functions evidence incomplete)'

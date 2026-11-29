@@ -1,4 +1,4 @@
-export function describeKongMismatch(stdout, prefix, time, { status, signature, gateway, functions }) {
+export function describeKongMismatch({ stdout, stderr }, prefix, time, { status, signature, gateway, functions }) {
   const line = stdout.split(/\r?\n/).find((line) => line.startsWith(prefix))
   const fields = [
     ['owner-session time', `${prefix} \\(owner-session at ${time}`],
@@ -15,15 +15,13 @@ export function describeKongMismatch(stdout, prefix, time, { status, signature, 
     : mismatch !== -1 ? fields[mismatch][0] : 'line ending'
   const marker = /; request-id=([a-f0-9]{32});/.exec(line)?.[1]
   const kong = /; Kong=\[([^\]]*)\]/.exec(line)?.[1]
-  const functionsEvidence = /; functions=\[([^\]]*)\]/.exec(line)?.[1]
-  // These fields come from the check's same-marker projection inside the collector window.
-  const events = kong?.split(', ').filter((event) => new RegExp(`^${time} (exit|error|service) [1-5]\\d\\d$`).test(event))
-  const collection = (evidence) => evidence === undefined ? 'unavailable'
-    : evidence.split(', ').includes('collection-incomplete') ? 'incomplete' : 'no incomplete flag'
+  const events = kong?.split(', ').filter((event) => event !== 'evidence-unavailable' && event !== 'collection-incomplete')
+  const state = 'container missing|incomplete|complete'
+  const collection = marker && new RegExp(`^Owner-session collector ${marker}: Kong (${state}); functions (${state})$`, 'm').exec(stderr)
   return [
     line ?? 'Formatted FAIL line absent',
     `First mismatch: ${firstMismatch}`,
     marker ? `Kong events for ${marker}: ${events?.join(', ') || 'absent'}` : 'Kong events unavailable without a valid request ID',
-    `In-window collector status: Kong ${collection(kong)}; functions ${collection(functionsEvidence)}`,
+    `In-window collector status: Kong ${collection?.[1] ?? 'unavailable'}; functions ${collection?.[2] ?? 'unavailable'}`,
   ].join('\n')
 }
