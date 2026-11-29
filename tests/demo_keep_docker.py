@@ -52,6 +52,7 @@ def check_urls(log, expected):
     for _, url in pairs:
         with loopback.open(url, timeout=15) as response:
             assert response.status == 200, url
+            print(f'HTTP 200 {url}', flush=True)
 
 
 def check_ports(project, work, log):
@@ -119,6 +120,25 @@ def intercept_flock():
 def intercept_docker():
     args = sys.argv[1:]
     waves = os.environ['DEMO_TEST_WAVES'].split(',')
+    failure = os.environ.get('DEMO_TEST_FAILURE', '')
+    if failure == 'cancel-before-ready' and args[:1] == ['compose'] and args[-1:] == ['scenario']:
+        gate = Path(os.environ['DEMO_TEST_GATE'])
+        (gate / 'before-ready.waiting').touch()
+        deadline = time.monotonic() + 60
+        while not (gate / 'before-ready.release').exists():
+            if time.monotonic() >= deadline:
+                sys.exit('Timed out waiting to create the scenario')
+            time.sleep(0.1)
+    if failure.startswith('cancel') and args[:1] == ['compose'] and args[-2:] == ['functions', 'app']:
+        project = args[args.index('--project-name') + 1]
+        gate = Path(os.environ['DEMO_TEST_GATE'])
+        (gate / f'{project}.waiting').touch()
+        deadline = time.monotonic() + 60
+        while not (gate / f'{os.environ["DEMO_TEST_RUN"]}.release').exists():
+            if time.monotonic() >= deadline:
+                sys.exit('Timed out waiting for cancellation test release')
+            time.sleep(0.1)
+        raise SystemExit(0)
     if args[:1] == ['compose'] and '--project-name' in args and os.environ.get('DEMO_TEST_DEFAULT'):
         project = args[args.index('--project-name') + 1]
         project_file = Path(os.environ['DEMO_TEST_GATE']) / 'project'
@@ -136,7 +156,6 @@ def intercept_docker():
                 key = 'apiPort' if wave == 'kong' else 'appPort'
                 port = str(endpoints(state)[key])
             marker = Path(os.environ['DEMO_TEST_GATE']) / f'{project}-{wave}'
-            failure = os.environ.get('DEMO_TEST_FAILURE')
             if failure == 'unrelated':
                 marker.touch()
                 print('Error response from daemon: test service failed to start', file=sys.stderr)
@@ -165,7 +184,7 @@ def intercept_docker():
     os.execv(os.environ['DEMO_REAL_DOCKER'], ['docker', *args])
 
 
-def start_runs(scratch, plans, overlap, runs, *, default=False):
+def start_runs(scratch, plans, overlap, runs, *, default=False, second_checkout=None):
     tmp = scratch / 'tmp'
     tmp.mkdir()
     bin_dir = scratch / 'bin'
@@ -187,9 +206,12 @@ def start_runs(scratch, plans, overlap, runs, *, default=False):
                                 'POSTGRES_PASSWORD', 'SERVICE_ROLE_KEY'), 'wrong-setting')}
         if default:
             env['DEMO_TEST_DEFAULT'] = '1'
+        checkout = second_checkout if name == 'b' and second_checkout else ROOT
+        command = ['bash', 'demo/run.sh'] + ([] if default else ['--keep'])
+        print(f'{checkout}: {" ".join(command)}', flush=True)
         log = scratch / f'{name}.log'
         with log.open('w') as output:
-            proc = subprocess.Popen(RUN if default else [*RUN, '--keep'], env=env, stdout=output,
+            proc = subprocess.Popen(command, cwd=checkout, env=env, stdout=output,
                                     stderr=subprocess.STDOUT, start_new_session=True)
         runs.append((proc, env, log))
 
@@ -197,14 +219,14 @@ def start_runs(scratch, plans, overlap, runs, *, default=False):
 def cleanup_launcher(proc, env):
     if proc.poll() is None:
         try:
-            os.killpg(proc.pid, signal.SIGTERM)
+            proc.send_signal(signal.SIGTERM)
         except ProcessLookupError:
             pass
         try:
             proc.wait(timeout=60)
         except subprocess.TimeoutExpired:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                proc.kill()
             except ProcessLookupError:
                 pass
             proc.wait(timeout=15)
@@ -243,7 +265,16 @@ def cleanup_runs(attempt, scratch, runs):
                     ('ps', '--all'), ('rm', '--force'))
 
 
-def run_overlap(scratch, late_binds):
+def run_overlap(scratch, late_binds, second_checkout=None):
+    if second_checkout is not None:
+        assert ROOT != second_checkout.resolve()
+        commits = []
+        for checkout in (ROOT, second_checkout):
+            assert not subprocess.check_output(['git', 'status', '--porcelain'], cwd=checkout, timeout=15)
+            commits.append(subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=checkout,
+                                                   text=True, timeout=15).strip())
+        assert commits[0] == commits[1], commits
+        print(f'Both clean checkouts are at {commits[0]}', flush=True)
     prefix = scratch.name
     label = f'odp.demo.test.sentinel={prefix}'
     runs = []
@@ -253,13 +284,14 @@ def run_overlap(scratch, late_binds):
         docker('run', '--detach', '--label', label, '--name', prefix, '--network', prefix,
                '--volume', f'{prefix}:/test', 'node:22-bookworm', 'node', '-e', 'setInterval(() => {}, 1000)')
         plans = [('a', 'kong,home-edge' if late_binds else '', ''), ('b', 'app' if late_binds else '', '')]
-        start_runs(scratch, plans, True, runs)
+        start_runs(scratch, plans, True, runs, second_checkout=second_checkout)
         checked = []
         deadline = time.monotonic() + 2400
         for proc, env, log in runs:
             assert proc.wait(timeout=max(1, deadline - time.monotonic())) == 0, log.read_text()
             output = log.read_text()
             assert 'River revoked World Hangouts.' in output and 'The kept demo passed.' in output, output
+            assert output.index('River revoked World Hangouts.') < output.index('The kept demo passed.') < output.index('"Cherry Seed":'), output
             project, work = record(Path(env['XDG_STATE_HOME']))
             ports, home_port = check_ports(project, work, output)
             if late_binds:
@@ -273,12 +305,16 @@ def run_overlap(scratch, late_binds):
         assert all((scratch / f'ready-{name}').is_file() for name in ('a', 'b')), 'Both launches must reach the publication barrier'
         first, second = checked
         assert first[3].isdisjoint(second[3]), (first[3], second[3])
+        print(f'Disjoint loopback publications: {sorted(first[3])} and {sorted(second[3])}', flush=True)
         stop(*first[:3])
+        print(f'Removed {first[1]}, its work directory and ownership record. Checking its sibling.', flush=True)
         env, project, work, ports, home_port, output = second
         assert check_ports(project, work, output) == (ports, home_port)
         subprocess.run(['node', str(ROOT / 'demo/kept-check.mjs'), str(Path(work) / 'state'), 'kept', home_port],
                        env={**os.environ, 'NODE_EXTRA_CA_CERTS': f'{work}/tls/ca.pem'}, check=True, timeout=300)
         stop(env, project, work)
+        assert not list((scratch / 'tmp').iterdir())
+        print(f'Removed {project}, its work directory and ownership record. Shared TMPDIR is empty.', flush=True)
         docker('network', 'inspect', prefix)
         docker('volume', 'inspect', prefix)
     finally:
@@ -305,9 +341,18 @@ def run_negative(scratch):
                            if path.stat().st_size)
                 ports = marker.read_text().splitlines()
                 assert len(ports) == len(set(ports)) == 3, ports
-                assert f'Bind for 127.0.0.1:{ports[-1]} failed: port is already allocated' in output, output
+                address = re.escape(f'127.0.0.1:{ports[-1]}')
+                assert re.search(
+                    rf'^Error response from daemon: .*('
+                    rf'Bind for {address} failed: port is already allocated|'
+                    rf'listen tcp4 {address}: bind: address already in use|'
+                    rf'failed to bind host port {address}/tcp: (?:.*bind: )?address already in use'
+                    r')[ \t]*$', output, re.MULTILINE
+                ), output
+                assert 'A selected loopback port was taken on the final startup attempt.' in output, output
             else:
                 assert 'test service failed to start' in output, output
+                assert 'A selected loopback port was taken on the final startup attempt.' not in output, output
             assert not (Path(env['XDG_STATE_HOME']) / 'odp-demo/run').exists()
         assert not list((scratch / 'tmp').iterdir()), list((scratch / 'tmp').iterdir())
         markers = list(scratch.glob('odp-two-homes-*-cherry-seed-kong'))
@@ -315,6 +360,55 @@ def run_negative(scratch):
         for marker in markers:
             check_removed(marker.name.removesuffix('-cherry-seed-kong'))
     finally:
+        with cleanup_actions() as attempt:
+            cleanup_runs(attempt, scratch, runs)
+
+
+def run_cancellation(scratch):
+    runs = []
+    try:
+        start_runs(scratch, [('cancel', '', 'cancel'), ('write-fails', '', 'cancel-write-fails'),
+                             ('before-ready', '', 'cancel-before-ready')], False, runs)
+        for proc, env, log in runs:
+            name = env['DEMO_TEST_RUN']
+            state = Path(env['XDG_STATE_HOME'])
+            deadline = time.monotonic() + 600
+            while not (state / 'odp-demo/run').is_file():
+                assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
+                time.sleep(0.1)
+            project, work = record(state)
+            handshake = Path(work) / 'handshake'
+            before_ready = name == 'before-ready'
+            waiting = ([scratch / 'before-ready.waiting'] if before_ready
+                       else [scratch / f'{project}-{slug}.waiting' for slug in SLUGS])
+            while not all(path.exists() for path in waiting):
+                assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
+                time.sleep(0.1)
+            assert (handshake / 'homes-ready').is_file() != before_ready
+            assert not (handshake / 'instances-ready').exists()
+            if name != 'cancel':
+                (handshake / 'instances-aborted').mkdir()
+                diagnostic = 'Could not write the scenario cancellation marker.'
+            else:
+                diagnostic = 'The launcher stopped before the instances were ready'
+            proc.send_signal(signal.SIGTERM)
+            if before_ready:
+                while diagnostic not in log.read_text():
+                    assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
+                    time.sleep(0.1)
+            (scratch / f'{name}.release').touch()
+            assert proc.wait(timeout=90) == 143, log.read_text()
+            output = log.read_text()
+            assert diagnostic in output and 'The demo is left running' not in output, output
+            if name != 'cancel':
+                assert 'The launcher stopped before the instances were ready' not in output, output
+            check_removed(project)
+            assert not (state / 'odp-demo/run').exists() and not Path(work).exists()
+            print(f'{name}: exit 143, {diagnostic} Owned Docker resources, work and record removed.', flush=True)
+        assert not list((scratch / 'tmp').iterdir())
+    finally:
+        for _, env, _ in runs:
+            (scratch / f'{env["DEMO_TEST_RUN"]}.release').touch()
         with cleanup_actions() as attempt:
             cleanup_runs(attempt, scratch, runs)
 
@@ -408,8 +502,10 @@ if __name__ == '__main__':
         cases.add_argument('--negative', action='store_true', help='check unrelated failures and retry exhaustion')
         cases.add_argument('--late-binds', action='store_true', help='inject Docker bind conflicts at all three publisher waves')
         cases.add_argument('--default', action='store_true', help='check the default scripted journey and exit cleanup')
+        cases.add_argument('--cancellation', action='store_true', help='check scenario cancellation and failed marker writes')
         cases.add_argument('--tcp-readiness', action='store_true', help='check socket health and the separate PLC TCP readiness gate')
         parser.add_argument('--logs', type=Path, help='directory in which to retain launcher logs')
+        parser.add_argument('--second-checkout', type=Path, help='checkout to use for the second overlapping launch')
         options = parser.parse_args()
         scratch = Path(tempfile.mkdtemp(prefix='odp-keep-test-'))
         try:
@@ -418,10 +514,12 @@ if __name__ == '__main__':
                     run_negative(scratch)
                 elif options.default:
                     run_default(scratch)
+                elif options.cancellation:
+                    run_cancellation(scratch)
                 elif options.tcp_readiness:
                     check_tcp_readiness(scratch)
                 else:
-                    run_overlap(scratch, options.late_binds)
+                    run_overlap(scratch, options.late_binds, options.second_checkout)
             finally:
                 if options.logs:
                     options.logs.mkdir(parents=True, exist_ok=True)
