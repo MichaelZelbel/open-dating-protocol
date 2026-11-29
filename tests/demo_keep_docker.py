@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
@@ -379,59 +380,67 @@ def run_negative(scratch):
 
 
 def run_cancellation(scratch, launcher_logs):
-    for name, failure in [('cancel', 'cancel'), ('write-fails', 'cancel-write-fails'),
-                          ('before-ready', CANCEL_BEFORE_READY)]:
-        case = scratch / f'{scratch.name}-{name}'
-        case.mkdir()
-        run_cancellation_case(case, name, failure, launcher_logs)
-
-
-def run_cancellation_case(scratch, name, failure, launcher_logs):
     runs = []
+    plans = [('cancel', '', 'cancel'), ('write-fails', '', 'cancel-write-fails'),
+             ('before-ready', '', CANCEL_BEFORE_READY)]
     try:
-        start_runs(scratch, [(name, '', failure)], False, runs, launcher_logs=launcher_logs)
-        proc, env, log = runs[0]
-        release = cancellation_release(env)
-        state = Path(env['XDG_STATE_HOME'])
-        deadline = time.monotonic() + 600
-        while not (state / 'odp-demo/run').is_file():
-            assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
-            time.sleep(0.1)
-        project, work = record(state)
-        handshake = Path(work) / 'handshake'
-        before_ready = failure == CANCEL_BEFORE_READY
-        waiting = ([scratch / BEFORE_READY_WAITING] if before_ready
-                   else [instance_waiting_path(scratch, f'{project}-{slug}') for slug in SLUGS])
-        while not all(path.exists() for path in waiting):
-            assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
-            time.sleep(0.1)
-        assert (handshake / 'homes-ready').is_file() != before_ready
-        assert not (handshake / 'instances-ready').exists()
-        if failure != 'cancel':
-            (handshake / 'instances-aborted').mkdir()
-            diagnostic = 'Could not write the scenario cancellation marker.'
-        else:
-            diagnostic = 'The launcher stopped before the instances were ready'
-        proc.send_signal(signal.SIGTERM)
-        if before_ready:
-            while diagnostic not in log.read_text():
-                assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
-                time.sleep(0.1)
-        release.touch()
-        assert proc.wait(timeout=90) == 143, log.read_text()
-        output = log.read_text()
-        assert diagnostic in output and 'The demo is left running' not in output, output
-        if failure != 'cancel':
-            assert 'The launcher stopped before the instances were ready' not in output, output
-        check_removed(project)
-        assert not (state / 'odp-demo/run').exists() and not Path(work).exists()
-        print(f'{name}: exit 143, {diagnostic} Owned Docker resources, work and record removed.', flush=True)
-        assert not list((scratch / 'tmp').iterdir())
+        start_runs(scratch, plans, False, runs, launcher_logs=launcher_logs)
+        # Each wrapper has its own release deadline. A sibling's teardown must
+        # never delay signaling or releasing a launcher whose wrappers are parked.
+        with ThreadPoolExecutor(max_workers=len(plans)) as workers:
+            cases = [workers.submit(run_cancellation_case, *run) for run in runs]
+            for case in as_completed(cases, timeout=1800):
+                case.result()
+        assert not list((scratch / 'tmp').iterdir()), 'Cancellation left shared temporary files'
+        print('Shared cancellation temporary directory is empty.', flush=True)
     finally:
         with cleanup_actions() as attempt:
-            if runs:
-                attempt(cancellation_release(runs[0][1]).touch)
+            for _, env, _ in runs:
+                attempt(cancellation_release(env).touch)
             cleanup_runs(attempt, scratch, runs)
+
+
+def run_cancellation_case(proc, env, log):
+    name = env['DEMO_TEST_RUN']
+    failure = env['DEMO_TEST_FAILURE']
+    scratch = Path(env['DEMO_TEST_GATE'])
+    release = cancellation_release(env)
+    state = Path(env['XDG_STATE_HOME'])
+    deadline = time.monotonic() + 600
+    while not (state / 'odp-demo/run').is_file():
+        assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
+        time.sleep(0.1)
+    project, work = record(state)
+    handshake = Path(work) / 'handshake'
+    before_ready = failure == CANCEL_BEFORE_READY
+    waiting = ([scratch / BEFORE_READY_WAITING] if before_ready
+               else [instance_waiting_path(scratch, f'{project}-{slug}') for slug in SLUGS])
+    while not all(path.exists() for path in waiting):
+        assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
+        time.sleep(0.1)
+    assert (handshake / 'homes-ready').is_file() != before_ready
+    assert not (handshake / 'instances-ready').exists()
+    if failure != 'cancel':
+        (handshake / 'instances-aborted').mkdir()
+        diagnostic = 'Could not write the scenario cancellation marker.'
+    else:
+        diagnostic = 'The launcher stopped before the instances were ready'
+    print(f'{name}: observed {", ".join(path.name for path in waiting)} before SIGTERM.', flush=True)
+    proc.send_signal(signal.SIGTERM)
+    if before_ready:
+        while diagnostic not in log.read_text():
+            assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
+            time.sleep(0.1)
+        print(f'{name}: observed the failed-marker diagnostic before releasing scenario creation.', flush=True)
+    release.touch()
+    assert proc.wait(timeout=90) == 143, log.read_text()
+    output = log.read_text()
+    assert diagnostic in output and 'The demo is left running' not in output, output
+    if failure != 'cancel':
+        assert 'The launcher stopped before the instances were ready' not in output, output
+    check_removed(project)
+    assert not (state / 'odp-demo/run').exists() and not Path(work).exists()
+    print(f'{name}: exit 143, {diagnostic} Owned Docker resources, work and record removed.', flush=True)
 
 
 def run_default(scratch):

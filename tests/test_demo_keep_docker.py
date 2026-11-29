@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
 import demo_keep_docker as driver
@@ -28,134 +29,127 @@ def startup_instance_commands(work, project):
         'work=$1 project=$2 ODP_DEMO_HANDSHAKE_DIR=$1 ODP_DEMO_STATE_DIR=$1 seed=$1',
         'instance_files=() instance_pids=()',
         'node() { :; }',
-        # on_instances captures stderr per instance, so concurrent calls cannot mix argv.
-        r"""docker() { printf '%s\0' "$@" >&2; }""",
+        r"""docker() { printf '%s\0' "$@" > "$work/compose-$BASHPID.argv"; }""",
         'touch "$work/homes-ready"',
         roster, *functions, wave,
     ])
     subprocess.run(['bash', '-c', script, 'bash', work, project],
                    check=True, capture_output=True, timeout=15)
-    return [log.read_bytes().decode().split('\0')[:-1] for log in sorted(work.glob('*.stderr'))]
+    return [os.fsdecode(capture.read_bytes()).split('\0')[:-1]
+            for capture in sorted(work.glob('compose-*.argv'))]
 
 
 class DemoKeepDockerTests(unittest.TestCase):
-    def test_cancellation_finishes_cleanup_before_launching_next_case(self):
-        completed = []
-        active = []
-        expected = ['cancel', 'write-fails', 'before-ready']
-        project = 'odp-two-homes-abc000000001'
-        pending_poll = None
+    def test_cancellation_services_concurrent_gates_before_teardown(self):
+        for withheld_slug in driver.SLUGS:
+            with self.subTest(withheld_slug=withheld_slug), tempfile.TemporaryDirectory() as tmp:
+                self.check_cancellation_gates(Path(tmp), withheld_slug)
+
+    def check_cancellation_gates(self, tmp, withheld_slug):
+        names = ('cancel', 'write-fails', 'before-ready')
+        projects = {name: f'odp-two-homes-abc{index:09d}' for index, name in enumerate(names)}
+        scratch = tmp / 'scratch'
+        scratch.mkdir()
+        destination = tmp / 'logs'
+        commands = {}
+        for name in names[:2]:
+            wave = tmp / name
+            wave.mkdir()
+            commands[name] = startup_instance_commands(wave, projects[name])
+            self.assertCountEqual([args[args.index('--project-name') + 1] for args in commands[name]],
+                                  [f'{projects[name]}-{slug}' for slug in driver.SLUGS])
 
         class WrapperWaiting(Exception):
             pass
 
-        with tempfile.TemporaryDirectory() as tmp:
-            scratch = Path(tmp) / 'scratch'
-            scratch.mkdir()
-            destination = Path(tmp) / 'logs'
-            wave = Path(tmp) / 'wave'
-            wave.mkdir()
-            commands = startup_instance_commands(wave, project)
-            self.assertCountEqual([args[args.index('--project-name') + 1] for args in commands],
-                                  [f'{project}-{slug}' for slug in driver.SLUGS])
+        def park_wrapper(env, args):
+            gate_env = {key: value for key, value in env.items() if value is not None}
+            with (patch.object(sys, 'argv', ['docker', *args]),
+                  patch.dict(os.environ, gate_env, clear=True),
+                  patch.object(driver.time, 'sleep', side_effect=WrapperWaiting),
+                  patch.object(driver.os, 'execv', side_effect=AssertionError('unexpected Docker handoff'))):
+                with self.assertRaises(WrapperWaiting):
+                    driver.intercept_docker()
 
-            def publish_instance_waiting(env, args):
-                gate_env = {key: env[key] for key in ('DEMO_TEST_WAVES', 'DEMO_TEST_FAILURE',
-                                                     'DEMO_TEST_GATE', 'DEMO_TEST_RUN')}
-                with (patch.object(sys, 'argv', ['docker', *args]),
-                      patch.dict(os.environ, gate_env, clear=True),
-                      patch.object(driver.time, 'sleep', side_effect=WrapperWaiting),
-                      patch.object(driver.os, 'execv', side_effect=AssertionError('unexpected Docker handoff'))):
-                    with self.assertRaises(WrapperWaiting):
-                        driver.intercept_docker()
+        launched = []
+        released = Barrier(len(names), timeout=3)
 
-            def poll(_delay):
-                nonlocal pending_poll
-                self.assertIsNotNone(pending_poll, f'unexpected gate wait in {active}')
-                emit = pending_poll
-                pending_poll = None
-                emit()
+        def launch(_command, *, env, stdout, **_kwargs):
+            name = env['DEMO_TEST_RUN']
+            launched.append(name)
+            self.assertEqual(Path(env['DEMO_TEST_GATE']), scratch)
+            self.assertEqual(Path(env['TMPDIR']), scratch / 'tmp')
+            project = projects[name]
+            state = Path(env['XDG_STATE_HOME'])
+            ownership = state / 'odp-demo/run'
+            ownership.parent.mkdir(parents=True)
+            ownership.touch()
+            work = scratch / 'tmp' / project
+            handshake = work / 'handshake'
+            handshake.mkdir(parents=True)
+            if name == 'before-ready':
+                park_wrapper(env, ['compose', 'run', 'scenario'])
+                waiting = scratch / 'before-ready.waiting'
+            else:
+                (handshake / 'homes-ready').touch()
+                for args in commands[name]:
+                    park_wrapper(env, args)
+                waiting = scratch / f'{project}-{withheld_slug}.waiting'
+            held = waiting.with_suffix('.held')
+            waiting.rename(held)
+            release = scratch / f'{name}.release'
+            log = Path(stdout.name)
+            diagnostic = ('The launcher stopped before the instances were ready' if name == 'cancel'
+                          else 'Could not write the scenario cancellation marker.')
 
-            def launch(_command, *, env, stdout, **_kwargs):
-                nonlocal pending_poll
-                name = env['DEMO_TEST_RUN']
-                self.assertFalse(active, f'launched {name} before teardown of {active}')
-                active.append(name)
-                gate = Path(env['DEMO_TEST_GATE'])
-                state = Path(env['XDG_STATE_HOME'])
-                (state / 'odp-demo').mkdir(parents=True)
-                (state / 'odp-demo/run').touch()
-                handshake = state / 'work/handshake'
-                handshake.mkdir(parents=True)
-                parked = 0
-
-                def park_next_instance():
-                    nonlocal parked, pending_poll
-                    publish_instance_waiting(env, commands[parked])
-                    parked += 1
-                    if parked < len(commands):
-                        pending_poll = park_next_instance
-
-                if name == 'before-ready':
-                    (gate / 'before-ready.waiting').touch()
-                else:
-                    (handshake / 'homes-ready').touch()
-                    park_next_instance()
-                release = gate / f'{name}.release'
-                log = Path(stdout.name)
-                diagnostic = ('The launcher stopped before the instances were ready' if name == 'cancel'
-                              else 'Could not write the scenario cancellation marker.')
-
-                def emit_fallback():
+            def poll():
+                if held.exists():
+                    held.rename(waiting)
+                elif name == 'before-ready':
                     self.assertFalse(release.exists(), 'scenario released before the fallback diagnostic')
                     log.write_text(diagnostic)
 
-                def send_signal(sig):
-                    nonlocal pending_poll
-                    self.assertEqual(sig, signal.SIGTERM)
-                    self.assertFalse(release.exists())
-                    self.assertEqual((handshake / 'instances-aborted').is_dir(), name != 'cancel')
-                    if name == 'before-ready':
-                        pending_poll = emit_fallback
-                    else:
-                        self.assertEqual(parked, len(commands), 'SIGTERM before the last wrapper parked')
-                        log.write_text(diagnostic)
+            def send_signal(sig):
+                self.assertEqual(launched, list(names))
+                self.assertEqual(sig, signal.SIGTERM)
+                self.assertTrue(waiting.is_file(), f'{name}: SIGTERM before {waiting.name}')
+                self.assertFalse(release.exists())
+                self.assertEqual((handshake / 'instances-aborted').is_dir(), name != 'cancel')
+                if name != 'before-ready':
+                    log.write_text(diagnostic)
 
-                def wait(*, timeout):
-                    self.assertTrue(release.is_file())
-                    (state / 'odp-demo/run').unlink()
-                    driver.shutil.rmtree(state / 'work')
-                    return 143
+            def wait(*, timeout):
+                self.assertTrue(release.is_file())
+                self.assertIn(diagnostic, log.read_text())
+                # A launcher cannot finish teardown until its siblings have
+                # also been signaled and released.
+                released.wait()
+                ownership.unlink()
+                driver.shutil.rmtree(work)
+                return 143
 
-                return unittest.mock.Mock(poll=unittest.mock.Mock(return_value=None),
-                                          send_signal=unittest.mock.Mock(side_effect=send_signal),
-                                          wait=unittest.mock.Mock(side_effect=wait))
+            return unittest.mock.Mock(poll=unittest.mock.Mock(side_effect=poll),
+                                      send_signal=unittest.mock.Mock(side_effect=send_signal),
+                                      wait=unittest.mock.Mock(side_effect=wait))
 
-            def docker(*args):
-                if args[-1].startswith('label=odp.demo.test.injector='):
-                    name, = active
-                    self.assertEqual(args[-1], f'label=odp.demo.test.injector={scratch.name}-{name}')
-                    return f'{name}-injector'
-                if args[:2] == ('rm', '--force'):
-                    name, = active
-                    self.assertEqual(args[-1], f'{name}-injector')
-                    completed.append(active.pop())
-                return ''
+        def record(state):
+            project = projects[state.name]
+            return project, scratch / 'tmp' / project
 
-            with (patch.object(sys, 'argv', ['driver', '--cancellation', '--logs', str(destination)]),
-                  patch.object(driver.tempfile, 'mkdtemp', return_value=scratch),
-                  patch.object(driver.subprocess, 'Popen', side_effect=launch),
-                  patch.object(driver, 'record', side_effect=lambda state: (project, state / 'work')),
-                  patch.object(driver, 'cleanup_launcher'),
-                  patch.object(driver, 'docker', side_effect=docker),
-                  patch.object(Path, 'glob', side_effect=AssertionError('unexpected log scan')),
-                  patch.object(driver.time, 'sleep', side_effect=poll),
-                  patch('builtins.print')):
-                driver.main()
-            self.assertFalse(scratch.exists())
-            self.assertFalse(active)
-            self.assertEqual(completed, expected)
-            self.assertEqual({log.name for log in destination.iterdir()}, {f'{name}.log' for name in expected})
+        with (patch.object(sys, 'argv', ['driver', '--cancellation', '--logs', str(destination)]),
+              patch.object(driver.tempfile, 'mkdtemp', return_value=scratch),
+              patch.object(driver.subprocess, 'Popen', side_effect=launch),
+              patch.object(driver, 'record', side_effect=record),
+              patch.object(driver, 'cleanup_launcher') as cleanup,
+              patch.object(driver, 'check_removed') as removed,
+              patch.object(driver, 'docker', return_value=''),
+              patch.object(Path, 'glob', side_effect=AssertionError('unexpected log scan')),
+              patch('builtins.print')):
+            driver.main()
+        self.assertFalse(scratch.exists())
+        self.assertEqual(cleanup.call_count, len(names))
+        self.assertCountEqual([call.args[0] for call in removed.call_args_list], projects.values())
+        self.assertEqual({log.name for log in destination.iterdir()}, {f'{name}.log' for name in names})
 
     def test_cancellation_exports_opened_log_on_partial_launch(self):
         for copy_fails in (False, True):
