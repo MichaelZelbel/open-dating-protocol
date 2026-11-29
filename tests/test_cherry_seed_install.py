@@ -1,7 +1,9 @@
 """The Cherry Seed installer's dry run lists every step and changes nothing."""
 
 import os
+import socket
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -192,6 +194,53 @@ class TlsFolderIsTraversable(unittest.TestCase):
             self.assertEqual(mode & 0o005, 0o005, oct(mode))
             for name in ('key.pem', 'cert.pem', 'ca.pem'):
                 self.assertTrue(stat.S_IMODE((state / 'tls' / name).stat().st_mode) & 0o004, name)
+
+
+class StandaloneHomePublication(unittest.TestCase):
+    def test_retries_a_docker_bind_conflict_before_starting_the_home(self):
+        with tempfile.TemporaryDirectory() as tmp, socket.socket() as app, socket.socket() as api:
+            root = Path(tmp)
+            docker = root / 'docker'
+            docker.write_text("""#!/usr/bin/env bash
+set -eu
+case " $* " in
+  *" network inspect "*) echo true ;;
+  *" up --detach --no-deps home-edge "*)
+    port=$(sed -n "s/^CS_HOME_PORT='\\(.*\\)'$/\\1/p" "$CS_STATE_DIR/instance.env")
+    echo "$port" >> "$BIND_ATTEMPTS"
+    if [[ $(wc -l < "$BIND_ATTEMPTS") == 1 ]]; then
+      echo "Error response from daemon: Bind for 127.0.0.1:$port failed: port is already allocated" >&2
+      exit 1
+    fi ;;
+  *" up --detach --wait --wait-timeout 600 home "*)
+    echo 'Synthetic home startup failure' >&2
+    exit 1 ;;
+  *" down --remove-orphans "*) touch "$BIND_ATTEMPTS.cleaned" ;;
+esac
+""")
+            docker.chmod(0o755)
+            # Ask the OS for distinct candidate ports, then release them for the launcher.
+            for listener in (app, api):
+                listener.bind(('127.0.0.1', 0))
+            app_port, api_port = (str(listener.getsockname()[1]) for listener in (app, api))
+            for listener in (app, api):
+                listener.close()
+            attempts = root / 'attempts'
+            result = subprocess.run(
+                ['bash', str(ROOT / 'deploy/cherry-seed/up.sh'), '--with-home', '--name', 'Bind Test',
+                 '--port', app_port, '--api-port', api_port],
+                capture_output=True, text=True, timeout=30,
+                env={**os.environ, 'PATH': f"{root}:{os.environ['PATH']}", 'XDG_STATE_HOME': tmp,
+                     'BIND_ATTEMPTS': str(attempts)},
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('Synthetic home startup failure', result.stderr)
+            first, second = map(int, attempts.read_text().splitlines())
+            self.assertGreater(second, first)
+            self.assertIn(f'Home port {first} was taken during startup. Retrying on {second}.', result.stderr)
+            saved = (root / 'cherry-seed/bind-test/instance.env').read_text()
+            self.assertIn(f"CS_HOME_PORT='{second}'\n", saved)
+            self.assertTrue(attempts.with_suffix('.cleaned').exists())
 
 
 if __name__ == '__main__':

@@ -55,6 +55,10 @@ repo="$(cd -- "$here/../.." && pwd)"
 lib=(node "$here/lib.mjs")
 slug="$(node --input-type=module -e "import { slugOf } from '$here/lib.mjs'; console.log(slugOf(process.argv[1]))" "$name")"
 project="cherry-seed-$slug"
+fresh_home=false
+if [[ "$with_home" == true && ! -e "${XDG_STATE_HOME:-$HOME/.local/state}/cherry-seed/$slug/instance.env" ]]; then
+  fresh_home=true
+fi
 
 # The first port from $1 that nothing listens on, and that no other Cherry Seed instance has chosen.
 free_port() {
@@ -74,10 +78,11 @@ claimed_ports() {
   done
 }
 
+app_choice="${port:-$(free_port 3000 "$api_port" $(claimed_ports))}"
+api_choice="${api_port:-$(free_port 54321 "$app_choice" $(claimed_ports))}"
 state_dir="$("${lib[@]}" init --name "$name" \
-  --port "${port:-$(free_port 3000 $(claimed_ports))}" \
-  --api-port "${api_port:-$(free_port 54321 $(claimed_ports))}" \
-  $([[ "$with_home" == true ]] && echo --home-port "$(free_port 9443 $(claimed_ports))") \
+  --port "$app_choice" --api-port "$api_choice" \
+  $([[ "$with_home" == true ]] && echo --home-port "$(free_port 9443 "$app_choice" "$api_choice" $(claimed_ports))") \
   ${app_id:+--app-id "$app_id"} ${look:+--look "$look"} \
   $([[ "$no_confirm" == true ]] && echo --no-email-confirm) \
   $([[ "$with_home" == true ]] && echo --with-home))"
@@ -114,7 +119,11 @@ fi
 
 api_port="$(setting CS_API_PORT)"
 app_port="$(setting CS_APP_PORT)"
-for published in "$api_port" "$app_port" $([[ "$(setting CS_WITH_HOME)" == true ]] && setting CS_HOME_PORT); do
+published_ports=("$api_port" "$app_port")
+if [[ "$(setting CS_WITH_HOME)" == true && "$fresh_home" == false ]]; then
+  published_ports+=("$(setting CS_HOME_PORT)")
+fi
+for published in "${published_ports[@]}"; do
   if [[ "$(free_port "$published")" != "$published" ]]; then
     echo "Port $published is taken; choose another with --port or --api-port." >&2
     exit 1
@@ -143,6 +152,29 @@ fail_closed() {
   exit 1
 }
 
+bind_fresh_home() {
+  local attempt diagnostic port next address conflict rootless host_bind daemon_error
+  for attempt in 1 2 3 4; do
+    # Start just the TCP proxy so a failed publication cannot provision a PDS with the rejected URL.
+    if diagnostic="$("${compose[@]}" "${profiles[@]}" up --detach --no-deps home-edge 2>&1)"; then
+      return 0
+    fi
+    printf '%s\n' "$diagnostic" >&2
+    port="$(setting CS_HOME_PORT)"
+    address="127\\.0\\.0\\.1:$port"
+    # Compose's daemon diagnostics, also handled by the kept demo launcher.
+    conflict="Bind for $address failed: port is already allocated"
+    rootless="RootlessKit PortManager\\.AddPort\\(\\): listen tcp4 $address: bind: address already in use"
+    host_bind="failed to bind host port $address/tcp: (.*bind: )?address already in use"
+    daemon_error="^Error response from daemon: .*($conflict|$rootless|$host_bind)[[:space:]]*$"
+    [[ "$attempt" != 4 && "$diagnostic" != *$'\n'* && "$diagnostic" =~ $daemon_error ]] || return 1
+    next="$(free_port "$((port + 1))" "$app_port" "$api_port" $(claimed_ports))"
+    [[ -n "$next" ]] || return 1
+    "${lib[@]}" home-port "$state_dir" "$next" || return 1
+    echo "Home port $port was taken during startup. Retrying on $next." >&2
+  done
+}
+
 echo "Building images for \"$name\"..."
 if [[ "$(setting CS_WITH_HOME)" == true ]] && ! docker image inspect odp-plc-lab:29f1a70 >/dev/null 2>&1; then
   docker build --quiet --tag odp-plc-lab:29f1a70 --file packages/server/Dockerfile \
@@ -157,6 +189,9 @@ fi
   fail_closed 'The internal network is not isolated from the outside.'
 
 if [[ "$(setting CS_WITH_HOME)" == true ]]; then
+  if [[ "$fresh_home" == true ]]; then
+    bind_fresh_home || fail_closed 'The home port could not be published.'
+  fi
   # The functions need the home's admission Space, which exists once the home has started.
   echo 'Starting the home...'
   "${compose[@]}" "${profiles[@]}" up --detach --wait --wait-timeout 600 home >/dev/null ||

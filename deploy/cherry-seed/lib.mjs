@@ -243,6 +243,18 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       }
       process.exit(0)
     }
+    if (process.argv[2] === 'home-port') {
+      const [, , , dir, port] = process.argv
+      const values = readInstance(dir)
+      if (values.CS_WITH_HOME !== 'true' || values.CS_HOMES !== undefined) {
+        throw new Error('The home port can only change before the home is configured')
+      }
+      values.CS_HOME_PORT = String(validatePort(port, 'home port'))
+      const file = path.join(dir, 'instance.env')
+      fs.writeFileSync(`${file}.new`, renderEnv(values), { mode: 0o600, flag: 'wx' })
+      fs.renameSync(`${file}.new`, file)
+      process.exit(0)
+    }
     if (process.argv[2] === 'home-settings') {
       // `node lib.mjs home-settings <state dir> <space uri>` adds the home's settings to the env file.
       const [, , , dir, spaceUri] = process.argv
