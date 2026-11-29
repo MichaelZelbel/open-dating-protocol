@@ -126,10 +126,25 @@ def publication_conflict(diagnostic, port):
     ) is not None
 
 
+def publication_holder(engine, port):
+    containers = subprocess.check_output(
+        [engine, 'ps', '--filter', f'publish={port}', '--format', '{{.Names}} {{.Ports}}'],
+        text=True, timeout=60,
+    ).strip()
+    if containers:
+        return containers
+    listeners = subprocess.run(
+        ['ss', '-H', '-ltnp', f'sport = :{port}'],
+        capture_output=True, text=True, timeout=15,
+    )
+    return (listeners.stdout.strip() or listeners.stderr.strip()
+            or 'No listening process visible at the time of inspection')
+
+
 def inject_publication(args, marker, port):
     engine = os.environ['DEMO_REAL_DOCKER']
     prefix = os.environ['DEMO_TEST_PREFIX']
-    name = f'{prefix}-{marker.name}'
+    name = f'{prefix}-{marker.name}-{port}'
     # Use the same daemon as Compose for every wave so Docker arbitrates both
     # publications. A concurrent publisher can still win after port selection.
     blocker = subprocess.run(
@@ -144,23 +159,28 @@ def inject_publication(args, marker, port):
         )
         if not publication_conflict(diagnostic, port):
             sys.exit(f'Could not publish the bind injector for {marker.name}: {blocker.stderr.strip()}')
+        holder = publication_holder(engine, port)
+        (marker.parent / f'{marker.name}-{port}-external.log').write_text(
+            f'Fixture could not publish 127.0.0.1:{port}; holder: {holder}\n{blocker.stderr}'
+        )
+        # Preserve Compose's own result so the demo can classify the collision.
+        # Leave the marker unwritten so the next attempt still injects this wave.
+        return subprocess.run([engine, *args], timeout=600).returncode
 
     try:
         result = subprocess.run([engine, *args], stderr=subprocess.PIPE, text=True, timeout=600)
     finally:
-        if blocker.returncode == 0:
-            subprocess.run([engine, 'rm', '--force', name], stdout=subprocess.DEVNULL,
-                           check=True, timeout=60)
+        subprocess.run([engine, 'rm', '--force', name], stdout=subprocess.DEVNULL,
+                       check=True, timeout=60)
 
-    # Count a wave only when the actual service failed to publish the selected
-    # port, including when an existing publisher held it instead of our container.
+    # Count only the exact collision created by the fixture's own publisher.
     if result.returncode == 0 or not publication_conflict(result.stderr, port):
         sys.exit(f'Expected a publication conflict for {marker.name} on {port}; '
                  f'Compose exited {result.returncode}: {result.stderr.strip()}')
     with marker.open('a') as recorded:
         recorded.write(port + '\n')
     (marker.parent / f'{marker.name}-{port}.log').write_text(
-        f'Competing publisher: {blocker.stderr.strip() if blocker.returncode else name}\n'
+        f'Fixture publisher: {name} on 127.0.0.1:{port}\n'
         f'{result.stderr}'
     )
     sys.stderr.write(result.stderr)
@@ -330,7 +350,9 @@ def run_overlap(scratch, late_binds, second_checkout=None):
                 assert output.count('Retrying the kept demo.') == len(waves), output
                 for wave in waves:
                     target = 'home' if wave == 'home-edge' else 'cherry-seed'
-                    rejected = (scratch / f'{project}-{target}-{wave}').read_text().strip()
+                    marker = scratch / f'{project}-{target}-{wave}'
+                    assert marker.is_file(), f'Fixture did not inject {wave} within the demo retry budget'
+                    rejected = marker.read_text().strip()
                     assert rejected and rejected not in ports, (wave, rejected, ports)
             checked.append((env, project, work, ports, home_port, output))
         assert all((scratch / f'ready-{name}').is_file() for name in ('a', 'b')), 'Both launches must reach the publication barrier'

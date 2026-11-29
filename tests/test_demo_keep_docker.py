@@ -10,6 +10,39 @@ import demo_keep_docker as driver
 
 
 class DemoKeepDockerTests(unittest.TestCase):
+    def test_external_collision_leaves_wave_armed_for_own_publisher(self):
+        external_port, fixture_port = '54321', '54322'
+        external = f'Error response from daemon: Bind for 127.0.0.1:{external_port} failed: port is already allocated'
+        own = f'Error response from daemon: Bind for 127.0.0.1:{fixture_port} failed: port is already allocated'
+        compose = ['compose', 'up', 'kong']
+        results = [
+            subprocess.CompletedProcess([], 125, stderr=f'docker: {external}'),
+            subprocess.CompletedProcess([], 1),
+            subprocess.CompletedProcess([], 0),
+            subprocess.CompletedProcess([], 1, stderr=own),
+            subprocess.CompletedProcess([], 0),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / 'project-kong'
+            with (patch.dict(driver.os.environ, DEMO_REAL_DOCKER='docker', DEMO_TEST_PREFIX='test'),
+                  patch.object(driver.subprocess, 'run', side_effect=results) as run,
+                  patch.object(driver, 'publication_holder', return_value='neighbor-kong') as holder,
+                  patch.object(driver.sys, 'stderr')):
+                self.assertEqual(driver.inject_publication(compose, marker, external_port), 1)
+                self.assertFalse(marker.exists())
+                self.assertIn('holder: neighbor-kong', (Path(tmp) / 'project-kong-54321-external.log').read_text())
+                self.assertEqual(driver.inject_publication(compose, marker, fixture_port), 1)
+                self.assertEqual(marker.read_text().splitlines(), [fixture_port])
+                holder.assert_called_once_with('docker', external_port)
+                self.assertEqual(run.call_args_list[1].args[0], ['docker', *compose])
+                self.assertEqual(run.call_args_list[-1].args[0],
+                                 ['docker', 'rm', '--force', 'test-project-kong-54322'])
+
+    def test_publication_conflict_requires_exact_port(self):
+        diagnostic = 'Error response from daemon: Bind for 127.0.0.1:54321 failed: port is already allocated'
+        self.assertTrue(driver.publication_conflict(diagnostic, '54321'))
+        self.assertFalse(driver.publication_conflict(diagnostic, '5432'))
+
     def test_failed_sentinel_setup_cleans_every_acquired_resource(self):
         for failed in ('volume', 'run'):
             with self.subTest(failed=failed):
