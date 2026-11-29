@@ -221,7 +221,8 @@ services:
     volumes:
       - plc-data:/var/lib/postgresql/data
     healthcheck:
-      test: [CMD, pg_isready, -U, plc, -d, plc]
+      # The temporary init server accepts Unix socket connections before TCP is ready.
+      test: [CMD, pg_isready, -h, pg, -p, "5432", -U, plc, -d, plc]
       interval: 2s
       timeout: 2s
       retries: 30
