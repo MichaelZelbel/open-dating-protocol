@@ -82,3 +82,7 @@ save_legacy_proof() (
   printf '%s\0' "$legacy_marker_id" "$engine" "$legacy_work_id" "$legacy_candidate" "$@" > "$pending" &&
     mv -T -- "$pending" "$legacy_journal"
 )
+
+legacy_scratch_has_identity() {
+  [[ ! -L "$work" && "$(stat -c '%d:%i' -- "$work")" == "$legacy_work_id" ]]
+}

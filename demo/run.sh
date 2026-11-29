@@ -122,7 +122,7 @@ remove_run() {
   if [[ "$legacy_verified" == true ]]; then
     [[ "$(stat -c '%d:%i:%z' -- "$keep_record")" == "$legacy_marker_id" && ! -L "$work" ]] || return 1
     if [[ -e "$work" ]]; then
-      [[ "$(stat -c '%d:%i' -- "$work")" == "$legacy_work_id" ]] || return 1
+      legacy_scratch_has_identity || return 1
     fi
   fi
   rm -rf -- "$work" || return 1
@@ -183,17 +183,30 @@ verify_legacy_projects() {
     fi
     docker container inspect --format '{{json .Mounts}}' $ids |
       node --input-type=module -e '
-        import { readFileSync } from "node:fs";
+        import { readFileSync, realpathSync, statSync } from "node:fs";
         const [source, target] = process.argv.slice(1);
         const mounts = readFileSync(0, "utf8").trim().split("\n").flatMap(line => JSON.parse(line) ?? []);
-        if (!mounts.some(m => m.Type === "bind" && m.Source === source &&
-                              m.Destination === target && m.RW === false)) process.exit(1);
+        const expectedPath = realpathSync(source);
+        const expected = statSync(source, { bigint: true });
+        const matches = mounts.some(m => {
+          if (m.Type !== "bind" || m.Destination !== target || m.RW !== false ||
+              !m.Source?.startsWith("/")) return false;
+          try {
+            if (realpathSync(m.Source) !== expectedPath) return false;
+            const actual = statSync(m.Source, { bigint: true });
+            return actual.dev === expected.dev && actual.ino === expected.ino;
+          } catch {
+            return false;
+          }
+        });
+        if (!matches) process.exit(1);
       ' "$source" "$target" || return 1
     confirmed=true
   done
   check_docker_engine || return 1
   if [[ ${#legacy_proof[@]} == 0 ]]; then
-    [[ "$confirmed" == true ]] && save_legacy_proof "${inventory[@]}"
+    [[ "$confirmed" == true ]] && legacy_scratch_has_identity &&
+      save_legacy_proof "${inventory[@]}"
   fi
 }
 

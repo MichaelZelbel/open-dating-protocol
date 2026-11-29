@@ -108,6 +108,10 @@ if [[ -n "$LEGACY_PROJECT" ]]; then
     [[ ! -e "$TMPDIR/block-volume-removal" ]] || exit 9
     rm "$TMPDIR/legacy-volume"
   elif [[ "$1 $2" == 'container inspect' && "${@: -1}" == legacy-container ]]; then
+    if [[ -n "$REPLACE_LEGACY_WORK" ]]; then
+      mv "$REPLACE_LEGACY_WORK" "$REPLACE_LEGACY_WORK.old"
+      mkdir -p "$REPLACE_LEGACY_WORK/keep-home-config"
+    fi
     printf '[{"Type":"bind","Source":"%s","Destination":"/config","RW":false}]\n' "$LEGACY_BIND"
   elif [[ "$1" == rm && "${@: -1}" == legacy-container ]]; then
     rm "$TMPDIR/legacy-container"
@@ -133,7 +137,7 @@ exit 0
                     'EXISTING_VOLUME': '', 'XDG_CACHE_HOME': str(self.scratch / 'cache'),
                     'CONTEXT_RACE': '', 'DOCKER_HOST': '', 'DOCKER_CONTEXT': '',
                     'KILL_AFTER_PIN': '', 'SWITCH_ENGINE': '',
-                    'LEGACY_PROJECT': '', 'LEGACY_BIND': '',
+                    'LEGACY_PROJECT': '', 'LEGACY_BIND': '', 'REPLACE_LEGACY_WORK': '',
                     'FIXTURE_ENDPOINT': f'unix://{self.scratch / "engine.sock"}',
                     'FIXTURE_CALLER_CONFIG': str(self.scratch / 'docker-config'),
                     'DOCKER_CONFIG': str(self.scratch / 'docker-config')}
@@ -183,11 +187,12 @@ exit 0
             self.assertTrue(sibling.is_file())
             self.assertTrue(sibling_work.is_dir())
 
-    def make_legacy_record(self):
-        work = self.scratch / 'odp-two-homes.aBcDeFgH'
-        work.mkdir()
+    def make_legacy_record(self, scratch=None):
+        scratch = scratch or self.scratch
+        work = scratch / 'odp-two-homes.aBcDeFgH'
+        (work / 'keep-home-config').mkdir(parents=True)
         project = 'odp-two-homes-abc000000099'
-        marker = self.scratch / f'odp-demo-keep-{os.getuid()}.env'
+        marker = scratch / f'odp-demo-keep-{os.getuid()}.env'
         marker.write_text(f'work={work}\nproject={project}\n')
         return marker, project, work
 
@@ -213,6 +218,55 @@ exit 0
         self.assertFalse(work.exists())
         self.assertTrue(sibling.is_file())
         self.assertTrue(sibling_work.is_dir())
+
+    def test_stop_recovers_legacy_demo_with_symlinked_tmpdir(self):
+        alias = self.scratch / 'tmp-alias'
+        alias.symlink_to(self.scratch, target_is_directory=True)
+        foreign = self.scratch / 'foreign-home'
+        foreign.mkdir()
+        for spelling, accepted in (
+            (lambda path: path, True),
+            (Path.resolve, True),
+            (lambda path: foreign, False),
+            (lambda path: foreign / 'missing', False),
+        ):
+            marker, project, work = self.make_legacy_record(alias)
+            container = self.scratch / 'legacy-container'
+            container.touch()
+            contents = marker.read_bytes()
+            source = spelling(work / 'keep-home-config')
+            with self.subTest(source=source):
+                self.log.write_text('')
+                result = self.run_demo('b', '--stop', TMPDIR=str(alias),
+                                       LEGACY_PROJECT=project, LEGACY_BIND=str(source))
+                self.assertEqual(result.returncode, 0 if accepted else 1, result.stderr)
+                if accepted:
+                    self.assertFalse(marker.exists())
+                    self.assertFalse(work.exists())
+                    self.assertFalse(container.exists())
+                else:
+                    self.assertIn('Could not verify the legacy kept demo', result.stderr)
+                    self.assertNotIn('rm ', self.log.read_text())
+                    self.assertEqual(marker.read_bytes(), contents)
+                    self.assertTrue(work.is_dir())
+                    self.assertTrue(container.is_file())
+                    marker.unlink()
+                    shutil.rmtree(work)
+                    container.unlink()
+
+    def test_legacy_stop_preserves_record_if_scratch_is_replaced_during_verification(self):
+        marker, project, work = self.make_legacy_record()
+        container = self.scratch / 'legacy-container'
+        container.touch()
+        contents = marker.read_bytes()
+        result = self.run_demo('b', '--stop', LEGACY_PROJECT=project,
+                               LEGACY_BIND=str(work / 'keep-home-config'), REPLACE_LEGACY_WORK=str(work))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Could not verify the legacy kept demo', result.stderr)
+        self.assertNotIn('rm ', self.log.read_text())
+        self.assertEqual(marker.read_bytes(), contents)
+        self.assertTrue(work.is_dir())
+        self.assertTrue(container.is_file())
 
     def test_legacy_stop_resumes_after_container_removal(self):
         marker, project, work = self.make_legacy_record()
