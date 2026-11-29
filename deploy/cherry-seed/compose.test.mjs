@@ -50,20 +50,32 @@ test('every published port is bound to 127.0.0.1', () => {
   assert.ok(ports.includes('127.0.0.1:${CS_HOME_PORT:-9443}:${CS_HOME_PORT:-9443}/tcp'))
 })
 
-test('Kong and functions activate together only for standalone local-home configuration', () => {
+function renderServices(files, activation = {}) {
   const config = generateInstance({
     name: 'Render Fixture', slug: 'render-fixture', appId: 'render-fixture',
     appPort: 3000, apiPort: 54321, withHome: true,
   })
   const env = { PATH: process.env.PATH, ...config, CS_STATE_DIR: '/tmp/cherry-seed-render-fixture' }
+  const { services } = JSON.parse(execFileSync('docker', [
+    'compose', '--env-file', '/dev/null', '-f', 'compose.yaml', ...files, 'config', '--format', 'json',
+  ], { cwd: import.meta.dirname, env: { ...env, ...activation }, encoding: 'utf8', timeout: 10_000, stdio: 'pipe' }))
+  return services
+}
+
+test('PLC waits for PostgreSQL readiness on the TCP endpoint it uses', () => {
+  const { pg, plc } = renderServices(['--profile', 'home'])
+  const { host, port, username, database } = JSON.parse(plc.environment.DB_MIGRATE_CREDS_JSON)
+  assert.equal(plc.depends_on.pg.condition, 'service_healthy')
+  assert.deepEqual(pg.healthcheck.test, ['CMD', 'pg_isready', '-h', host, '-p', port, '-U', username, '-d', database])
+})
+
+test('Kong and functions activate together only for standalone local-home configuration', () => {
   for (const [label, activation, files, expected] of [
     ['default', {}, [], 'false'],
     ['local home', { CS_CHECK_DIAGNOSTICS: 'true' }, ['--profile', 'home'], 'true'],
     ['production', { CS_CHECK_DIAGNOSTICS: 'true' }, ['-f', 'compose.production.yaml'], 'false'],
   ]) {
-    const { services } = JSON.parse(execFileSync('docker', [
-      'compose', '--env-file', '/dev/null', '-f', 'compose.yaml', ...files, 'config', '--format', 'json',
-    ], { cwd: import.meta.dirname, env: { ...env, ...activation }, encoding: 'utf8', timeout: 10_000, stdio: 'pipe' }))
+    const services = renderServices(files, activation)
     for (const service of ['kong', 'functions']) {
       assert.equal(services[service].environment.CS_CHECK_DIAGNOSTICS, expected, `${label}: ${service}`)
     }
