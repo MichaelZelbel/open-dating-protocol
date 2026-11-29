@@ -28,6 +28,7 @@ const SPACE = 'com.opendatingprotocol.datingSpace'
 const LISTING_KEY = '3lnkwkpgsaa2x'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3sAAAAASUVORK5CYII=', 'base64')
 const mp4 = fs.readFileSync('/code/fixtures/demo-clip.mp4')
+const POLL_SECONDS = 2
 const PLC_LOCAL = 'http://127.0.0.1:31410'
 
 const apps = [
@@ -111,12 +112,12 @@ async function waitFor(url) {
   }
   throw new Error(`Service did not start: ${url}`)
 }
-async function until(description, check, timeoutMs = 30_000) {
+async function until(description, check, timeoutMs = 30_000, sampleMs = 500) {
   const end = Date.now() + timeoutMs
   let last
   while (Date.now() < end) {
     try { const value = await check(); if (value) return value } catch (error) { last = error }
-    await delay(500)
+    await delay(sampleMs)
   }
   throw new Error(`Timed out waiting for ${description}${last ? `: ${last.message}` : ''}`)
 }
@@ -249,7 +250,7 @@ function standbyEnv(home, { admin = false } = {}) {
     ...(admin ? { PDS_ADMIN_PASSWORD: home.admin } : {}),
     ODP_HOME_NAME: home.name,
     ODP_STANDBY_KEY_SECRET: home.keySecret,
-    ODP_STANDBY_POLL_SECONDS: '2',
+    ODP_STANDBY_POLL_SECONDS: String(POLL_SECONDS),
     ODP_STANDBY_MEMBER_EMAIL_DOMAIN: 'example.test',
     ODP_ALLOW_LOCAL_PLC: 'true',
   }
@@ -453,16 +454,25 @@ try {
   pass('the standby disk holds the exact video bytes and no readable intimate data')
 
   step('3. Live copy: an edit made on the primary reaches the standby without a nightly job')
-  const before = (await enrollmentStatus(homeB.svc, river.did)).lastSyncedAt
+  const initial = await enrollmentStatus(homeB.svc, river.did)
+  const before = await until('a completed standby poll before editing', async () => {
+    const status = await enrollmentStatus(homeB.svc, river.did)
+    return status.lastCheckedAt > initial.lastCheckedAt ? status : null
+  }, 20_000, 25)
+  // Leave time for the next poll to copy the edit before the observation deadline.
+  await delay(750)
   const edited = { ...river.profile, about: 'A longer walk after sunset.' }
+  const writeStarted = performance.now()
   await writeRecord(river, river.session, PROFILE, 'self', edited)
   river.profile = edited
   const expected = contentDigest((await ownerRecords(river)).map(({ collection, rkey, value }) => ({ collection, rkey, value })))
   const synced = await until('the standby to pick up the edit', async () => {
     const status = await enrollmentStatus(homeB.svc, river.did)
-    return status.copy.digest === expected && status.lastSyncedAt > before ? status : null
-  }, 20_000)
-  pass(`the edit reached the standby within the polling interval (last synced ${new Date(synced.lastSyncedAt).toISOString()})`)
+    return status.copy.digest === expected && status.lastSyncedAt > before.lastSyncedAt ? status : null
+  }, POLL_SECONDS * 1000, 25)
+  const elapsed = Math.ceil(performance.now() - writeStarted)
+  assert(elapsed <= POLL_SECONDS * 1000, `Standby copy observed after ${elapsed} ms (limit ${POLL_SECONDS * 1000} ms)`)
+  pass(`the edit reached the standby in ${elapsed} ms from write start (last synced ${new Date(synced.lastSyncedAt).toISOString()})`)
   await writeRecord(river, river.session, LISTING, LISTING_KEY, { ...river.listing, headline: 'Walks and quiet cafes.' })
   river.listing = { ...river.listing, headline: 'Walks and quiet cafes.' }
   const pushed = await syncNow(homeB.svc, river.did)
@@ -540,7 +550,13 @@ try {
   await until('the launcher to destroy home A', () => fs.existsSync('/ctl/pds-a-destroyed'), 60_000)
   markHostDestroyed(homeA.upstream)
   homeA.authorityProcess.kill()
-  await assert.rejects(() => fetch(`${homeA.pds}/xrpc/_health`, { signal: AbortSignal.timeout(3000) }).then(async r => { if (!r.ok) throw new Error(`status ${r.status}`) }))
+  for (const origin of [homeA.pds, `http://127.0.0.1:${homeA.pdsPort}`]) {
+    const response = await fetch(`${origin}/xrpc/_health`, { signal: AbortSignal.timeout(3000) })
+    assert.equal(response.status, 502, origin)
+    assert.deepEqual(await response.json(), {
+      error: 'LabProxyError', message: 'connection refused (home destroyed)',
+    }, origin)
+  }
   pass('home A and its data are gone; its health check no longer answers')
 
   step('8. Takeover on standby B (operator command)')
@@ -554,8 +570,11 @@ try {
   const took = await operator(homeB, 'run', river.did)
   console.log(took.stdout.trim().split('\n').slice(0, 6).join('\n'))
   assert.equal(took.status, 0, took.stderr)
-  const planAsh = await operator(homeC, 'run', ash.did)
+  const planAsh = await operator(homeC, 'plan', ash.did)
   assert.equal(planAsh.status, 0, planAsh.stderr)
+  console.log(planAsh.stdout.trim())
+  const tookAsh = await operator(homeC, 'run', ash.did)
+  assert.equal(tookAsh.status, 0, tookAsh.stderr)
   pass('takeover ran on B for River and on C for Ash')
 
   step('9. After the takeover')
