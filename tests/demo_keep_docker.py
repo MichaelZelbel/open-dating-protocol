@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -23,6 +22,8 @@ SLUGS = ('cherry-seed', 'city-walks', 'world-hangouts')
 RUN = ['bash', str(ROOT / 'demo/run.sh')]
 CANCEL_BEFORE_READY = 'cancel-before-ready'
 BEFORE_READY_WAITING = 'before-ready.waiting'
+RETRY = 'A selected loopback port was taken during startup. Retrying the kept demo.'
+EXHAUSTED = 'A selected loopback port was taken on the final startup attempt.'
 
 
 def docker(*args):
@@ -120,6 +121,133 @@ def intercept_flock():
     os.execv(os.environ['DEMO_REAL_FLOCK'], ['flock', *args])
 
 
+def publication_conflict(diagnostic, port=None):
+    selected_port = r'[0-9]+' if port is None else re.escape(port)
+    address = rf'127\.0\.0\.1:{selected_port}'
+    return re.fullmatch(
+        rf'Error response from daemon: [^\n]*(?:Bind for {address} failed: port is already allocated'
+        rf'|RootlessKit PortManager\.AddPort\(\): listen tcp4 {address}: bind: address already in use'
+        rf'|failed to bind host port {address}/tcp: (?:[^\n]*bind: )?address already in use)',
+        diagnostic.strip(),
+    ) is not None
+
+
+def publication_holder(engine, port):
+    containers = subprocess.check_output(
+        [engine, 'ps', '--filter', f'publish={port}', '--format', '{{.Names}} {{.Ports}}'],
+        text=True, timeout=60,
+    ).strip()
+    if containers:
+        return containers
+    listeners = subprocess.run(
+        ['ss', '-H', '-ltnp', f'sport = :{port}'],
+        capture_output=True, text=True, timeout=15,
+    )
+    return (listeners.stdout.strip() or listeners.stderr.strip()
+            or 'No listening process visible at the time of inspection')
+
+
+def inject_publication(args, marker, port):
+    engine = os.environ['DEMO_REAL_DOCKER']
+    prefix = os.environ['DEMO_TEST_PREFIX']
+    name = f'{prefix}-{marker.name}-{port}'
+    # Use the same daemon as Compose for every wave so Docker arbitrates both
+    # publications. A concurrent publisher can still win after port selection.
+    blocker = subprocess.run(
+        [engine, 'run', '--detach', '--rm', '--name', name,
+         '--label', f'odp.demo.test.injector={prefix}', '--publish', f'127.0.0.1:{port}:80',
+         'node:22-bookworm', 'node', '-e', 'setInterval(() => {}, 1000)'],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=60,
+    )
+    owned = blocker.returncode == 0
+    holder = name
+    if not owned:
+        diagnostic = blocker.stderr.strip().removeprefix('docker: ').removesuffix(
+            "\n\nRun 'docker run --help' for more information"
+        )
+        if not publication_conflict(diagnostic, port):
+            sys.exit(f'Could not publish the bind injector for {marker.name}: {blocker.stderr.strip()}')
+        holder = publication_holder(engine, port)
+        (marker.parent / f'{marker.name}-{port}-external.log').write_text(
+            f'Fixture could not publish 127.0.0.1:{port}; holder: {holder}\n{blocker.stderr}'
+        )
+
+    try:
+        return observe_publication(engine, args, marker, port, owned=owned, holder=holder)
+    finally:
+        if owned:
+            subprocess.run([engine, 'rm', '--force', name], stdout=subprocess.DEVNULL,
+                           check=True, timeout=60)
+
+
+def observe_publication(engine, args, marker, port, *, owned=False, holder=None):
+    result = subprocess.run([engine, *args], stderr=subprocess.PIPE, text=True, timeout=600)
+    diagnostic = result.stderr.strip()
+    if result.returncode and publication_conflict(diagnostic, port):
+        evidence = marker.with_name(f'{marker.name}-{port}.bind.json')
+        with evidence.open('x') as recorded:
+            json.dump({'wave': marker.name, 'port': port, 'owned': owned, 'holder': holder,
+                       'status': result.returncode, 'diagnostic': diagnostic}, recorded)
+        if owned:
+            marker.touch()
+    elif owned:
+        sys.exit(f'Expected a publication conflict for {marker.name} on {port}; '
+                 f'Compose exited {result.returncode}: {diagnostic}')
+    # Let the launcher classify Compose's output. A third-party collision leaves
+    # the wave armed, even when Compose confirms that the selected port was taken.
+    sys.stderr.write(result.stderr)
+    return result.returncode
+
+
+def check_bind_attempts(scratch, project, output, waves, ports, *, exhausted=False):
+    # The launcher joins each wave before printing its retry decision. Match
+    # exactly one failed target Compose call to the diagnostic in that attempt.
+    targets = {f'{project}-{slug}-{wave}': wave for slug in SLUGS for wave in ('kong', 'app')}
+    targets[f'{project}-home-home-edge'] = 'home-edge'
+    injector_targets = {f'{project}-home-home-edge', f'{project}-cherry-seed-kong',
+                        f'{project}-cherry-seed-app'}
+    evidence = {}
+    rejected = set()
+    for path in scratch.glob(f'{project}-*.bind.json'):
+        result = json.loads(path.read_text())
+        port = result['port']
+        diagnostic = result['diagnostic']
+        assert result['wave'] in targets, result
+        if result['owned']:
+            assert result['wave'] in injector_targets, result
+        assert result['status'] != 0 and publication_conflict(diagnostic, port), result
+        assert port not in rejected and port not in ports, (result, rejected, ports)
+        assert diagnostic not in evidence, result
+        evidence[diagnostic] = result
+        rejected.add(port)
+
+    diagnostics = []
+    owned = []
+    retries = 0
+    final_failure = False
+    for line in output.splitlines():
+        if publication_conflict(line):
+            diagnostics.append(line.strip())
+        if line in (RETRY, EXHAUSTED):
+            assert not final_failure and len(diagnostics) == 1, (line, diagnostics, output)
+            result = evidence.pop(diagnostics.pop(), None)
+            assert result is not None, (line, output)
+            if result['owned']:
+                owned.append(targets[result['wave']])
+            if line == RETRY:
+                retries += 1
+            else:
+                final_failure = True
+
+    assert not evidence and not diagnostics, (evidence, diagnostics, output)
+    assert retries <= 2 and final_failure == exhausted, output
+    if exhausted:
+        assert retries == 2, output
+    if not waves:
+        assert retries == 0, output
+    assert sorted(owned) == sorted(waves), (owned, waves, output)
+
+
 def cancellation_release(env):
     return Path(env['DEMO_TEST_GATE']) / f'{env["DEMO_TEST_RUN"]}.release'
 
@@ -130,7 +258,8 @@ def instance_waiting_path(gate, project):
 
 def intercept_docker():
     args = sys.argv[1:]
-    waves = os.environ['DEMO_TEST_WAVES'].split(',')
+    planned_waves = os.environ['DEMO_TEST_WAVES']
+    engine = os.environ['DEMO_REAL_DOCKER']
     failure = os.environ.get('DEMO_TEST_FAILURE', '')
     if failure == CANCEL_BEFORE_READY and args[:1] == ['compose'] and args[-1:] == ['scenario']:
         gate = Path(os.environ['DEMO_TEST_GATE'])
@@ -157,44 +286,28 @@ def intercept_docker():
         project_file = Path(os.environ['DEMO_TEST_GATE']) / 'project'
         if not project_file.exists():
             project_file.write_text(project)
-    if args[:1] == ['compose'] and 'up' in args:
+    if planned_waves and args[:1] == ['compose'] and '--project-name' in args and 'up' in args:
         wave = args[-1]
         project = args[args.index('--project-name') + 1]
-        kept_instance = project.endswith('-cherry-seed') and any(arg.endswith('/kept-instance.yaml') for arg in args)
-        if wave in waves and (kept_instance or wave == 'home-edge'):
-            if wave == 'home-edge':
-                port = os.environ['KEPT_HOME_PORT']
-            else:
-                state = Path(args[args.index('--env-file') + 1]).parent
-                key = 'apiPort' if wave == 'kong' else 'appPort'
-                port = str(endpoints(state)[key])
-            marker = Path(os.environ['DEMO_TEST_GATE']) / f'{project}-{wave}'
-            if failure == 'unrelated':
-                marker.touch()
-                print('Error response from daemon: test service failed to start', file=sys.stderr)
-                raise SystemExit(1)
-            if not marker.exists() or failure == 'exhausted':
-                name = f'{os.environ["DEMO_TEST_PREFIX"]}-{marker.name}'
-                with marker.open('a') as recorded:
-                    recorded.write(port + '\n')
-                if wave == 'home-edge':
-                    with socket.socket() as listener:
-                        listener.bind(('127.0.0.1', int(port)))
-                        listener.listen()
-                        raise SystemExit(subprocess.run([os.environ['DEMO_REAL_DOCKER'], *args],
-                                                        timeout=600).returncode)
-                subprocess.run([os.environ['DEMO_REAL_DOCKER'], 'run', '--detach', '--name', name,
-                                '--label', f'odp.demo.test.injector={os.environ["DEMO_TEST_PREFIX"]}',
-                                '--publish', f'127.0.0.1:{port}:80', 'node:22-bookworm',
-                                'node', '-e', 'setInterval(() => {}, 1000)'],
-                               stdout=subprocess.DEVNULL, check=True, timeout=60)
-                try:
-                    result = subprocess.run([os.environ['DEMO_REAL_DOCKER'], *args], timeout=600)
-                finally:
-                    subprocess.run([os.environ['DEMO_REAL_DOCKER'], 'rm', '--force', name],
-                                   stdout=subprocess.DEVNULL, check=True, timeout=60)
-                raise SystemExit(result.returncode)
-    os.execv(os.environ['DEMO_REAL_DOCKER'], ['docker', *args])
+        if wave == 'home-edge' and project.endswith('-home') and any(arg.endswith('/kept-home.yaml') for arg in args):
+            port = os.environ['KEPT_HOME_PORT']
+        elif wave in ('kong', 'app') and any(arg.endswith('/kept-instance.yaml') for arg in args):
+            state = Path(args[args.index('--env-file') + 1]).parent
+            key = 'apiPort' if wave == 'kong' else 'appPort'
+            port = str(endpoints(state)[key])
+        else:
+            os.execv(engine, ['docker', *args])
+            return
+        marker = Path(os.environ['DEMO_TEST_GATE']) / f'{project}-{wave}'
+        inject = wave in planned_waves.split(',') and (wave == 'home-edge' or project.endswith('-cherry-seed'))
+        if inject and failure == 'unrelated':
+            marker.with_suffix('.unrelated').touch()
+            print('Error response from daemon: test service failed to start', file=sys.stderr)
+            raise SystemExit(1)
+        if inject and (not marker.exists() or failure == 'exhausted'):
+            raise SystemExit(inject_publication(args, marker, port))
+        raise SystemExit(observe_publication(engine, args, marker, port))
+    os.execv(engine, ['docker', *args])
 
 
 def start_runs(scratch, plans, overlap, runs, *, default=False, second_checkout=None, launcher_logs=None):
@@ -311,11 +424,7 @@ def run_overlap(scratch, late_binds, second_checkout=None):
             ports, home_port = check_ports(project, work, output)
             if late_binds:
                 waves = env['DEMO_TEST_WAVES'].split(',')
-                assert output.count('Retrying the kept demo.') == len(waves), output
-                for wave in waves:
-                    target = 'home' if wave == 'home-edge' else 'cherry-seed'
-                    rejected = (scratch / f'{project}-{target}-{wave}').read_text().strip()
-                    assert rejected and rejected not in ports, (wave, rejected, ports)
+                check_bind_attempts(scratch, project, output, waves, ports)
             checked.append((env, project, work, ports, home_port, output))
         assert all((scratch / f'ready-{name}').is_file() for name in ('a', 'b')), 'Both launches must reach the publication barrier'
         first, second = checked
@@ -342,38 +451,28 @@ def run_overlap(scratch, late_binds, second_checkout=None):
 
 def run_negative(scratch):
     runs = []
+    projects = []
     try:
         start_runs(scratch, [('a', 'kong', 'unrelated'), ('b', 'kong', 'exhausted')], False, runs)
-        for (proc, env, log), retry_count in zip(runs, (0, 2)):
+        for (proc, env, log), exhausted in zip(runs, (False, True)):
             assert proc.wait(timeout=1800) == 1, log.read_text()
             output = log.read_text()
             assert 'River revoked World Hangouts.' in output, output
-            assert output.count('Retrying the kept demo.') == retry_count, output
             assert 'The demo is left running' not in output, output
             assert 'error while interpolating' not in output, output
-            if retry_count:
-                marker, = (path for path in scratch.glob('odp-two-homes-*-cherry-seed-kong')
-                           if path.stat().st_size)
-                ports = marker.read_text().splitlines()
-                assert len(ports) == len(set(ports)) == 3, ports
-                address = re.escape(f'127.0.0.1:{ports[-1]}')
-                assert re.search(
-                    rf'^Error response from daemon: .*('
-                    rf'Bind for {address} failed: port is already allocated|'
-                    rf'listen tcp4 {address}: bind: address already in use|'
-                    rf'failed to bind host port {address}/tcp: (?:.*bind: )?address already in use'
-                    r')[ \t]*$', output, re.MULTILINE
-                ), output
-                assert 'A selected loopback port was taken on the final startup attempt.' in output, output
-            else:
+            suffix = '-cherry-seed-kong' if exhausted else '-cherry-seed-kong.unrelated'
+            marker, = scratch.glob(f'odp-two-homes-*{suffix}')
+            project = marker.name.removesuffix(suffix)
+            projects.append(project)
+            waves = ['kong'] * 3 if exhausted else []
+            check_bind_attempts(scratch, project, output, waves, set(), exhausted=exhausted)
+            if not exhausted:
                 assert 'test service failed to start' in output, output
-                assert 'A selected loopback port was taken on the final startup attempt.' not in output, output
             assert not (Path(env['XDG_STATE_HOME']) / 'odp-demo/run').exists()
         assert not list((scratch / 'tmp').iterdir()), list((scratch / 'tmp').iterdir())
-        markers = list(scratch.glob('odp-two-homes-*-cherry-seed-kong'))
-        assert len(markers) == 2
-        for marker in markers:
-            check_removed(marker.name.removesuffix('-cherry-seed-kong'))
+        assert len(set(projects)) == 2
+        for project in projects:
+            check_removed(project)
     finally:
         with cleanup_actions() as attempt:
             cleanup_runs(attempt, scratch, runs)
@@ -549,7 +648,7 @@ def main():
         finally:
             if options.logs:
                 options.logs.mkdir(parents=True, exist_ok=True)
-                logs = launcher_logs if options.cancellation else scratch.glob('*.log')
+                logs = launcher_logs if options.cancellation else [*scratch.glob('*.log'), *scratch.glob('*.bind.json')]
                 for log in logs:
                     shutil.copyfile(log, options.logs / log.name)
     except BaseException:

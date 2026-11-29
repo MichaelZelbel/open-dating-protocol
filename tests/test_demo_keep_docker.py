@@ -40,6 +40,105 @@ def startup_instance_commands(work, project):
 
 
 class DemoKeepDockerTests(unittest.TestCase):
+    def test_external_collision_leaves_wave_armed_for_own_publisher(self):
+        external_port, fixture_port = '54321', '54322'
+        external = f'Error response from daemon: Bind for 127.0.0.1:{external_port} failed: port is already allocated'
+        own = f'Error response from daemon: Bind for 127.0.0.1:{fixture_port} failed: port is already allocated'
+        compose = ['compose', 'up', 'kong']
+        results = [
+            subprocess.CompletedProcess([], 125, stderr=f'docker: {external}'),
+            subprocess.CompletedProcess([], 1, stderr=external),
+            subprocess.CompletedProcess([], 0),
+            subprocess.CompletedProcess([], 1, stderr=own),
+            subprocess.CompletedProcess([], 0),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / 'project-cherry-seed-kong'
+            with (patch.dict(driver.os.environ, DEMO_REAL_DOCKER='docker', DEMO_TEST_PREFIX='test'),
+                  patch.object(driver.subprocess, 'run', side_effect=results) as run,
+                  patch.object(driver, 'publication_holder', return_value='neighbor-kong') as holder,
+                  patch.object(driver.sys, 'stderr')):
+                self.assertEqual(driver.inject_publication(compose, marker, external_port), 1)
+                self.assertFalse(marker.exists())
+                self.assertIn('holder: neighbor-kong', (Path(tmp) / 'project-cherry-seed-kong-54321-external.log').read_text())
+                self.assertEqual(driver.inject_publication(compose, marker, fixture_port), 1)
+                self.assertTrue(marker.is_file())
+                driver.check_bind_attempts(Path(tmp), 'project',
+                                           f'{external}\n{driver.RETRY}\n{own}\n{driver.RETRY}',
+                                           ['kong'], {'54323'})
+                holder.assert_called_once_with('docker', external_port)
+                self.assertEqual(run.call_args_list[1].args[0], ['docker', *compose])
+                self.assertEqual(run.call_args_list[-1].args[0],
+                                 ['docker', 'rm', '--force', 'test-project-cherry-seed-kong-54322'])
+
+    def test_publication_conflict_requires_exact_port(self):
+        diagnostic = 'Error response from daemon: Bind for 127.0.0.1:54321 failed: port is already allocated'
+        self.assertTrue(driver.publication_conflict(diagnostic, '54321'))
+        self.assertFalse(driver.publication_conflict(diagnostic, '5432'))
+
+    def test_bind_retry_requires_one_matching_failed_compose_attempt(self):
+        own = 'Error response from daemon: Bind for 127.0.0.1:54321 failed: port is already allocated'
+        other = own.replace('54321', '54322')
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp)
+            evidence = scratch / 'project-cherry-seed-kong-54321.bind.json'
+            result = {'wave': 'project-cherry-seed-kong', 'port': '54321', 'owned': True,
+                      'holder': 'fixture', 'status': 1, 'diagnostic': own}
+            evidence.write_text(json.dumps(result))
+            check = driver.check_bind_attempts
+            check(scratch, 'project', f'{own}\n{driver.RETRY}', ['kong'], {'54322'})
+            bad_logs = (f'{other}\n{driver.RETRY}',
+                        f'{own}\n{other}\n{driver.RETRY}',
+                        f'{own}\n{driver.RETRY}\n{own}\n{driver.RETRY}',
+                        f'{driver.RETRY}\n{own}',
+                        own)
+            for output in bad_logs:
+                with self.subTest(output=output), self.assertRaises(AssertionError):
+                    check(scratch, 'project', output, ['kong'], set())
+            for invalid in ({'status': 0}, {'owned': False}):
+                with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                    evidence.write_text(json.dumps({**result, **invalid}))
+                    check(scratch, 'project', f'{own}\n{driver.RETRY}', ['kong'], set())
+            evidence.write_text(json.dumps(result))
+            with self.assertRaises(AssertionError):
+                check(scratch, 'project', f'{own}\n{driver.RETRY}', ['kong'], {'54321'})
+
+    def test_kept_publication_without_injection_accounts_only_for_its_selected_port(self):
+        own = 'Error response from daemon: Bind for 127.0.0.1:54321 failed: port is already allocated'
+        for target, wave in (('cherry-seed', 'kong'), ('city-walks', 'app'), ('world-hangouts', 'kong')):
+            for selected_port in ('54322', '54323'):
+                with self.subTest(target=target, selected_port=selected_port), tempfile.TemporaryDirectory() as tmp:
+                    scratch = Path(tmp)
+                    instance = f'project-{target}'
+                    owned = 'project-cherry-seed-kong'
+                    (scratch / owned).touch()
+                    (scratch / f'{owned}-54321.bind.json').write_text(json.dumps({
+                        'wave': owned, 'port': '54321', 'owned': True, 'holder': 'fixture',
+                        'status': 1, 'diagnostic': own,
+                    }))
+                    external = own.replace('54321', '54322')
+                    args = ['docker', 'compose', '--project-name', instance, '--env-file', '/test/state/.env',
+                            '--file', '/test/demo/kept-instance.yaml', 'up', wave]
+                    env = {'DEMO_TEST_WAVES': 'kong', 'DEMO_TEST_GATE': tmp, 'DEMO_REAL_DOCKER': '/test/docker'}
+                    with (patch.object(sys, 'argv', args), patch.dict(os.environ, env, clear=True),
+                          patch.object(driver, 'endpoints', return_value={'apiPort': selected_port,
+                                                                       'appPort': selected_port}),
+                          patch.object(driver.subprocess, 'run',
+                                       return_value=subprocess.CompletedProcess([], 1, stderr=external)) as run,
+                          patch.object(driver.sys, 'stderr') as stderr,
+                          self.assertRaises(SystemExit) as status):
+                        driver.intercept_docker()
+                    self.assertEqual(status.exception.code, 1)
+                    run.assert_called_once_with(['/test/docker', *args[1:]], stderr=subprocess.PIPE,
+                                                text=True, timeout=600)
+                    stderr.write.assert_called_once_with(external)
+                    output = f'{own}\n{driver.RETRY}\n{external}\n{driver.RETRY}'
+                    if selected_port == '54322':
+                        driver.check_bind_attempts(scratch, 'project', output, ['kong'], set())
+                    else:
+                        with self.assertRaises(AssertionError):
+                            driver.check_bind_attempts(scratch, 'project', output, ['kong'], set())
+
     def test_cancellation_services_concurrent_gates_before_teardown(self):
         for withheld_slug in driver.SLUGS:
             with self.subTest(withheld_slug=withheld_slug), tempfile.TemporaryDirectory() as tmp:
@@ -199,6 +298,7 @@ class DemoKeepDockerTests(unittest.TestCase):
                   patch.object(driver.os, 'execv') as execute):
                 driver.intercept_docker()
             execute.assert_called_once_with('/test/real-docker', args)
+
 
     def test_failed_sentinel_setup_cleans_every_acquired_resource(self):
         for failed in ('volume', 'run'):
