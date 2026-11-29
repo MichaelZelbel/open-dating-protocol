@@ -271,11 +271,13 @@ cleanup() {
   trap '' INT TERM
   if [[ -n "$scenario" && ! -e "$ODP_DEMO_HANDSHAKE_DIR/instances-ready" ]]; then
     if ! printf 'cancelled\n' > "$ODP_DEMO_HANDSHAKE_DIR/instances-aborted"; then
-      echo 'Could not write the scenario cancellation marker. Stopping the scenario if it is ready.' >&2
-      # homes-ready proves Compose has started the worker. Before that, let the
-      # worker finish or hit its existing deadlines before inventorying the project.
-      if [[ -e "$ODP_DEMO_HANDSHAKE_DIR/homes-ready" ]] && check_docker_engine; then
-        docker kill "$project-scenario" >/dev/null || true
+      echo 'Could not write the scenario cancellation marker. Stopping the scenario.' >&2
+      if check_docker_engine; then
+        # Compose may still be creating the container when cancellation arrives.
+        while kill -0 "$scenario" 2>/dev/null; do
+          if docker kill "$project-scenario" >/dev/null 2>&1; then break; fi
+          sleep 1
+        done
       fi
     fi
   fi
@@ -524,8 +526,13 @@ for instance in "${instances[@]}"; do check_internal "$(instance_project "$insta
 
 # The scenario creates both homes and writes each instance's home settings into its env file; the instances' functions
 # and apps start from those files, and the scenario goes on once they are up.
+trap 'pending_signal=130' INT
+trap 'pending_signal=143' TERM
 "${compose[@]}" run --rm --no-deps --use-aliases --name "$project-scenario" --user "$run_user" scenario &
 scenario=$!
+trap 'exit 130' INT
+trap 'exit 143' TERM
+(( pending_signal == 0 )) || exit "$pending_signal"
 for _ in $(seq 300); do
   [[ -e "$ODP_DEMO_HANDSHAKE_DIR/homes-ready" ]] && break
   kill -0 "$scenario" 2>/dev/null || break

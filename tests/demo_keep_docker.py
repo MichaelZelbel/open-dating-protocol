@@ -121,6 +121,14 @@ def intercept_docker():
     args = sys.argv[1:]
     waves = os.environ['DEMO_TEST_WAVES'].split(',')
     failure = os.environ.get('DEMO_TEST_FAILURE', '')
+    if failure == 'cancel-before-ready' and args[:1] == ['compose'] and args[-1:] == ['scenario']:
+        gate = Path(os.environ['DEMO_TEST_GATE'])
+        (gate / 'before-ready.waiting').touch()
+        deadline = time.monotonic() + 60
+        while not (gate / 'before-ready.release').exists():
+            if time.monotonic() >= deadline:
+                sys.exit('Timed out waiting to create the scenario')
+            time.sleep(0.1)
     if failure.startswith('cancel') and args[:1] == ['compose'] and args[-2:] == ['functions', 'app']:
         project = args[args.index('--project-name') + 1]
         gate = Path(os.environ['DEMO_TEST_GATE'])
@@ -333,6 +341,14 @@ def run_negative(scratch):
                            if path.stat().st_size)
                 ports = marker.read_text().splitlines()
                 assert len(ports) == len(set(ports)) == 3, ports
+                address = re.escape(f'127.0.0.1:{ports[-1]}')
+                assert re.search(
+                    rf'^Error response from daemon: .*('
+                    rf'Bind for {address} failed: port is already allocated|'
+                    rf'listen tcp4 {address}: bind: address already in use|'
+                    rf'failed to bind host port {address}/tcp: (?:.*bind: )?address already in use'
+                    r')[ \t]*$', output, re.MULTILINE
+                ), output
                 assert 'A selected loopback port was taken on the final startup attempt.' in output, output
             else:
                 assert 'test service failed to start' in output, output
@@ -351,7 +367,8 @@ def run_negative(scratch):
 def run_cancellation(scratch):
     runs = []
     try:
-        start_runs(scratch, [('cancel', '', 'cancel'), ('write-fails', '', 'cancel-write-fails')], False, runs)
+        start_runs(scratch, [('cancel', '', 'cancel'), ('write-fails', '', 'cancel-write-fails'),
+                             ('before-ready', '', 'cancel-before-ready')], False, runs)
         for proc, env, log in runs:
             name = env['DEMO_TEST_RUN']
             state = Path(env['XDG_STATE_HOME'])
@@ -361,22 +378,29 @@ def run_cancellation(scratch):
                 time.sleep(0.1)
             project, work = record(state)
             handshake = Path(work) / 'handshake'
-            while not all((scratch / f'{project}-{slug}.waiting').exists() for slug in SLUGS):
+            before_ready = name == 'before-ready'
+            waiting = ([scratch / 'before-ready.waiting'] if before_ready
+                       else [scratch / f'{project}-{slug}.waiting' for slug in SLUGS])
+            while not all(path.exists() for path in waiting):
                 assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
                 time.sleep(0.1)
-            assert (handshake / 'homes-ready').is_file()
+            assert (handshake / 'homes-ready').is_file() != before_ready
             assert not (handshake / 'instances-ready').exists()
-            if name == 'write-fails':
+            if name != 'cancel':
                 (handshake / 'instances-aborted').mkdir()
                 diagnostic = 'Could not write the scenario cancellation marker.'
             else:
                 diagnostic = 'The launcher stopped before the instances were ready'
             proc.send_signal(signal.SIGTERM)
+            if before_ready:
+                while diagnostic not in log.read_text():
+                    assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
+                    time.sleep(0.1)
             (scratch / f'{name}.release').touch()
             assert proc.wait(timeout=90) == 143, log.read_text()
             output = log.read_text()
             assert diagnostic in output and 'The demo is left running' not in output, output
-            if name == 'write-fails':
+            if name != 'cancel':
                 assert 'The launcher stopped before the instances were ready' not in output, output
             check_removed(project)
             assert not (state / 'odp-demo/run').exists() and not Path(work).exists()
