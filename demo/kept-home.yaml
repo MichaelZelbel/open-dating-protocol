@@ -3,11 +3,12 @@
 # no route out; `home` and `plc` also join each kept instance's internal network (the instances are started first), so an
 # instance's functions reach the home by its names and the home reaches an instance's gateway, and the instances never
 # see each other. Only `home-edge` is also on `edge`, to publish the home on 127.0.0.1 for a browser.
+x-pg-image: &pg-image postgres@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
 x-pds-image: &pds-image odp-pds-lab:a51ac0e6e2eb
 
 services:
   pg:
-    image: postgres@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
+    image: *pg-image
     environment:
       POSTGRES_USER: plc
       POSTGRES_PASSWORD: ${ODP_DEMO_PG_PASSWORD:?Run demo/run.sh}
@@ -20,10 +21,28 @@ services:
       timeout: 2s
       retries: 30
 
+  pg-tcp-ready:
+    image: *pg-image
+    depends_on:
+      pg: { condition: service_healthy }
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        for attempt in $(seq 1 30); do
+          "$$@" && exit 0
+          sleep 1
+        done
+        echo 'PostgreSQL did not accept TCP connections for PLC.' >&2
+        exit 1
+      - pg-tcp-ready
+    command: [pg_isready, -h, pg, -p, "5432", -U, plc, -d, plc, -t, "1"]
+
   plc:
     image: odp-plc-lab:29f1a70
     depends_on:
       pg: { condition: service_healthy }
+      pg-tcp-ready: { condition: service_completed_successfully }
     environment:
       DB_CREDS_JSON: '{"username":"plc","password":"${ODP_DEMO_PG_PASSWORD}","host":"pg","port":"5432","database":"plc"}'
       DB_MIGRATE_CREDS_JSON: '{"username":"plc","password":"${ODP_DEMO_PG_PASSWORD}","host":"pg","port":"5432","database":"plc"}'

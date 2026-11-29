@@ -31,6 +31,62 @@ bash demo/run.sh --keep   # runs the whole demo, removes the lab, then starts th
 bash demo/run.sh --stop   # removes every container, network, volume and temporary file of the kept demo
 ```
 
-The scripted check runs first, unchanged. Its lab homes live only as long as the check, so `--keep` then starts one home (a PDS, a PLC directory and the authority service, serving all three apps) and Cherry Seed, City Walks and World Hangouts on it, each with its own app and API address on a free loopback port it prints, and the home on another. Trust the printed `ca.pem` once in the browser. Because the apps share the home, a member who signs up in one app can be found, edited and withdrawn from the other two, and every app's Browse lists the ten fictional samples. `demo/kept-check.mjs` proves both, and that every shipped portrait is served, before `--keep` returns; it can be run again alone while the demo is up.
+Keeping and stopping a demo on Linux or WSL requires Bash, Python 3.9 or later,
+`flock` (util-linux), `realpath` and `stat` (GNU coreutils), and a local Unix-socket Docker
+endpoint (the default endpoint or a named context). To run two demos at once, give each a separate state root. They can share the same
+`TMPDIR`. Run the two starts in separate terminals.
 
-The samples are `did:web:demo-NN.pds.kept.odp.test` accounts the home loads with `deploy/authority-service/examples.mjs`. Each kept database accepts exactly those ten names through `deploy/cherry-seed/db/lab-samples.sql`, a lab-only file; the production migration, which allows only `pds.opendatingprotocol.com`, is untouched. The kept projects are named after the run (`odp-two-homes-<id>`, `-home`, `-<app>`), so they never collide with a person's own `up.sh` instance; the printed marker file records them for `--stop`.
+```bash
+XDG_STATE_HOME="$HOME/.local/state/demo-a" bash demo/run.sh --keep
+XDG_STATE_HOME="$HOME/.local/state/demo-b" bash demo/run.sh --keep
+```
+
+Stop each using the same state root and Docker daemon used to start it. If you changed Docker contexts,
+select the original daemon before stopping.
+
+```bash
+XDG_STATE_HOME="$HOME/.local/state/demo-a" bash demo/run.sh --stop
+XDG_STATE_HOME="$HOME/.local/state/demo-b" bash demo/run.sh --stop
+```
+
+The ownership record lives under `odp-demo/` in that state root. Each invocation pins
+the selected Unix socket and teardown checks the Docker daemon identity before and after
+removing resources. If cleanup fails, select the original daemon and run `--stop` again.
+
+An interrupted earlier launcher may have left
+`${XDG_STATE_HOME:-$HOME/.local/state}/odp-demo/docker-connection`, with or without an `owned` file.
+The current launcher leaves that path alone. If you confirm it was created by the earlier
+launcher (check the affected state root and that its `config` contains the imported demo
+context rather than your original Docker configuration), wait for any active launcher using that state root to exit, then move the whole directory to
+a private location under a new name before retrying with the original state root and daemon. It may contain Docker TLS material. Preserve the
+`run` file so the current launcher can still identify the kept resources.
+If an earlier development revision (for example `3f1eda9`) started the demo or left cleanup pending
+with a three-field ownership record, run `bash demo/run.sh --stop` from that starting revision with
+the original `XDG_STATE_HOME` and Docker daemon before starting a demo on this revision.
+To stop a demo started before the state-root record was introduced, select its original Docker
+daemon and use the original `TMPDIR` (the default was `/tmp`). Use a state root with no current kept
+demo record so `--stop` can find the old temporary marker.
+
+```bash
+bash demo/run.sh --stop      # when the old demo used the default TMPDIR
+# For a custom temporary directory, substitute the path used to start the old demo:
+TMPDIR=/path/to/original/tmp bash demo/run.sh --stop
+```
+
+The old marker records the project and scratch path. Recovery checks that the selected Engine
+has matching Compose labels and the original configuration or TLS bind mounts for the occupied
+projects. If that proof is unavailable, the command leaves the marker and scratch directory in
+place. Check the original Docker selection and temporary directory before retrying. If cleanup
+starts but cannot finish, repeat the same command with the same Docker selection, `TMPDIR` and
+`XDG_STATE_HOME`. Keep the marker and the saved ownership proof in that state root until the retry
+succeeds.
+
+The scripted check runs first, unchanged. Its lab homes live only as long as the check, so `--keep` then starts one home (a PDS, a PLC directory and the authority service, serving all three apps) and Cherry Seed, City Walks and World Hangouts on it, each with its own app and API address on a free loopback port. The launcher prints the three app URLs and the shared home URL. Trust the printed `ca.pem` once in the browser. Because the apps share the home, a member who signs up in one app can be found, edited and withdrawn from the other two, and every app's Browse lists the ten fictional samples. `demo/kept-check.mjs` proves both, and that every shipped portrait is served, before `--keep` returns; it can be run again alone while the demo is up.
+
+The samples are `did:web:demo-NN.pds.kept.odp.test` accounts the home loads with `deploy/authority-service/examples.mjs`. Each kept database accepts exactly those ten names through `deploy/cherry-seed/db/lab-samples.sql`, a lab-only file; the production migration, which allows only `pds.opendatingprotocol.com`, is untouched. The kept projects are named after the run (`odp-two-homes-<id>`, `-home`, `-<app>`), so they never collide with a person's own `up.sh` instance.
+
+To check concurrent startup and independent teardown on a local Docker daemon, run
+`python3 tests/demo_keep_docker.py` from the checkout root. Add `--late-binds` to inject port collisions
+during publication or `--negative` to check when startup gives up. The fault tests use the
+`node:22-bookworm` image to supply a competing publisher. Use `--default` to check the scripted
+journey and its exit cleanup or `--tcp-readiness` to verify the socket health probe and the separate TCP startup gate for PLC.

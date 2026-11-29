@@ -110,7 +110,7 @@ export function renderEnv(values) {
 
 export function parseEnv(text) {
   return Object.fromEntries(
-    text.split('\n').filter(Boolean).map((line) => {
+    text.split(/\r?\n/).filter((line) => line.trim() && !/^\s*#/.test(line)).map((line) => {
       const match = /^([A-Z][A-Z0-9_]*)='(.*)'$/s.exec(line)
       if (!match) throw new Error('The instance env file is not in the expected format')
       return [match[1], match[2]]
@@ -223,6 +223,26 @@ function options(argv) {
 // `node lib.mjs init <options>` creates the instance's env file unless it exists; it prints only the state directory.
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
+    if (process.argv[2] === 'setting-keys') {
+      console.log(Object.keys(readInstance(process.argv[3])).join('\n'))
+      process.exit(0)
+    }
+    if (process.argv[2] === 'endpoints') {
+      const [, , , dir, format] = process.argv
+      const values = readInstance(dir)
+      const appPort = validatePort(values.CS_APP_PORT, 'CS_APP_PORT')
+      const apiPort = validatePort(values.CS_API_PORT, 'CS_API_PORT')
+      const homePort = values.CS_HOME_PORT === undefined ? undefined : validatePort(values.CS_HOME_PORT, 'CS_HOME_PORT')
+      if (format === 'ports') console.log([appPort, apiPort, homePort].filter(Number.isInteger).join('\n'))
+      else {
+        const { CS_NAME: name, CS_APP_URL: appUrl, CS_API_URL: apiUrl } = values
+        if (!appUrl || !apiUrl) throw new Error('The instance env file is missing an endpoint URL')
+        if (format === 'app-url') console.log(appUrl)
+        else if (format === undefined) console.log(JSON.stringify({ name, appUrl, apiUrl, appPort, apiPort, homePort }))
+        else throw new Error(`Unknown endpoint format: ${format}`)
+      }
+      process.exit(0)
+    }
     if (process.argv[2] === 'home-settings') {
       // `node lib.mjs home-settings <state dir> <space uri>` adds the home's settings to the env file.
       const [, , , dir, spaceUri] = process.argv
