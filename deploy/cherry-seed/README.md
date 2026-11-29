@@ -13,6 +13,12 @@ bash deploy/cherry-seed/down.sh --name "Cherry Seed" # removes everything of it
 Needs Docker with Compose, `openssl` and Node 22 or newer. Open the app at the address `up.sh` prints
 (`http://localhost:3000` for the first instance).
 
+## Disposable development run
+
+Run `bash deploy/cherry-seed/dev.sh 38741` with a free port of your choice. Open
+`http://127.0.0.1:38741/` once the launcher reports the landing page is ready. This starts Cherry Seed
+with its own local home and temporary state. Press Ctrl-C to remove that instance.
+
 ## Settings
 
 Settings are flags of `up.sh`, fixed when the instance is first made (to change one, `down.sh` and start again):
@@ -23,6 +29,7 @@ Settings are flags of `up.sh`, fixed when the instance is first made (to change 
 | `--app-id ID` | the id the app has at its home (default: the name as a slug) |
 | `--port`, `--api-port` | the app's and the API's loopback ports (default: the first free ones from 3000 and 54321) |
 | `--look ID` | the app's look preset: `cherry-seed` (default), `harbour` or `meadow` |
+| `--home-port` | the local home loopback port with `--with-home` (default: the first free one from 9443) |
 | `--with-home` | also start a local home (below) |
 | `--no-email-confirm` | sign-ups are confirmed at once; already the only mode, since no mail server is reachable |
 
