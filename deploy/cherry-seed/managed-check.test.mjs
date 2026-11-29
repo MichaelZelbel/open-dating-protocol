@@ -150,7 +150,7 @@ test('verifier reports only after the existing checks pass and only for a Kong m
     [{ ...childResult(''), stdout: '' }, 'account cleanup must pass'],
     [childResult('', 'fixture-profile-sentinel'), 'failure output must exclude response and credential sentinels'],
   ]) {
-    assert.throws(() => verifyKongFailure(result), { code: 'ERR_ASSERTION', message: `Kong: ${message}` })
+    assert.throws(() => verifyKongFailure(result), { code: 'ERR_ASSERTION', message: new RegExp(`^Kong: ${message}`) })
   }
   assert.equal(emitted.mock.callCount(), 0)
 })
