@@ -243,6 +243,32 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       }
       process.exit(0)
     }
+    if (process.argv[2] === 'set-port') {
+      const [, , , dir, endpoint, port] = process.argv
+      const values = readInstance(dir)
+      if (values.CS_HOMES !== undefined) throw new Error('Ports can only change before the home is configured')
+      const next = String(validatePort(port, `${endpoint} port`))
+      switch (endpoint) {
+        case 'app':
+          values.CS_APP_PORT = next
+          values.CS_APP_URL = `http://localhost:${next}`
+          break
+        case 'api':
+          values.CS_API_PORT = next
+          values.CS_API_URL = `http://api.${values.CS_SLUG}.localhost:${next}`
+          break
+        case 'home':
+          if (values.CS_WITH_HOME !== 'true') throw new Error('The instance has no home')
+          values.CS_HOME_PORT = next
+          break
+        default:
+          throw new Error(`Unknown endpoint: ${endpoint}`)
+      }
+      const file = path.join(dir, 'instance.env')
+      fs.writeFileSync(`${file}.new`, renderEnv(values), { mode: 0o600, flag: 'wx' })
+      fs.renameSync(`${file}.new`, file)
+      process.exit(0)
+    }
     if (process.argv[2] === 'home-settings') {
       // `node lib.mjs home-settings <state dir> <space uri>` adds the home's settings to the env file.
       const [, , , dir, spaceUri] = process.argv

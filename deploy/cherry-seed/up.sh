@@ -55,6 +55,13 @@ repo="$(cd -- "$here/../.." && pwd)"
 lib=(node "$here/lib.mjs")
 slug="$(node --input-type=module -e "import { slugOf } from '$here/lib.mjs'; console.log(slugOf(process.argv[1]))" "$name")"
 project="cherry-seed-$slug"
+fresh=false
+if [[ ! -e "${XDG_STATE_HOME:-$HOME/.local/state}/cherry-seed/$slug/instance.env" ]]; then
+  fresh=true
+fi
+auto_app=false auto_api=false
+[[ "$fresh" == true && -z "$port" ]] && auto_app=true
+[[ "$fresh" == true && -z "$api_port" ]] && auto_api=true
 
 # The first port from $1 that nothing listens on, and that no other Cherry Seed instance has chosen.
 free_port() {
@@ -74,10 +81,11 @@ claimed_ports() {
   done
 }
 
+app_choice="${port:-$(free_port 3000 "$api_port" $(claimed_ports))}"
+api_choice="${api_port:-$(free_port 54321 "$app_choice" $(claimed_ports))}"
 state_dir="$("${lib[@]}" init --name "$name" \
-  --port "${port:-$(free_port 3000 $(claimed_ports))}" \
-  --api-port "${api_port:-$(free_port 54321 $(claimed_ports))}" \
-  $([[ "$with_home" == true ]] && echo --home-port "$(free_port 9443 $(claimed_ports))") \
+  --port "$app_choice" --api-port "$api_choice" \
+  $([[ "$with_home" == true ]] && echo --home-port "$(free_port 9443 "$app_choice" "$api_choice" $(claimed_ports))") \
   ${app_id:+--app-id "$app_id"} ${look:+--look "$look"} \
   $([[ "$no_confirm" == true ]] && echo --no-email-confirm) \
   $([[ "$with_home" == true ]] && echo --with-home))"
@@ -112,9 +120,13 @@ if [[ -n "$("${compose[@]}" "${profiles[@]}" ps --quiet 2>/dev/null)" ]]; then
   exit 1
 fi
 
-api_port="$(setting CS_API_PORT)"
-app_port="$(setting CS_APP_PORT)"
-for published in "$api_port" "$app_port" $([[ "$(setting CS_WITH_HOME)" == true ]] && setting CS_HOME_PORT); do
+fixed_ports=()
+[[ "$auto_api" == false ]] && fixed_ports+=("$(setting CS_API_PORT)")
+[[ "$auto_app" == false ]] && fixed_ports+=("$(setting CS_APP_PORT)")
+if [[ "$(setting CS_WITH_HOME)" == true && "$fresh" == false ]]; then
+  fixed_ports+=("$(setting CS_HOME_PORT)")
+fi
+for published in "${fixed_ports[@]}"; do
   if [[ "$(free_port "$published")" != "$published" ]]; then
     echo "Port $published is taken; choose another with --port or --api-port." >&2
     exit 1
@@ -143,6 +155,32 @@ fail_closed() {
   exit 1
 }
 
+publish_port() {
+  local service="$1" endpoint="$2" auto="$3"
+  local label="${endpoint^}"
+  [[ "$endpoint" == api ]] && label=API
+  local attempt diagnostic port next address conflict rootless host_bind daemon_error
+  for attempt in 1 2 3 4; do
+    if diagnostic="$("${compose[@]}" "${profiles[@]}" up --detach --no-deps "$service" 2>&1 >/dev/null)"; then
+      printf '%s' "$diagnostic" >&2
+      return 0
+    fi
+    printf '%s\n' "$diagnostic" >&2
+    port="$(setting "CS_${endpoint^^}_PORT")"
+    address="127\\.0\\.0\\.1:$port"
+    # Compose's daemon diagnostics, also handled by the kept demo launcher.
+    conflict="Bind for $address failed: port is already allocated"
+    rootless="RootlessKit PortManager\\.AddPort\\(\\): listen tcp4 $address: bind: address already in use"
+    host_bind="failed to bind host port $address/tcp: (.*bind: )?address already in use"
+    daemon_error="^Error response from daemon: .*($conflict|$rootless|$host_bind)[[:space:]]*$"
+    [[ "$auto" == true && "$attempt" != 4 && "$diagnostic" != *$'\n'* && "$diagnostic" =~ $daemon_error ]] || return 1
+    next="$(free_port "$((port + 1))" $(claimed_ports))"
+    [[ -n "$next" ]] || return 1
+    "${lib[@]}" set-port "$state_dir" "$endpoint" "$next" || return 1
+    echo "$label port $port was taken during startup. Retrying on $next." >&2
+  done
+}
+
 echo "Building images for \"$name\"..."
 if [[ "$(setting CS_WITH_HOME)" == true ]] && ! docker image inspect odp-plc-lab:29f1a70 >/dev/null 2>&1; then
   docker build --quiet --tag odp-plc-lab:29f1a70 --file packages/server/Dockerfile \
@@ -152,23 +190,45 @@ if [[ "$(setting CS_WITH_HOME)" == true ]]; then
   bash "$repo/deploy/pds-patched/build.sh" >/dev/null
 fi
 "${compose[@]}" "${profiles[@]}" build >/dev/null
-"${compose[@]}" "${profiles[@]}" up --no-start >/dev/null
+prepare_services=()
+final_options=()
+if [[ "$fresh" == true ]]; then
+  # Create the internal network without configuring services that consume the selected ports.
+  prepare_services=(db)
+  # Keep the bound containers through the readiness wait, including across parallel image builds.
+  final_options=(--no-recreate)
+fi
+"${compose[@]}" "${profiles[@]}" up --no-start "${prepare_services[@]}" >/dev/null
 [[ "$(docker network inspect --format '{{.Internal}}' "${project}_internal")" == true ]] ||
   fail_closed 'The internal network is not isolated from the outside.'
 
+# Publish one service at a time, so a bind error identifies exactly which endpoint to retry.
+# Resolve the API and app URLs before migrations or the home persist either one.
+if [[ "$fresh" == true ]]; then
+  publish_port kong api "$auto_api" || fail_closed 'The API port could not be published.'
+  publish_port app app "$auto_app" || fail_closed 'The app port could not be published.'
+fi
+api_port="$(setting CS_API_PORT)"
+app_port="$(setting CS_APP_PORT)"
+
 if [[ "$(setting CS_WITH_HOME)" == true ]]; then
+  if [[ "$fresh" == true ]]; then
+    publish_port home-edge home true || fail_closed 'The home port could not be published.'
+  fi
   # The functions need the home's admission Space, which exists once the home has started.
   echo 'Starting the home...'
   "${compose[@]}" "${profiles[@]}" up --detach --wait --wait-timeout 600 home >/dev/null ||
     fail_closed 'The home did not become ready.'
   space_uri="$("${compose[@]}" "${profiles[@]}" exec -T home cat /home-data/space.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).spaceUri')"
   "${lib[@]}" home-settings "$state_dir" "$space_uri"
-  # home-settings changed what the functions are configured with; recreate them now, not during the final wait.
-  "${compose[@]}" "${profiles[@]}" up --no-start >/dev/null
+  if [[ "$fresh" == false ]]; then
+    # A saved instance already has a functions container from preparation.
+    "${compose[@]}" "${profiles[@]}" up --no-start >/dev/null
+  fi
 fi
 
 echo "Starting \"$name\"..."
-"${compose[@]}" "${profiles[@]}" up --detach --wait --wait-timeout 600 >/dev/null ||
+"${compose[@]}" "${profiles[@]}" up "${final_options[@]}" --detach --wait --wait-timeout 600 >/dev/null ||
   fail_closed 'The instance did not become ready.'
 
 # The functions download their modules on first use, which needs the `warm` network; once each has loaded
