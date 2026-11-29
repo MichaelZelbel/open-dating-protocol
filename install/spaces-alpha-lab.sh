@@ -67,7 +67,8 @@ owned_network() {
 
 wait_pg() {
   for _ in {1..30}; do
-    docker exec "$PG_NAME" pg_isready -U plc -d plc >/dev/null 2>&1 && return 0
+    # The temporary init server accepts Unix socket connections before TCP is ready.
+    docker exec "$PG_NAME" pg_isready -h "$PG_NAME" -p 5432 -U plc -d plc -t 1 >/dev/null 2>&1 && return 0
     sleep 1
   done
   echo 'Local PLC database did not become ready.' >&2
