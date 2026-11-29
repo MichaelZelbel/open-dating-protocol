@@ -1,3 +1,5 @@
+import { proxyResponseHeaders } from './proxy-response-headers.mjs'
+
 export async function forward(request, response, target, port) {
   try {
     const headers = new Headers(request.headers)
@@ -13,10 +15,7 @@ export async function forward(request, response, target, port) {
       method: request.method, headers, body, redirect: 'manual',
       signal: AbortSignal.timeout(10_000),
     })
-    const outputHeaders = new Headers(upstream.headers)
-    for (const name of ['connection', 'keep-alive', 'transfer-encoding', 'content-length', 'content-encoding'])
-      outputHeaders.delete(name)
-    response.writeHead(upstream.status, Object.fromEntries(outputHeaders))
+    response.writeHead(upstream.status, proxyResponseHeaders(upstream.headers))
     response.end(Buffer.from(await upstream.arrayBuffer()))
   } catch (error) {
     if (!response.headersSent) response.writeHead(502, { 'content-type': 'application/json' })
