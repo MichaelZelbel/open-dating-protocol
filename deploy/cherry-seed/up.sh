@@ -100,8 +100,11 @@ if [[ "$with_home" == true && "$(setting CS_WITH_HOME)" != true ]]; then
 fi
 if [[ "$(setting CS_WITH_HOME)" == true ]]; then
   profiles=(--profile home)
+  export CS_CHECK_DIAGNOSTICS=true
   # The lab names only exist on the internal network; the gateway answers https there on 8443.
   export CS_FUNCTIONS_SUPABASE_URL=https://supabase.test:8443
+else
+  export CS_CHECK_DIAGNOSTICS=false
 fi
 
 if [[ -n "$("${compose[@]}" "${profiles[@]}" ps --quiet 2>/dev/null)" ]]; then
