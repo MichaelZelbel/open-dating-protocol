@@ -242,7 +242,7 @@ if [[ "$keep" == true || "$stop" == true ]]; then
         echo 'Could not verify the legacy kept demo on this Docker daemon. Its recovery files were left in place.' >&2
         exit 1
       fi
-      keep_record="$legacy_marker"
+      keep_record="$legacy_marker_path"
       legacy_verified=true
     else
       echo "Invalid kept demo record: $keep_record" >&2

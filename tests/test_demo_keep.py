@@ -363,6 +363,14 @@ exit 0
         env = {'LEGACY_PROJECT': project, 'LEGACY_BIND': str(work / 'keep-home-config')}
         proof = marker.with_name(f'{marker.name}.{project.rsplit("-", 1)[1]}.proof')
 
+        self.scratch.chmod(0o777)
+        result = self.run_demo(state.name, '--stop', **env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Could not verify the legacy kept demo', result.stderr)
+        self.assertTrue(container.exists())
+        self.assertFalse(proof.exists())
+        self.scratch.chmod(0o700)
+
         result = self.run_demo(state.name, '--stop', **env)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('run --stop again', result.stderr)
@@ -385,7 +393,7 @@ exit 0
         rm = self.scratch / 'rm'
         rm.write_text(
             '#!/usr/bin/env bash\n'
-            'if [[ "${@: -1}" == "$BLOCK_UNLINK" ]]; then exit 9; fi\n'
+            'if [[ "${@: -1}" -ef "$BLOCK_UNLINK" ]]; then exit 9; fi\n'
             f'exec {shutil.which("rm")} "$@"\n'
         )
         rm.chmod(0o755)

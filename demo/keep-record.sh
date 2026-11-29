@@ -72,12 +72,17 @@ PY
 }
 
 read_legacy_keep_record() {
-  local marker="$1" scratch="$2" candidate locked_marker scratch_journal
+  local marker="$1" scratch="$2" candidate locked_marker scratch_journal directory_owner directory_mode
+  exec {legacy_scratch_fd}<"$scratch" || return 1
+  local pinned_scratch="/proc/$$/fd/$legacy_scratch_fd"
+  [[ -d "$pinned_scratch" ]] || return 1
+  marker="$pinned_scratch/${marker##*/}"
+  legacy_marker_path="$marker"
   [[ -f "$marker" && ! -L "$marker" && -O "$marker" ]] || return 1
   exec {legacy_lock}<"$marker"
   flock --exclusive --wait 30 "$legacy_lock" || return 1
   locked_marker="/proc/$$/fd/$legacy_lock"
-  [[ "$marker" -ef "$locked_marker" ]] || return 1
+  [[ -f "$locked_marker" && -O "$locked_marker" && ! -L "$marker" && "$marker" -ef "$locked_marker" ]] || return 1
   legacy_marker_id="$(stat -Lc '%d:%i:%z' -- "$locked_marker")" || return 1
   {
     IFS= read -r -d '' candidate && IFS= read -r -d '' project
@@ -91,6 +96,13 @@ read_legacy_keep_record() {
     legacy_journal="$scratch_journal"
   elif [[ ! -e "$legacy_journal" && ! -L "$legacy_journal" && ! -w "$keep_dir" ]]; then
     legacy_journal="$scratch_journal"
+  fi
+  if [[ "$legacy_journal" == "$scratch_journal" ]]; then
+    # A stable directory descriptor prevents path substitution. Only its owner
+    # or the proof owner may replace journal entries, including in sticky /tmp.
+    read -r directory_owner directory_mode < <(stat -Lc '%u %a' -- "$pinned_scratch") || return 1
+    [[ "$directory_owner" == 0 || "$directory_owner" == "$EUID" ]] || return 1
+    (( (8#$directory_mode & 0022) == 0 || (8#$directory_mode & 01000) != 0 )) || return 1
   fi
   if [[ -e "$legacy_journal" || -L "$legacy_journal" ]]; then
     [[ -f "$legacy_journal" && ! -L "$legacy_journal" && -O "$legacy_journal" ]] || return 1
