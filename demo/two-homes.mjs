@@ -10,6 +10,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { api, browse, eventually, householdAbout, link, ownerSession, signUp, syncHomes } from './app-client.mjs'
+import { forward } from './two-homes-proxy.mjs'
 import { partnerEntry, readInstance, renderEnv } from '../deploy/cherry-seed/lib.mjs'
 
 // Use the same SDK as the pinned PDS image without installing anything into
@@ -126,32 +127,6 @@ async function listen(server, port, host) {
   listeners.push(server)
   await new Promise((resolve, reject) => server.once('error', reject).listen(port, host, resolve))
 }
-async function forward(request, response, target, port) {
-  try {
-    const headers = new Headers(request.headers)
-    for (const name of ['host', 'connection', 'transfer-encoding', 'content-length', 'accept-encoding'])
-      headers.delete(name)
-    let body
-    if (!['GET', 'HEAD'].includes(request.method)) {
-      const parts = []
-      for await (const part of request) parts.push(part)
-      body = Buffer.concat(parts)
-    }
-    const upstream = await fetch(`http://${target}:${port}${request.url}`, {
-      method: request.method, headers, body, redirect: 'manual',
-      signal: AbortSignal.timeout(10_000),
-    })
-    const outputHeaders = new Headers(upstream.headers)
-    for (const name of ['connection', 'transfer-encoding', 'content-length', 'content-encoding'])
-      outputHeaders.delete(name)
-    response.writeHead(upstream.status, Object.fromEntries(outputHeaders))
-    response.end(Buffer.from(await upstream.arrayBuffer()))
-  } catch (error) {
-    if (!response.headersSent) response.writeHead(502, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ error: 'DemoProxyError', message: error.cause?.message ?? error.message }))
-  }
-}
-
 async function startRouting() {
   const tls = {
     key: fs.readFileSync('/demo-tls/key.pem'),
