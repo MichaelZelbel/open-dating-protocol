@@ -97,6 +97,15 @@ if [[ "$1 $2" == 'volume ls' && -n "$EXISTING_VOLUME" && "$*" == *"project=$EXIS
   echo owned-volume
 fi
 if [[ "$1 $2" == 'volume rm' && "$3" == owned-volume ]]; then exit 9; fi
+if [[ -n "$LEGACY_PROJECT" ]]; then
+  if [[ "$1 $2" == 'ps --all' && "$*" == *"project=$LEGACY_PROJECT-home" && -e "$TMPDIR/legacy-container" ]]; then
+    echo legacy-container
+  elif [[ "$1 $2" == 'container inspect' && "${@: -1}" == legacy-container ]]; then
+    printf '[{"Type":"bind","Source":"%s","Destination":"/config","RW":false}]\n' "$LEGACY_BIND"
+  elif [[ "$1" == rm && "${@: -1}" == legacy-container ]]; then
+    rm "$TMPDIR/legacy-container"
+  fi
+fi
 if [[ "$GATE_STARTUP" == true ]]; then
   if [[ "$1" == compose && " $* " == *" config --images "* ]]; then
     touch "$TMPDIR/provisioning"
@@ -117,6 +126,7 @@ exit 0
                     'EXISTING_VOLUME': '', 'XDG_CACHE_HOME': str(self.scratch / 'cache'),
                     'CONTEXT_RACE': '', 'DOCKER_HOST': '', 'DOCKER_CONTEXT': '',
                     'KILL_AFTER_PIN': '', 'SWITCH_ENGINE': '',
+                    'LEGACY_PROJECT': '', 'LEGACY_BIND': '',
                     'FIXTURE_ENDPOINT': f'unix://{self.scratch / "engine.sock"}',
                     'FIXTURE_CALLER_CONFIG': str(self.scratch / 'docker-config'),
                     'DOCKER_CONFIG': str(self.scratch / 'docker-config')}
@@ -166,14 +176,67 @@ exit 0
             self.assertTrue(sibling.is_file())
             self.assertTrue(sibling_work.is_dir())
 
-    def test_stop_without_record_cannot_claim_sibling_or_legacy(self):
+    def make_legacy_record(self):
+        work = self.scratch / 'odp-two-homes.aBcDeFgH'
+        work.mkdir()
+        project = 'odp-two-homes-abc000000099'
+        marker = self.scratch / f'odp-demo-keep-{os.getuid()}.env'
+        marker.write_text(f'work={work}\nproject={project}\n')
+        return marker, project, work
+
+    def test_keep_refuses_to_replace_legacy_marker(self):
+        marker, _, work = self.make_legacy_record()
+        contents = marker.read_bytes()
+        result = self.run_demo('b', '--keep')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('legacy kept demo is already running', result.stderr)
+        self.assertNotIn('ps ', self.log.read_text())
+        self.assertEqual(marker.read_bytes(), contents)
+        self.assertTrue(work.is_dir())
+
+    def test_stop_recovers_only_verified_legacy_projects(self):
+        marker, project, work = self.make_legacy_record()
+        sibling, sibling_project, sibling_work = self.make_record('a', 'abc000000001')
+        (self.scratch / 'legacy-container').touch()
+        result = self.run_demo('b', '--stop', LEGACY_PROJECT=project, LEGACY_BIND=str(work / 'keep-home-config'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('rm --force --volumes legacy-container', self.log.read_text())
+        self.assertNotIn(sibling_project, self.log.read_text())
+        self.assertFalse(marker.exists())
+        self.assertFalse(work.exists())
+        self.assertTrue(sibling.is_file())
+        self.assertTrue(sibling_work.is_dir())
+
+    def test_stop_preserves_legacy_record_without_engine_or_project_proof(self):
+        marker, project, work = self.make_legacy_record()
+        (self.scratch / 'legacy-container').touch()
+        contents = marker.read_bytes()
+        for overrides in (
+            {'ENGINE_ID': ''},
+            {'LEGACY_PROJECT': ''},
+            {'LEGACY_BIND': str(self.scratch / 'foreign-home')},
+            {'SWITCH_ENGINE': 'after-list'},
+            {'EXISTING_VOLUME': project + '-city-walks'},
+        ):
+            with self.subTest(overrides=overrides):
+                self.log.write_text('')
+                env = {'LEGACY_PROJECT': project, 'LEGACY_BIND': str(work / 'keep-home-config'), **overrides}
+                result = self.run_demo('b', '--stop', **env)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('Could not verify the legacy kept demo', result.stderr)
+                self.assertNotIn('rm ', self.log.read_text())
+                self.assertEqual(marker.read_bytes(), contents)
+                self.assertTrue(work.is_dir())
+
+    def test_stop_without_record_cannot_claim_sibling_or_execute_legacy_marker(self):
         sibling, _, _ = self.make_record('a', 'abc000000001')
         legacy = self.scratch / f'odp-demo-keep-{os.getuid()}.env'
-        legacy.touch()
+        legacy.write_text('work=$(touch "$TMPDIR/executed")\nproject=odp-two-homes-abc000000001\n')
         result = self.run_demo('b', '--stop')
         self.assertEqual(result.returncode, 1)
-        self.assertIn('No kept demo', result.stderr)
+        self.assertIn('Could not verify the legacy kept demo', result.stderr)
         self.assertNotIn('ps ', self.log.read_text())
+        self.assertFalse((self.scratch / 'executed').exists())
         self.assertTrue(sibling.is_file())
         self.assertTrue(legacy.is_file())
 

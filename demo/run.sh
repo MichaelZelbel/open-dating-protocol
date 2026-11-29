@@ -44,7 +44,7 @@ remove_projects() {
   check_docker_engine || return 1
   for instance in "${instances[@]}"; do names+=("$project-$(slug_of "$instance")"); done
   for name in "${names[@]}"; do
-    if ids="$(project_resources "$name" ps --all)"; then
+    if ids="$(resources_to_remove "$name" container ps --all)"; then
       [[ -z "$ids" ]] || docker rm --force --volumes $ids >/dev/null || true
     else
       code=1
@@ -52,7 +52,7 @@ remove_projects() {
   done
   for name in "${names[@]}"; do
     for kind in network volume; do
-      if ids="$(project_resources "$name" "$kind" ls)"; then
+      if ids="$(resources_to_remove "$name" "$kind" "$kind" ls)"; then
         [[ -z "$ids" ]] || docker "$kind" rm $ids >/dev/null || true
       else
         code=1
@@ -77,6 +77,16 @@ project_resources() {
   local name="$1"
   shift
   docker "$@" --quiet --filter "label=com.docker.compose.project=$name"
+}
+
+resources_to_remove() {
+  local name="$1" kind="$2"
+  shift 2
+  if [[ "$legacy_verified" == true ]]; then
+    printf '%s' "${legacy_resources[$name:$kind]}"
+  else
+    project_resources "$name" "$@"
+  fi
 }
 
 private_directory() {
@@ -112,6 +122,45 @@ remove_run() {
   if [[ "$keep" == true || "$stop" == true ]]; then rm -f -- "$keep_record"; fi
 }
 
+# The old file has no Engine ID. The labelled containers' original read-only
+# bind mounts link the selected Engine and each occupied project to this scratch tree.
+legacy_verified=false
+declare -A legacy_resources=()
+verify_legacy_projects() {
+  local name ids networks volumes source target instance
+  local -a names=("$project" "$project-home")
+  local confirmed=false
+  for instance in "${instances[@]}"; do names+=("$project-$(slug_of "$instance")"); done
+  engine="$(docker_engine)" || return 1
+  for name in "${names[@]}"; do
+    ids="$(project_resources "$name" ps --all)" &&
+      networks="$(project_resources "$name" network ls)" &&
+      volumes="$(project_resources "$name" volume ls)" || return 1
+    legacy_resources[$name:container]="$ids"
+    legacy_resources[$name:network]="$networks"
+    legacy_resources[$name:volume]="$volumes"
+    [[ -n "$ids$networks$volumes" ]] || continue
+    [[ -n "$ids" && "$name" != "$project" ]] || return 1
+    if [[ "$name" == "$project-home" ]]; then
+      source="$work/keep-home-config"
+      target=/config
+    else
+      source="$work/state/cherry-seed/${name#"$project-"}/tls"
+      target=/home/kong/tls
+    fi
+    docker container inspect --format '{{json .Mounts}}' $ids |
+      node --input-type=module -e '
+        import { readFileSync } from "node:fs";
+        const [source, target] = process.argv.slice(1);
+        const mounts = readFileSync(0, "utf8").trim().split("\n").flatMap(line => JSON.parse(line) ?? []);
+        if (!mounts.some(m => m.Type === "bind" && m.Source === source &&
+                              m.Destination === target && m.RW === false)) process.exit(1);
+      ' "$source" "$target" || return 1
+    confirmed=true
+  done
+  [[ "$confirmed" == true ]] && check_docker_engine
+}
+
 if [[ "$keep" == true || "$stop" == true ]]; then
   for tool in flock realpath stat; do
     command -v "$tool" >/dev/null || { echo "Keeping or stopping the demo requires $tool." >&2; exit 1; }
@@ -123,12 +172,22 @@ if [[ "$keep" == true || "$stop" == true ]]; then
   exec {state_lock}<"$keep_dir"
   flock --exclusive --wait 1800 "$state_lock"
   keep_record="$keep_dir/run"
+  legacy_scratch="${TMPDIR:-/tmp}"
+  legacy_marker="$legacy_scratch/odp-demo-keep-$(id -u).env"
   if [[ "$stop" == true ]]; then
     if read_keep_record "$keep_record" "$user_state"; then
       :
     elif [[ "$?" == 2 ]]; then
-      echo 'No kept demo to stop.' >&2
-      exit 1
+      if [[ ! -e "$legacy_marker" && ! -L "$legacy_marker" ]]; then
+        echo 'No kept demo to stop.' >&2
+        exit 1
+      fi
+      if ! read_legacy_keep_record "$legacy_marker" "$legacy_scratch" || ! verify_legacy_projects; then
+        echo 'Could not verify the legacy kept demo on this Docker daemon. Its recovery files were left in place.' >&2
+        exit 1
+      fi
+      keep_record="$legacy_marker"
+      legacy_verified=true
     else
       echo "Invalid kept demo record: $keep_record" >&2
       exit 1
@@ -139,6 +198,10 @@ if [[ "$keep" == true || "$stop" == true ]]; then
       printf 'A kept demo is already running or needs cleanup. Run: %s\n' "$stop_command" >&2
       exit 1
     }
+    if [[ -e "$legacy_marker" || -L "$legacy_marker" ]]; then
+      echo 'A legacy kept demo is already running or needs cleanup. Run bash demo/run.sh --stop with its original TMPDIR and Docker daemon.' >&2
+      exit 1
+    fi
   fi
   if [[ "$stop" == true ]]; then
     remove_run || { echo 'The kept demo could not be removed completely; run --stop again.' >&2; exit 1; }
