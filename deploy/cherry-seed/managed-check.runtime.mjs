@@ -85,7 +85,7 @@ async function runFixture() {
     ]) {
       assert.equal(await send(port, method, path, markers), status, `${method} ${path}`)
     }
-    const requestId = verifyFailure(runCheck(checkout, name, env), 503, 'managed-profile-unavailable', 'managed worker', 'service 503', 'TIME entered, TIME worker 503')
+    const requestId = verifyFailure(await runCheck(checkout, name, env), 503, 'managed-profile-unavailable', 'managed worker', 'service 503', 'TIME entered, TIME worker 503')
     for (const [id, prefix] of [[kong, 'cs-check-kong'], [functions, 'cs-check-functions']]) {
       const logs = spawnSync('docker', ['logs', '--since', since, id], { env, encoding: 'utf8', timeout: 10_000 })
       assert.equal(logs.status, 0, `Read ${prefix} logs`)
@@ -98,10 +98,10 @@ async function runFixture() {
 
     rmSync(entry)
     run('docker', ['restart', functions])
-    verifyFailure(runCheck(checkout, name, env), 500, 'other-json', 'functions dispatch', 'service 500', 'TIME entered, TIME dispatch-error')
+    verifyFailure(await runCheck(checkout, name, env), 500, 'other-json', 'functions dispatch', 'service 500', 'TIME entered, TIME dispatch-error')
 
     run('docker', ['stop', functions])
-    verifyKongFailure(runCheck(checkout, name, env))
+    verifyKongFailure(await runCheck(checkout, name, env))
   } catch (error) {
     console.error(error)
     process.exitCode = 1

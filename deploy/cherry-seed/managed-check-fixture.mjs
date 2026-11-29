@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { homeProfileCheck } from './managed-check.mjs'
 import { collectorDiagnosticsEnv } from './managed-check-diagnostics.mjs'
 import { describeKongMismatch } from './managed-check-report.mjs'
@@ -26,8 +26,16 @@ export function verifyKongFailure(result) {
   return verifyFailure(result, 503, 'other-json', 'Kong', 'exit 503', 'evidence-unavailable')
 }
 
-export function runCheck(checkout, name, env) {
-  return spawnSync(process.execPath, ['deploy/cherry-seed/check.mjs', '--name', name], {
-    cwd: checkout, env: { ...env, [collectorDiagnosticsEnv]: '1' }, timeout: 120_000, encoding: 'utf8',
+export const checkerTimeout = 120_000
+
+export function runCheck(checkout, name, env, timeout = checkerTimeout) {
+  return new Promise((resolve) => {
+    execFile(process.execPath, ['deploy/cherry-seed/check.mjs', '--name', name], {
+      cwd: checkout, env: { ...env, [collectorDiagnosticsEnv]: '1' },
+      timeout, killSignal: 'SIGKILL', encoding: 'utf8',
+    }, (error, stdout, stderr) => {
+      // The deadline cancels the checker itself. The callback waits for it to close.
+      resolve({ status: error ? (typeof error.code === 'number' ? error.code : null) : 0, stdout, stderr })
+    })
   })
 }

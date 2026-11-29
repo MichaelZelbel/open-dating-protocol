@@ -7,9 +7,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { promisify } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
 import { renderEnv, stateDir } from './lib.mjs'
-import { verifyFailure, verifyKongFailure } from './managed-check-fixture.mjs'
+import { checkerTimeout, runCheck, verifyFailure, verifyKongFailure } from './managed-check-fixture.mjs'
 import { formatFailure, homeProfileCheck, openOwnerSession, projectEvents, readSession } from './managed-check.mjs'
 
 const id = 'a'.repeat(32)
@@ -307,7 +307,43 @@ test('an unrecognized collector state leaves the other service visible', (t) => 
   }
 })
 
-test('the fixture child supplies marker-linked collector status and the standalone checker stays quiet', { timeout: 10_000 }, async (t) => {
+test('the checker comes from the selected checkout, independent of the caller and helper', async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'cherry-seed-checkout-'))
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
+  const caller = join(scratch, 'caller')
+  const selected = join(scratch, 'selected')
+  const scripts = join(selected, 'deploy/cherry-seed')
+  mkdirSync(caller)
+  mkdirSync(scripts, { recursive: true })
+  writeFileSync(join(scripts, 'check.mjs'), "console.log('selected checkout checker')")
+
+  const previous = process.cwd()
+  process.chdir(caller)
+  try {
+    const result = await runCheck(selected, 'checkout-probe', process.env)
+    assert.deepEqual(result, { status: 0, stdout: 'selected checkout checker\n', stderr: '' })
+  } finally {
+    process.chdir(previous)
+  }
+})
+
+test('the launcher waits for the checker to exit after cancelling it', async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'cherry-seed-deadline-'))
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
+  const scripts = join(scratch, 'deploy/cherry-seed')
+  mkdirSync(scripts, { recursive: true })
+  writeFileSync(join(scripts, 'check.mjs'), `
+    console.log(process.pid)
+    process.on('SIGTERM', () => {})
+    setInterval(() => {}, 1000)
+  `)
+  const result = await runCheck(scratch, 'deadline-probe', process.env, 2_000)
+  assert.equal(result.status, null)
+  assert.match(result.stdout, /^\d+\n$/)
+  assert.throws(() => process.kill(Number(result.stdout), 0), { code: 'ESRCH' })
+})
+
+test('the fixture child supplies marker-linked collector status and the standalone checker stays quiet', { timeout: 2 * checkerTimeout + 5_000 }, async (t) => {
   const { scratch, fixture, env } = dockerFixture(t)
   const childEnv = { ...process.env, ...env, XDG_STATE_HOME: scratch }
   delete childEnv.CS_MANAGED_FIXTURE_DIAGNOSTICS
@@ -316,11 +352,17 @@ test('the fixture child supplies marker-linked collector status and the standalo
   mkdirSync(instance, { recursive: true })
   let email
   let requestId
+  let slowHealthProbe = true
   const server = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
     const path = req.url.split('?')[0]
     let data = {}
+    if (path === '/' && slowHealthProbe) {
+      slowHealthProbe = false
+      // This is within the checker’s 10-second health budget but exceeds the former wrapper budget.
+      await delay(5_250)
+    }
     if (path === '/auth/v1/signup') {
       email = JSON.parse(body).email
       data = { id: email }
@@ -342,19 +384,19 @@ test('the fixture child supplies marker-linked collector status and the standalo
     res.end(JSON.stringify(data))
   })
   server.listen(0, '127.0.0.1')
-  t.after(() => server.close())
-  await once(server, 'listening')
+  t.after(() => new Promise((resolve) => {
+    server.close(resolve)
+    server.closeAllConnections()
+  }))
+  await once(server, 'listening', { signal: AbortSignal.timeout(5_000) })
   const port = String(server.address().port)
   writeFileSync(join(instance, 'instance.env'), renderEnv({
     CS_APP_PORT: port, CS_API_PORT: port, CS_HOME_PORT: port, CS_WITH_HOME: 'true',
     ANON_KEY: 'test-anon', SERVICE_ROLE_KEY: 'test-service',
   }))
 
-  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
-    import { runCheck } from ${JSON.stringify(fixtureModule.href)}
-    console.log(JSON.stringify(runCheck(process.argv[1], process.argv[2], process.env)))
-  `, checkout, name], { cwd: scratch, env: childEnv, timeout: 5_000 })
-  const result = JSON.parse(stdout)
+  const result = await runCheck(checkout, name, childEnv)
+  assert.match(result.stdout, /^PASS the app answers$/m)
   const output = report(t, result)
   assert.match(requestId, /^[a-f0-9]{32}$/)
   assert.ok(output.includes('First mismatch: signature'))
@@ -364,7 +406,7 @@ test('the fixture child supplies marker-linked collector status and the standalo
 
   const standalone = await new Promise((resolve) => {
     execFile(process.execPath, ['deploy/cherry-seed/check.mjs', '--name', name], {
-      cwd: checkout, env: childEnv, timeout: 5_000,
+      cwd: checkout, env: childEnv, timeout: checkerTimeout, killSignal: 'SIGKILL',
     }, (error, stdout, stderr) => resolve({ status: error?.code, stdout, stderr }))
   })
   assert.equal(standalone.status, 1)
