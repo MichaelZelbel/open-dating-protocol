@@ -1,15 +1,205 @@
 import json
+import os
+import re
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
 import demo_keep_docker as driver
 
 
+def startup_instance_commands(work, project):
+    # Exercise the launcher wave without running the gateway setup or scenario.
+    launcher = (driver.ROOT / 'demo/run.sh').read_text()
+    roster = re.search(r'^instances=.+$', launcher, re.MULTILINE).group()
+    functions = [
+        re.search(rf'^{name}\(\) .*?(?:\n[}})]|; }})$', launcher, re.MULTILINE | re.DOTALL).group()
+        for name in ('instance_field', 'slug_of', 'instance_project', 'instance_compose', 'on_instances')
+    ]
+    startup = launcher.split('if ! wait "$scenario"; then', 1)[0]
+    ready_check = 'if [[ -e "$ODP_DEMO_HANDSHAKE_DIR/homes-ready" ]]; then'
+    wave = ready_check + startup.rsplit(ready_check, 1)[1]
+    script = '\n'.join([
+        'set -Eeuo pipefail',
+        'work=$1 project=$2 ODP_DEMO_HANDSHAKE_DIR=$1 ODP_DEMO_STATE_DIR=$1 seed=$1',
+        'instance_files=() instance_pids=()',
+        'node() { :; }',
+        r"""docker() { printf '%s\0' "$@" > "$work/compose-$BASHPID.argv"; }""",
+        'touch "$work/homes-ready"',
+        roster, *functions, wave,
+    ])
+    subprocess.run(['bash', '-c', script, 'bash', work, project],
+                   check=True, capture_output=True, timeout=15)
+    return [os.fsdecode(capture.read_bytes()).split('\0')[:-1]
+            for capture in sorted(work.glob('compose-*.argv'))]
+
+
 class DemoKeepDockerTests(unittest.TestCase):
+    def test_cancellation_services_concurrent_gates_before_teardown(self):
+        for withheld_slug in driver.SLUGS:
+            with self.subTest(withheld_slug=withheld_slug), tempfile.TemporaryDirectory() as tmp:
+                self.check_cancellation_gates(Path(tmp), withheld_slug)
+
+    def check_cancellation_gates(self, tmp, withheld_slug):
+        names = ('cancel', 'write-fails', 'before-ready')
+        projects = {name: f'odp-two-homes-abc{index:09d}' for index, name in enumerate(names)}
+        scratch = tmp / 'scratch'
+        scratch.mkdir()
+        destination = tmp / 'logs'
+        commands = {}
+        for name in names[:2]:
+            wave = tmp / name
+            wave.mkdir()
+            commands[name] = startup_instance_commands(wave, projects[name])
+            self.assertCountEqual([args[args.index('--project-name') + 1] for args in commands[name]],
+                                  [f'{projects[name]}-{slug}' for slug in driver.SLUGS])
+
+        class WrapperWaiting(Exception):
+            pass
+
+        def park_wrapper(env, args):
+            gate_env = {key: value for key, value in env.items() if value is not None}
+            with (patch.object(sys, 'argv', ['docker', *args]),
+                  patch.dict(os.environ, gate_env, clear=True),
+                  patch.object(driver.time, 'sleep', side_effect=WrapperWaiting),
+                  patch.object(driver.os, 'execv', side_effect=AssertionError('unexpected Docker handoff'))):
+                with self.assertRaises(WrapperWaiting):
+                    driver.intercept_docker()
+
+        launched = []
+        released = Barrier(len(names), timeout=3)
+
+        def launch(_command, *, env, stdout, **_kwargs):
+            name = env['DEMO_TEST_RUN']
+            launched.append(name)
+            self.assertEqual(Path(env['DEMO_TEST_GATE']), scratch)
+            self.assertEqual(Path(env['TMPDIR']), scratch / 'tmp')
+            project = projects[name]
+            state = Path(env['XDG_STATE_HOME'])
+            ownership = state / 'odp-demo/run'
+            ownership.parent.mkdir(parents=True)
+            ownership.touch()
+            work = scratch / 'tmp' / project
+            handshake = work / 'handshake'
+            handshake.mkdir(parents=True)
+            if name == 'before-ready':
+                park_wrapper(env, ['compose', 'run', 'scenario'])
+                waiting = scratch / 'before-ready.waiting'
+            else:
+                (handshake / 'homes-ready').touch()
+                for args in commands[name]:
+                    park_wrapper(env, args)
+                waiting = scratch / f'{project}-{withheld_slug}.waiting'
+            held = waiting.with_suffix('.held')
+            waiting.rename(held)
+            release = scratch / f'{name}.release'
+            log = Path(stdout.name)
+            diagnostic = ('The launcher stopped before the instances were ready' if name == 'cancel'
+                          else 'Could not write the scenario cancellation marker.')
+
+            def poll():
+                if held.exists():
+                    held.rename(waiting)
+                elif name == 'before-ready':
+                    self.assertFalse(release.exists(), 'scenario released before the fallback diagnostic')
+                    log.write_text(diagnostic)
+
+            def send_signal(sig):
+                self.assertEqual(launched, list(names))
+                self.assertEqual(sig, signal.SIGTERM)
+                self.assertTrue(waiting.is_file(), f'{name}: SIGTERM before {waiting.name}')
+                self.assertFalse(release.exists())
+                self.assertEqual((handshake / 'instances-aborted').is_dir(), name != 'cancel')
+                if name != 'before-ready':
+                    log.write_text(diagnostic)
+
+            def wait(*, timeout):
+                self.assertTrue(release.is_file())
+                self.assertIn(diagnostic, log.read_text())
+                # A launcher cannot finish teardown until its siblings have
+                # also been signaled and released.
+                released.wait()
+                ownership.unlink()
+                driver.shutil.rmtree(work)
+                return 143
+
+            return unittest.mock.Mock(poll=unittest.mock.Mock(side_effect=poll),
+                                      send_signal=unittest.mock.Mock(side_effect=send_signal),
+                                      wait=unittest.mock.Mock(side_effect=wait))
+
+        def record(state):
+            project = projects[state.name]
+            return project, scratch / 'tmp' / project
+
+        with (patch.object(sys, 'argv', ['driver', '--cancellation', '--logs', str(destination)]),
+              patch.object(driver.tempfile, 'mkdtemp', return_value=scratch),
+              patch.object(driver.subprocess, 'Popen', side_effect=launch),
+              patch.object(driver, 'record', side_effect=record),
+              patch.object(driver, 'cleanup_launcher') as cleanup,
+              patch.object(driver, 'check_removed') as removed,
+              patch.object(driver, 'docker', return_value=''),
+              patch.object(Path, 'glob', side_effect=AssertionError('unexpected log scan')),
+              patch('builtins.print')):
+            driver.main()
+        self.assertFalse(scratch.exists())
+        self.assertEqual(cleanup.call_count, len(names))
+        self.assertCountEqual([call.args[0] for call in removed.call_args_list], projects.values())
+        self.assertEqual({log.name for log in destination.iterdir()}, {f'{name}.log' for name in names})
+
+    def test_cancellation_exports_opened_log_on_partial_launch(self):
+        for copy_fails in (False, True):
+            with self.subTest(copy_fails=copy_fails), tempfile.TemporaryDirectory() as tmp:
+                scratch = Path(tmp) / 'scratch'
+                scratch.mkdir()
+                destination = Path(tmp) / 'logs'
+                export = destination / 'cancel.log'
+                opened_logs = []
+                if copy_fails:
+                    export.mkdir(parents=True)
+
+                def fail_launch(_command, *, stdout, **_kwargs):
+                    opened_logs.append(Path(stdout.name))
+                    raise RuntimeError('launch failed')
+
+                with (patch.object(sys, 'argv', ['driver', '--cancellation', '--logs', str(destination)]),
+                      patch.object(driver.tempfile, 'mkdtemp', return_value=scratch),
+                      patch.object(driver.subprocess, 'Popen', side_effect=fail_launch),
+                      patch.object(driver, 'docker', return_value=''),
+                      patch.object(Path, 'glob', side_effect=AssertionError('unexpected log scan')),
+                      patch('builtins.print') as output):
+                    error = IsADirectoryError if copy_fails else RuntimeError
+                    with self.assertRaises(error):
+                        driver.main()
+                log, = opened_logs
+                self.assertTrue(log.is_file())
+                if not copy_fails:
+                    self.assertEqual(export.read_bytes(), log.read_bytes())
+                self.assertTrue(any(str(scratch) in call.args[0] for call in output.call_args_list))
+
+    def test_pre_create_wrapper_reads_release_for_run_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = Path(tmp)
+            args = ['docker', 'compose', 'run', 'scenario']
+            env = {'DEMO_TEST_WAVES': '', 'DEMO_TEST_FAILURE': 'cancel-before-ready',
+                   'DEMO_TEST_GATE': str(gate), 'DEMO_TEST_RUN': 'renamed-case',
+                   'DEMO_REAL_DOCKER': '/test/real-docker'}
+
+            def release(_delay):
+                self.assertTrue((gate / 'before-ready.waiting').is_file())
+                (gate / 'renamed-case.release').touch(exist_ok=False)
+
+            with (patch.object(sys, 'argv', args),
+                  patch.dict(os.environ, env),
+                  patch.object(driver.time, 'sleep', side_effect=release),
+                  patch.object(driver.os, 'execv') as execute):
+                driver.intercept_docker()
+            execute.assert_called_once_with('/test/real-docker', args)
+
     def test_failed_sentinel_setup_cleans_every_acquired_resource(self):
         for failed in ('volume', 'run'):
             with self.subTest(failed=failed):
