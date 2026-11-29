@@ -143,7 +143,7 @@ async function forward(request, response, target, port) {
       signal: AbortSignal.timeout(20_000),
     })
     const outputHeaders = new Headers(upstream.headers)
-    for (const name of ['connection', 'transfer-encoding', 'content-length', 'content-encoding'])
+    for (const name of ['connection', 'keep-alive', 'transfer-encoding', 'content-length', 'content-encoding'])
       outputHeaders.delete(name)
     response.writeHead(upstream.status, Object.fromEntries(outputHeaders))
     response.end(Buffer.from(await upstream.arrayBuffer()))
@@ -444,6 +444,8 @@ try {
   installSources()
   await waitFor('http://plc:3000/_health')
   await Promise.all(homes.map(home => waitFor(`${home.pds}/xrpc/_health`)))
+  const { headers } = await json(`http://127.0.0.1:${homeA.pdsPort}/xrpc/_health`)
+  assert.equal(headers.get('keep-alive'), 'timeout=5', 'Home A proxy must advertise its own keep-alive timeout')
   await Promise.all(homes.map(startAuthority))
   await startStandby(homeB)
   await startStandby(homeC)
