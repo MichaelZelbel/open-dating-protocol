@@ -27,7 +27,10 @@ services:
     volumes:
       - plc-data:/var/lib/postgresql/data
     healthcheck:
-      test: [CMD, pg_isready, -U, plc, -d, plc]
+      # The init server opens the Unix socket before the final server listens on TCP.
+      test: [CMD-SHELL, "pg_isready -U plc -d plc && pg_isready -h pg -p 5432 -U plc -d plc"]
+      # Fresh volumes can take longer to initialize under disk contention.
+      start_period: 60s
       interval: 1s
       timeout: 2s
       retries: 30
