@@ -7,24 +7,30 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class StandbyProxyTests(unittest.TestCase):
-    def test_invite_post_advertises_the_proxy_keep_alive_timeout(self):
+    def test_chunked_invite_post_filters_connection_headers(self):
         subprocess.run(['node', '--input-type=module', '-e', """
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import { forward } from './demo/standby-proxy.mjs'
 
 const host = '127.0.0.1'
 const path = '/xrpc/com.atproto.server.createInviteCode'
-const invite = { useCount: 1 }
+const chunks = ['{"useCount":', '1}']
+const body = chunks.join('')
 const upstream = createServer(async (req, res) => {
   const parts = []
   for await (const part of req) parts.push(part)
-  res.writeHead(200, { 'Keep-Alive': 'timeout=90', 'Content-Type': 'application/json' })
+  res.writeHead(200, {
+    'Keep-Alive': 'timeout=90', 'Content-Type': 'application/json',
+    Connection: 'keep-alive, X-Response-Hop, invalid option', 'X-Response-Hop': 'private', 'X-Response-Control': 'preserved',
+  })
   res.end(JSON.stringify({
     method: req.method,
     path: req.url,
-    body: JSON.parse(Buffer.concat(parts).toString()),
+    body: Buffer.concat(parts).toString(),
+    control: req.headers['x-request-control'],
+    hop: req.headers['x-request-hop'],
   }))
 })
 await once(upstream.listen(0, host), 'listening')
@@ -32,14 +38,24 @@ const proxy = createServer({ keepAliveTimeout: 5000 }, (req, res) =>
   forward(req, res, host, upstream.address().port))
 try {
   await once(proxy.listen(0, host), 'listening')
-  const response = await fetch(`http://${host}:${proxy.address().port}${path}`, {
+  const req = request(`http://${host}:${proxy.address().port}${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(invite),
+    headers: {
+      'Content-Type': 'application/json', 'Transfer-Encoding': 'chunked',
+      Connection: 'keep-alive, X-Request-Hop, invalid option', 'X-Request-Hop': 'private', 'X-Request-Control': 'preserved',
+    },
   })
-  assert.deepEqual(await response.json(), { method: 'POST', path, body: invite })
-  assert.equal(response.status, 200)
-  assert.equal(response.headers.get('keep-alive'), 'timeout=5')
+  const received = once(req, 'response')
+  for (const chunk of chunks) req.write(chunk)
+  req.end()
+  const [response] = await received
+  const parts = []
+  for await (const part of response) parts.push(part)
+  assert.equal(response.statusCode, 200, Buffer.concat(parts).toString())
+  assert.deepEqual(JSON.parse(Buffer.concat(parts)), { method: 'POST', path, body, control: 'preserved' })
+  assert.equal(response.headers['x-response-hop'], undefined)
+  assert.equal(response.headers['x-response-control'], 'preserved')
+  assert.equal(response.headers['keep-alive'], 'timeout=5')
 } finally {
   proxy.close()
   upstream.close()
