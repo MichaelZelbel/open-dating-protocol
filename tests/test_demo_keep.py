@@ -26,7 +26,7 @@ def bind_local(endpoint, path):
 class DemoKeepTests(unittest.TestCase):
     def test_bind_retry_accepts_only_selected_port_collisions(self):
         matcher = RUN.split('record_bind_conflict() {', 1)[1].split('\n}', 1)[0]
-        script = 'record_bind_conflict() {' + matcher + '\n}\n'
+        script = 'source "$1"; shift\nrecord_bind_conflict() {' + matcher + '\n}\n'
         script += 'rejected_ports=(); record_bind_conflict "$@" || exit 1; printf "%s\n" "${rejected_ports[@]}"'
         for diagnostic, expected in (
             ('Bind for 127.0.0.1:9443 failed: port is already allocated', True),
@@ -39,7 +39,7 @@ class DemoKeepTests(unittest.TestCase):
         ):
             with self.subTest(diagnostic=diagnostic):
                 result = subprocess.run(
-                    ['bash', '-c', script, 'bash', '9443', f'Error response from daemon: fixture: {diagnostic}'],
+                    ['bash', '-c', script, 'bash', ROOT / 'demo/bind-conflict.sh', '9443', f'Error response from daemon: fixture: {diagnostic}'],
                     capture_output=True, text=True, timeout=5,
                 )
                 self.assertEqual((result.returncode, result.stdout), (0, '9443\n') if expected else (1, ''))
@@ -362,11 +362,9 @@ slug_of() { echo cherry-seed; }
 instance_field() { echo cherry-seed; }
 ''' + functions + '''
 free_port() {
-  local port="$1" claim
+  local port="$1"
   shift
-  for claim in "$@"; do
-    [[ "$port" != "$claim" ]] || (( port += 1 ))
-  done
+  while [[ " $* " == *" $port "* ]]; do (( port += 1 )); done
   echo "$port"
 }
 configure_kept || exit
@@ -384,10 +382,21 @@ printf '%s\\n' "$home_port" "${app_ports[cherry-seed]}" "${api_ports[cherry-seed
         self.assertEqual(result.stdout.splitlines(), ['9444', '3001', '54322'])
         shutil.rmtree(self.scratch / 'generated')
         shutil.rmtree(self.scratch / 'partners')
+        settings.write_bytes(b"POSTGRES_PASSWORD='local-test'\r\nJWT_SECRET='local-test'\r\n"
+                             b"CS_WITH_HOME='true'\r\nCS_APP_PORT='3000'\r\n"
+                             b"CS_API_PORT='54321'\r\nCS_HOME_PORT='9443'\r\n")
+        result = subprocess.run(['bash', '-c', command, 'bash', ROOT, self.scratch],
+                                capture_output=True, text=True,
+                                env={**overrides, 'CS_APP_PORT': '3001', 'CS_API_PORT': '54322',
+                                     'CS_HOME_PORT': '9444'}, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['9445', '3002', '54323'])
+        shutil.rmtree(self.scratch / 'generated')
+        shutil.rmtree(self.scratch / 'partners')
         for look in ('CS_LOOK=meadow # comment', 'CS_LOOK="meadow"', 'CS_LOOK=meadow',
                      'export CS_LOOK=meadow', 'CS_LOOK: meadow', '  CS_LOOK = meadow  '):
             with self.subTest(look=look):
-                settings.write_bytes(f"POSTGRES_PASSWORD=local-test\r\nJWT_SECRET=local-test\r\nCS_WITH_HOME='true'\n{look}\r\nCS_APP_PORT='3000'\r\nCS_API_PORT=54321\r\nCS_HOME_PORT=9443\r\n".encode())
+                settings.write_bytes(f"POSTGRES_PASSWORD=local-test\r\nJWT_SECRET=local-test\r\nCS_WITH_HOME='true'\r\n{look}\r\nCS_APP_PORT='3000'\r\nCS_API_PORT=54321\r\nCS_HOME_PORT=9443\r\n".encode())
                 result = subprocess.run(['bash', '-c', command, 'bash', ROOT, self.scratch],
                                         capture_output=True, text=True, env=env, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -495,10 +504,14 @@ for target in (wrong, original):
         cleanup = RUN[RUN.index('cleanup() {'):RUN.index('project="odp-two-homes-')]
         scenario = RUN[RUN.index('defer_signals\n"${compose[@]}" run'):RUN.index('for _ in $(seq 300)')]
         wave = RUN[RUN.index('on_instances() {'):RUN.index('# The same waves')]
+        handshake = RUN[RUN.index('for _ in $(seq 300)'):RUN.index('if ! wait "$scenario"')]
+        cleanup = cleanup.replace('  for pid in', """
+  touch "$fixture/joining"
+  for pid in""")
         setup = '''
-keep="$1" project=fixture work="$2/work"
-mkdir "$work"
-touch "$work/run"
+keep="$1" project=fixture fixture="$2" work="$2/work"
+ODP_DEMO_HANDSHAKE_DIR="$work/handshake"
+mkdir -p "$ODP_DEMO_HANDSHAKE_DIR"
 instances=(fixture)
 slug_of() { echo fixture; }
 remove_run() {
@@ -507,40 +520,74 @@ remove_run() {
 }
 create_resource() {
   touch "$2/started"
-  sleep 0.4
-  touch "$2/work/resource"
+  for _ in $(seq 300); do
+    if [[ -e "$2/release" ]]; then
+      touch "$work/resource"
+      return
+    fi
+    sleep 0.01
+  done
+  return 1
+}
+scenario_worker() {
+  touch "$ODP_DEMO_HANDSHAKE_DIR/homes-ready" "$2/started"
+  for _ in $(seq 300); do
+    if [[ -e "$ODP_DEMO_HANDSHAKE_DIR/instances-aborted" ]]; then
+      create_resource "$@"
+      return 1
+    fi
+    sleep 0.01
+  done
+  return 1
 }
 instance_compose() { create_resource "$@"; }
-compose=(create_resource fixture "$2")
 run_user=0:0
 '''
-        for keep, worker in (('false', 'scenario'), ('true', 'scenario'), ('true', 'instance')):
-            for registration in (False, True):
-                with self.subTest(keep=keep, worker=worker, registration=registration):
+
+        def await_file(file, proc):
+            deadline = time.monotonic() + 3
+            while not file.exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(file.exists(), file)
+
+        for keep in ('false', 'true'):
+            for worker, cause in (('scenario', 'signal'), ('scenario', 'registration'),
+                                  ('scenario', 'wave failure'), ('instance', 'signal'),
+                                  ('instance', 'registration')):
+                with self.subTest(keep=keep, worker=worker, cause=cause):
                     launch = scenario if worker == 'scenario' else wave
-                    if registration:
+                    if cause == 'registration':
                         for line in ('scenario=$!', 'instance_pids+=($!)'):
                             launch = launch.replace(line, 'kill -TERM "$BASHPID"\n    ' + line)
-                    finish = 'wait "$scenario"' if worker == 'scenario' else 'on_instances "" "$2"'
-                    with tempfile.TemporaryDirectory(dir=self.scratch) as path:
-                        ready = Path(path) / 'started'
-                        script = setup + cleanup + 'provisioning=true\n' + launch + finish
-                        with subprocess.Popen(['bash', '-euc', script, 'bash', keep, path],
+                    if cause == 'wave failure':
+                        finish = 'on_instances() { return 1; }\n' + handshake
+                    elif worker == 'scenario':
+                        finish = 'wait "$scenario"'
+                    else:
+                        finish = 'on_instances "" "$2"'
+                    with tempfile.TemporaryDirectory(dir=self.scratch) as tmp:
+                        path = Path(tmp)
+                        script = (setup + cleanup + 'provisioning=true\n'
+                                  + 'compose=(scenario_worker fixture "$2")\n' + launch + finish)
+                        with subprocess.Popen(['bash', '-euc', script, 'bash', keep, tmp],
                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
                             try:
-                                if not registration:
-                                    deadline = time.monotonic() + 3
-                                    while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
-                                        time.sleep(0.01)
-                                    self.assertTrue(ready.exists())
+                                await_file(path / 'started', proc)
+                                if cause == 'signal':
                                     proc.send_signal(signal.SIGTERM)
+                                await_file(path / 'joining', proc)
+                                if worker == 'scenario':
+                                    self.assertTrue((path / 'work/handshake/instances-aborted').exists())
+                                proc.send_signal(signal.SIGTERM)
+                                (path / 'release').touch()
                                 output = proc.communicate(timeout=5)
-                                self.assertEqual(proc.returncode, 143, output)
+                                self.assertEqual(proc.returncode, 1 if cause == 'wave failure' else 143, output)
                             finally:
+                                (path / 'release').touch(exist_ok=True)
                                 if proc.poll() is None:
                                     proc.kill()
                                     proc.wait(timeout=5)
-                        self.assertFalse((Path(path) / 'work').exists())
+                        self.assertFalse((path / 'work').exists())
 
     def test_plain_reports_cleanup_only_after_successful_inventory(self):
         functions = RUN[RUN.index('remove_projects() {'):RUN.index('if [[ "$keep" == true || "$stop" == true ]]; then\n  for tool')]

@@ -245,10 +245,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       process.exit(0)
     }
     if (process.argv[2] === 'home-settings') {
-      // `node lib.mjs home-settings <state dir> <space uri>` adds the home's settings to the env file.
-      const [, , , dir, spaceUri] = process.argv
+      // `node lib.mjs home-settings <state dir> <space uri> <home port>` adds the home's settings to the env file.
+      const [, , , dir, spaceUri, homePort] = process.argv
       const values = readInstance(dir)
-      fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv({ ...values, ...sharedHomeSettings(values, { slug: values.CS_SLUG, port: values.CS_HOME_PORT ?? '9443', spaceUri }) }), { mode: 0o600 })
+      fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv({ ...values, ...sharedHomeSettings(values, { slug: values.CS_SLUG, port: validatePort(homePort, 'home port'), spaceUri }) }), { mode: 0o600 })
       process.exit(0)
     }
     if (process.argv[2] === 'production') {

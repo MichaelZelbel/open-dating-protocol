@@ -301,6 +301,16 @@ def run_overlap(scratch, late_binds):
             remove_labelled(attempt, label, ('volume', 'ls'), ('volume', 'rm'))
 
 
+def check_final_bind_conflict(port, output):
+    diagnostics = [line for line in output.splitlines() if line.startswith('Error response from daemon: ')]
+    assert diagnostics, output
+    result = subprocess.run([
+        'bash', '-c', 'source "$1"; is_bind_conflict "$2" "$3"', 'bash',
+        ROOT / 'demo/bind-conflict.sh', port, diagnostics[-1],
+    ], timeout=10)
+    assert result.returncode == 0, output
+
+
 def run_negative(scratch):
     runs = []
     try:
@@ -317,8 +327,7 @@ def run_negative(scratch):
                            if path.stat().st_size)
                 ports = marker.read_text().splitlines()
                 assert len(ports) == len(set(ports)) == 3, ports
-                assert re.search(rf'^Error response from daemon: .*127\.0\.0\.1:{ports[-1]}\b',
-                                 output, re.M), output
+                check_final_bind_conflict(ports[-1], output)
             else:
                 assert 'test service failed to start' in output, output
             assert not (Path(env['XDG_STATE_HOME']) / 'odp-demo/run').exists()
@@ -372,6 +381,10 @@ def check_tcp_readiness(scratch):
     mode, *healthcheck = pg['healthcheck']['test']
     assert (mode, healthcheck) == ('CMD', ['pg_isready', '-U', 'plc', '-d', 'plc'])
     gate = config['services']['pg-tcp-ready']
+    assert 'default' in pg.get('networks', {}) and 'default' in gate.get('networks', {}), (
+        'PostgreSQL and the PLC TCP gate must share the kept home network'
+    )
+    assert config['networks']['default']['internal'] is True
     assert gate['depends_on']['pg']['condition'] == 'service_healthy'
     assert config['services']['plc']['depends_on']['pg-tcp-ready']['condition'] == 'service_completed_successfully'
     probe_command = gate['command']
@@ -400,7 +413,9 @@ def check_tcp_readiness(scratch):
             assert time.monotonic() < deadline, docker('logs', name)
             time.sleep(0.25)
         docker('exec', name, *healthcheck)
-        probe = subprocess.run(['docker', 'exec', name, *probe_command], timeout=10, capture_output=True, text=True)
+        gate_run = ['docker', 'run', '--rm', '--label', label, '--network', network]
+        probe = subprocess.run([*gate_run, '--entrypoint', probe_command[0], gate['image'], *probe_command[1:]],
+                               timeout=30, capture_output=True, text=True)
         assert probe.returncode == 2, (
             f'Expected pg_isready status 2 (no response), got {probe.returncode}: '
             f'{probe.stdout}{probe.stderr}'
@@ -408,13 +423,13 @@ def check_tcp_readiness(scratch):
         # Compose config re-escapes dollars for Compose input, whereas exec
         # passes these arguments directly to the shell.
         entrypoint = [arg.replace('$$', '$') for arg in gate['entrypoint']]
-        exhausted = subprocess.run(['docker', 'exec', name, *entrypoint, *probe_command],
+        gate_command = [*gate_run, '--entrypoint', entrypoint[0], gate['image'], *entrypoint[1:], *probe_command]
+        exhausted = subprocess.run(gate_command,
                                    timeout=75, capture_output=True, text=True)
         assert exhausted.returncode == 1, exhausted
         assert 'PostgreSQL did not accept TCP connections for PLC.' in exhausted.stderr, exhausted
         docker('exec', name, 'touch', '/tmp/enable-tcp')
-        subprocess.run(['docker', 'exec', name, *entrypoint, *probe_command],
-                       timeout=75, check=True)
+        subprocess.run(gate_command, timeout=75, check=True)
         print('The socket health check passed during initialization; the separate PLC gate passed after TCP opened.')
     finally:
         with cleanup_actions() as attempt:

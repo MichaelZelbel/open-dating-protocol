@@ -29,6 +29,7 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd -- "$root/.." && pwd)"
 seed="$repo/deploy/cherry-seed"
 source "$root/keep-record.sh"
+source "$root/bind-conflict.sh"
 source "$seed/standalone-compose.sh"
 
 # Name, app id and look of the three Cherry Seed instances; the first two use home A, the third home B.
@@ -154,6 +155,9 @@ cleanup() {
   local code=$? pid
   trap - EXIT
   trap '' INT TERM
+  if [[ -n "$scenario" && ! -e "$ODP_DEMO_HANDSHAKE_DIR/instances-ready" ]]; then
+    touch "$ODP_DEMO_HANDSHAKE_DIR/instances-aborted"
+  fi
   for pid in "${instance_pids[@]}"; do wait "$pid" || true; done
   if [[ -n "$scenario" ]]; then wait "$scenario" || true; fi
   if [[ "$code" == 0 && "$kept_ready" == true ]]; then exit 0; fi
@@ -350,16 +354,9 @@ check_internal() {
   }
 }
 check_internal "$ODP_DEMO_LAB_NETWORK"
-# Compose quiet mode emits the daemon error without progress messages.
 record_bind_conflict() {
-  local port="$1" diagnostic="$2"
-  local address="127\\.0\\.0\\.1:$port"
-  local conflict="Bind for $address failed: port is already allocated"
-  local rootless="RootlessKit PortManager\\.AddPort\\(\\): listen tcp4 $address: bind: address already in use"
-  local host_bind="failed to bind host port $address/tcp: (.*bind: )?address already in use"
-  local daemon_error="^Error response from daemon: .*($conflict|$rootless|$host_bind)[[:space:]]*$"
-  [[ -n "$port" && "$diagnostic" != *$'\n'* && "$diagnostic" =~ $daemon_error ]] || return 1
-  rejected_ports+=("$port")
+  is_bind_conflict "$@" || return 1
+  rejected_ports+=("$1")
 }
 
 # Join the whole wave before classifying failures or removing any project.
@@ -426,6 +423,9 @@ done
 if [[ -e "$ODP_DEMO_HANDSHAKE_DIR/homes-ready" ]]; then
   on_instances '' up --detach --wait --wait-timeout 600 --no-deps functions app
   touch "$ODP_DEMO_HANDSHAKE_DIR/instances-ready"
+elif kill -0 "$scenario" 2>/dev/null; then
+  echo 'The scenario did not prepare the homes in time.' >&2
+  exit 1
 fi
 if ! wait "$scenario"; then
   scenario=
@@ -462,7 +462,7 @@ take_port() {
 }
 
 standalone_ports() (
-  local model saved_home
+  local model saved_home project
   local -a compose
   export CS_STATE_DIR="${1%/*}"
   if ! standalone_compose "$seed" "$1" ||
@@ -488,6 +488,10 @@ configure_kept() {
     [[ -e "$file" ]] || continue
     ports="$(standalone_ports "$file")" || return 1
     while IFS= read -r port; do claimed+=("$port"); done <<< "$ports"
+    if [[ -v CS_APP_PORT || -v CS_API_PORT || -v CS_HOME_PORT || -v COMPOSE_PROFILES ]]; then
+      ports="$(unset CS_APP_PORT CS_API_PORT CS_HOME_PORT COMPOSE_PROFILES; standalone_ports "$file")" || return 1
+      while IFS= read -r port; do claimed+=("$port"); done <<< "$ports"
+    fi
   done
   take_port 9443 || return 1
   home_port="$taken"

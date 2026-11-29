@@ -99,18 +99,20 @@ class DemoKeepDockerTests(unittest.TestCase):
             self.assertFalse(attached or remaining_networks)
 
     def test_readiness_requires_postgres_no_response_before_tcp(self):
-        for status in (0, 2, 125):
+        for status in (0, 2, 125, 'isolated gate'):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
-                config = {'services': {
-                    'pg': {'healthcheck': {'test': ['CMD', 'pg_isready', '-U', 'plc', '-d', 'plc']},
+                config = {'networks': {'default': {'internal': True}}, 'services': {
+                    'pg': {'networks': {'default': {}}, 'healthcheck': {'test': ['CMD', 'pg_isready', '-U', 'plc', '-d', 'plc']},
                            'environment': {'POSTGRES_USER': 'plc', 'POSTGRES_DB': 'plc'}, 'image': 'postgres'},
-                    'pg-tcp-ready': {'depends_on': {'pg': {'condition': 'service_healthy'}},
+                    'pg-tcp-ready': {'networks': {'default': {}}, 'image': 'postgres', 'depends_on': {'pg': {'condition': 'service_healthy'}},
                                      'entrypoint': ['sh', '-ec', 'exec "$@"', 'gate'],
                                      'command': ['pg_isready', '-h', 'pg', '-p', '5432', '-U', 'plc', '-d', 'plc']},
                     'plc': {'depends_on': {'pg-tcp-ready': {'condition': 'service_completed_successfully'}},
                             'environment': dict.fromkeys(('DB_CREDS_JSON', 'DB_MIGRATE_CREDS_JSON'),
                                 json.dumps(dict(host='pg', port='5432', username='plc', database='plc')))},
                 }}
+                if status == 'isolated gate':
+                    config['services']['pg-tcp-ready'].pop('networks')
                 checks = [subprocess.CompletedProcess([], code, 'probe output', 'exec diagnostic')
                           for code in (0, status)]
                 checks.extend([subprocess.CompletedProcess([], 1, '', 'PostgreSQL did not accept TCP connections for PLC.'),
@@ -119,13 +121,32 @@ class DemoKeepDockerTests(unittest.TestCase):
                       patch.object(driver.subprocess, 'run', side_effect=checks),
                       patch.object(driver, 'docker', return_value='') as docker,
                       patch('builtins.print')):
-                    if status == 2:
+                    if status == 'isolated gate':
+                        with self.assertRaisesRegex(AssertionError, 'must share'):
+                            driver.check_tcp_readiness(Path(tmp))
+                        docker.assert_not_called()
+                    elif status == 2:
                         driver.check_tcp_readiness(Path(tmp))
                         self.assertTrue(any('touch' in call.args for call in docker.call_args_list))
                     else:
                         with self.assertRaisesRegex(AssertionError, f'got {status}:.*exec diagnostic'):
                             driver.check_tcp_readiness(Path(tmp))
                         self.assertFalse(any('touch' in call.args for call in docker.call_args_list))
+
+    def test_exhaustion_requires_a_final_bind_conflict(self):
+        prefix = 'Error response from daemon: fixture: '
+        for diagnostic in (
+            'Bind for 127.0.0.1:9443 failed: port is already allocated',
+            'failed to bind host port 127.0.0.1:9443/tcp: bind: address already in use',
+            'RootlessKit PortManager.AddPort(): listen tcp4 127.0.0.1:9443: bind: address already in use',
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                driver.check_final_bind_conflict('9443', prefix + diagnostic)
+                with self.assertRaises(AssertionError):
+                    driver.check_final_bind_conflict('9444', prefix + diagnostic)
+                with self.assertRaises(AssertionError):
+                    driver.check_final_bind_conflict('9443', prefix + diagnostic + '\n' +
+                                                     prefix + 'failed to bind host port 127.0.0.1:9443/tcp: permission denied')
 
     def test_record_query_accepts_symlink_to_state_written_by_launcher(self):
         with tempfile.TemporaryDirectory() as tmp:
