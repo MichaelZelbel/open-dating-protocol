@@ -357,13 +357,19 @@ def check_tcp_readiness(scratch):
     ], env=env, timeout=60))
     pg = config['services']['pg']
     mode, *healthcheck = pg['healthcheck']['test']
-    assert mode == 'CMD'
+    assert (mode, healthcheck) == ('CMD', ['pg_isready', '-U', 'plc', '-d', 'plc'])
+    gate = config['services']['pg-tcp-ready']
+    assert gate['depends_on']['pg']['condition'] == 'service_healthy'
+    assert config['services']['plc']['depends_on']['pg-tcp-ready']['condition'] == 'service_completed_successfully'
+    probe_command = gate['command']
+    assert probe_command[:5] == ['pg_isready', '-h', 'pg', '-p', '5432']
     script = scratch / 'wait.sh'
     script.write_text('touch /tmp/socket-ready\nuntil [ -e /tmp/enable-tcp ]; do sleep 0.1; done\n')
     label = f'odp.demo.test.readiness={scratch.name}'
     name = f'{scratch.name}-pg'
     try:
-        docker('run', '--detach', '--name', name, '--label', label, '--network', 'none',
+        network = docker('network', 'create', '--internal', '--label', label, f'{name}-network')
+        docker('run', '--detach', '--name', name, '--label', label, '--network', network, '--network-alias', 'pg',
                '--mount', f'type=bind,src={script},dst=/docker-entrypoint-initdb.d/wait.sh,readonly',
                *(arg for key, value in pg['environment'].items() for arg in ('--env', f'{key}={value}')),
                pg['image'])
@@ -372,21 +378,23 @@ def check_tcp_readiness(scratch):
                              timeout=10).returncode != 0:
             assert time.monotonic() < deadline, docker('logs', name)
             time.sleep(0.25)
-        docker('exec', name, 'pg_isready', '-U', 'plc', '-d', 'plc')
-        probe = subprocess.run(['docker', 'exec', name, *healthcheck], timeout=10, capture_output=True, text=True)
+        docker('exec', name, *healthcheck)
+        probe = subprocess.run(['docker', 'exec', name, *probe_command], timeout=10, capture_output=True, text=True)
         assert probe.returncode == 2, (
             f'Expected pg_isready status 2 (no response), got {probe.returncode}: '
             f'{probe.stdout}{probe.stderr}'
         )
         docker('exec', name, 'touch', '/tmp/enable-tcp')
-        deadline = time.monotonic() + 60
-        while subprocess.run(['docker', 'exec', name, *healthcheck], timeout=10).returncode != 0:
-            assert time.monotonic() < deadline, docker('logs', name)
-            time.sleep(0.25)
-        print('The rendered healthcheck waited for TCP after socket readiness.')
+        # Compose config re-escapes dollars for Compose input, whereas exec
+        # passes these arguments directly to the shell.
+        entrypoint = [arg.replace('$$', '$') for arg in gate['entrypoint']]
+        subprocess.run(['docker', 'exec', name, *entrypoint, *probe_command],
+                       timeout=75, check=True)
+        print('The socket health check passed during initialization; the separate PLC gate passed after TCP opened.')
     finally:
         with cleanup_actions() as attempt:
             remove_labelled(attempt, label, ('ps', '--all'), ('rm', '--force', '--volumes'))
+            remove_labelled(attempt, label, ('network', 'ls'), ('network', 'rm'))
 
 
 if __name__ == '__main__':
@@ -400,7 +408,7 @@ if __name__ == '__main__':
         cases.add_argument('--negative', action='store_true', help='check unrelated failures and retry exhaustion')
         cases.add_argument('--late-binds', action='store_true', help='inject Docker bind conflicts at all three publisher waves')
         cases.add_argument('--default', action='store_true', help='check the default scripted journey and exit cleanup')
-        cases.add_argument('--tcp-readiness', action='store_true', help='check the rendered PostgreSQL readiness probe')
+        cases.add_argument('--tcp-readiness', action='store_true', help='check socket health and the separate PLC TCP readiness gate')
         parser.add_argument('--logs', type=Path, help='directory in which to retain launcher logs')
         options = parser.parse_args()
         scratch = Path(tempfile.mkdtemp(prefix='odp-keep-test-'))

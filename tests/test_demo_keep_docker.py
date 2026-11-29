@@ -101,8 +101,14 @@ class DemoKeepDockerTests(unittest.TestCase):
     def test_readiness_requires_postgres_no_response_before_tcp(self):
         for status in (0, 2, 125):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
-                config = {'services': {'pg': {'healthcheck': {'test': ['CMD', 'pg_isready']},
-                                              'environment': {}, 'image': 'postgres'}}}
+                config = {'services': {
+                    'pg': {'healthcheck': {'test': ['CMD', 'pg_isready', '-U', 'plc', '-d', 'plc']},
+                           'environment': {}, 'image': 'postgres'},
+                    'pg-tcp-ready': {'depends_on': {'pg': {'condition': 'service_healthy'}},
+                                     'entrypoint': ['sh', '-ec', 'exec "$@"', 'gate'],
+                                     'command': ['pg_isready', '-h', 'pg', '-p', '5432']},
+                    'plc': {'depends_on': {'pg-tcp-ready': {'condition': 'service_completed_successfully'}}},
+                }}
                 checks = [subprocess.CompletedProcess([], code, 'probe output', 'exec diagnostic')
                           for code in (0, status, 0)]
                 with (patch.object(driver.subprocess, 'check_output', return_value=json.dumps(config)),

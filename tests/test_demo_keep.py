@@ -2,6 +2,7 @@ import fcntl
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -19,20 +20,26 @@ class DemoKeepTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.scratch = Path(scratch.name)
         self.log = self.scratch / 'docker.log'
+        endpoint = socket.socket(socket.AF_UNIX)
+        endpoint.bind(str(self.scratch / 'engine.sock'))
+        endpoint.listen()
+        self.addCleanup(endpoint.close)
         docker = self.scratch / 'docker'
         docker.write_text('''#!/usr/bin/env bash
 echo "$*" >> "$DOCKER_LOG"
 if [[ "$1 $2" == 'context show' ]]; then printf '%s\n' "${SELECTED_CONTEXT:-default}"; exit 0; fi
-if [[ "$1 $2" == 'context export' ]]; then printf 'endpoint-and-tls'; exit 0; fi
-if [[ "$1 $2" == 'context import' ]]; then
-  cat > "$DOCKER_CONFIG/snapshot"
-  if [[ -n "$KILL_AFTER_IMPORT" ]]; then kill -KILL "$PPID"; fi
-  exit "${IMPORT_STATUS:-0}"
+if [[ "$1 $2" == 'context inspect' ]]; then
+  echo "${FIXTURE_ENDPOINT_OVERRIDE:-$FIXTURE_ENDPOINT}"
+  exit 0
+fi
+if [[ "$1" == info && "$*" == *'{{.ID}}'* && -n "$KILL_AFTER_PIN" ]]; then
+  [[ "$DOCKER_CONFIG" == "$FIXTURE_CALLER_CONFIG" && "$DOCKER_HOST" == unix:///proc/*/fd/* ]] || exit 44
+  peer="${DOCKER_HOST#unix:///proc/}"
+  kill -KILL "${peer%%/*}"
 fi
 if [[ -n "$CONTEXT_RACE" ]]; then
   endpoint=original
-  if [[ "$DOCKER_CONTEXT" != default &&
-    "$(cat "${DOCKER_CONFIG:-/nonexistent}/snapshot" 2>/dev/null)" != endpoint-and-tls &&
+  if [[ "$DOCKER_HOST" != unix:///proc/*/fd/* &&
     -e "$TMPDIR/rebound" ]]; then endpoint=wrong; fi
   if [[ "$1" == info ]]; then
     touch "$TMPDIR/rebound"
@@ -52,9 +59,10 @@ fi
 if [[ "$1" == compose && " $* " == *" config --images "* && -n "$CONTEXT_RACE" ]]; then
   echo local-fixture-image
 fi
+if [[ "$1 $2" == 'ps --all' && "$SWITCH_ENGINE" == after-list ]]; then touch "$TMPDIR/listed"; fi
 if [[ "$1" == info && "$*" == *'{{.ID}}'* ]]; then
   if [[ -n "$SWITCH_ENGINE" ]]; then
-    if [[ -e "$TMPDIR/engine-checked" ]]; then
+    if [[ -e "$TMPDIR/engine-checked" && ( "$SWITCH_ENGINE" != after-list || -e "$TMPDIR/listed" ) ]]; then
       [[ "$SWITCH_ENGINE" != unavailable ]] || exit 1
       echo rebound-engine
       exit 0
@@ -88,7 +96,9 @@ exit 0
                     'DOCKER_LOG': str(self.log), 'EXISTING_PROJECT': '', 'GATE_STARTUP': 'false', 'ENGINE_ID': 'original-engine', 'FAILED_LIST': '',
                     'EXISTING_VOLUME': '', 'XDG_CACHE_HOME': str(self.scratch / 'cache'),
                     'CONTEXT_RACE': '', 'DOCKER_HOST': '', 'DOCKER_CONTEXT': '',
-                    'KILL_AFTER_IMPORT': '', 'SWITCH_ENGINE': '',
+                    'KILL_AFTER_PIN': '', 'SWITCH_ENGINE': '',
+                    'FIXTURE_ENDPOINT': f'unix://{self.scratch / "engine.sock"}',
+                    'FIXTURE_CALLER_CONFIG': str(self.scratch / 'docker-config'),
                     'DOCKER_CONFIG': str(self.scratch / 'docker-config')}
 
     def state_env(self, name):
@@ -218,16 +228,37 @@ exit 0
             with self.subTest(explicit=explicit):
                 (self.scratch / 'rebound').unlink(missing_ok=True)
                 (self.scratch / 'inspected-original').unlink(missing_ok=True)
+                self.log.write_text('')
                 result = self.run_demo('a', '--keep', CONTEXT_RACE='yes', SELECTED_CONTEXT='named',
                                        DOCKER_CONTEXT=explicit)
                 self.assertEqual(result.returncode, 42, result.stderr)
                 self.assertTrue((self.scratch / 'inspected-original').is_file())
                 self.assertFalse((self.scratch / 'queried-wrong').exists())
+                self.assertEqual(self.log.read_text().count('ps --all --quiet'), 10)
+                self.assertFalse((self.scratch / 'a/odp-demo/run').exists())
+
+    def test_failed_keep_retains_recovery_when_the_daemon_identity_changes(self):
+        for index, (selected, explicit) in enumerate([('default', ''), ('named', ''), ('named', 'named')]):
+            with self.subTest(selected=selected, explicit=explicit):
+                for marker in ('engine-checked', 'listed', 'rebound', 'queried-wrong'):
+                    (self.scratch / marker).unlink(missing_ok=True)
+                state = f'failed-keep-{index}'
+                result = self.run_demo(state, '--keep', CONTEXT_RACE='yes', SWITCH_ENGINE='after-list',
+                                       SELECTED_CONTEXT=selected, DOCKER_CONTEXT=explicit)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('same Docker daemon', result.stderr)
+                self.assertTrue((self.scratch / 'listed').exists())
+                self.assertFalse((self.scratch / 'queried-wrong').exists())
+                self.assertTrue((self.scratch / state / 'odp-demo/run').is_file())
+                self.assertEqual(len(list(self.scratch.glob('odp-two-homes.*'))), 1)
+                retry = self.run_demo(state, '--stop', SELECTED_CONTEXT=selected, DOCKER_CONTEXT=explicit)
+                self.assertEqual(retry.returncode, 0, retry.stderr)
+                self.assertFalse(list(self.scratch.glob('odp-two-homes.*')))
 
     def test_keep_and_stop_preserve_unowned_snapshot_path(self):
         token = 0
         for context in ('default', 'named'):
-            for kind in ('file', 'symlink', 'directory'):
+            for kind in ('file', 'symlink', 'directory', 'marker-collision', 'read-only'):
                 for option in ('--keep', '--stop'):
                     with self.subTest(context=context, kind=kind, option=option):
                         name = f'{context}-{kind}-{option}'
@@ -237,9 +268,16 @@ exit 0
                         path = self.scratch / name / 'odp-demo/docker-connection'
                         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
                         target = path
-                        if kind == 'directory':
+                        if kind in ('directory', 'marker-collision', 'read-only'):
                             path.mkdir(mode=0o700)
                             target = path / 'config.json'
+                            if kind != 'directory':
+                                (path / 'owned').touch()
+                                (path / 'config').mkdir()
+                                target = path / 'config/config.json'
+                            if kind == 'read-only':
+                                path.chmod(0o500)
+                                self.addCleanup(path.chmod, 0o700)
                         elif kind == 'symlink':
                             target = path.parent / 'original'
                             path.symlink_to(target)
@@ -247,12 +285,12 @@ exit 0
                         engine = '' if option == '--keep' else 'original-engine'
                         result = self.run_demo(name, option, SELECTED_CONTEXT=context,
                                                DOCKER_CONFIG=str(path), ENGINE_ID=engine)
-                        self.assertEqual(result.returncode, int(context == 'named' or option == '--keep'),
+                        self.assertEqual(result.returncode, int(option == '--keep'),
                                          result.stderr)
                         self.assertEqual(target.read_text(), 'caller data')
                         self.assertEqual(path.is_symlink(), kind == 'symlink')
 
-    def test_stop_reaps_interrupted_snapshot_without_a_run_record(self):
+    def test_interruption_after_pin_leaves_no_docker_configuration_copy(self):
         caller_config = Path(self.env['DOCKER_CONFIG'])
         caller_config.mkdir()
         (caller_config / 'config.json').write_text('{"fixture":true}')
@@ -260,19 +298,17 @@ exit 0
             with self.subTest(explicit=explicit):
                 state = self.scratch / 'a/odp-demo'
                 result = self.run_demo('a', '--keep', SELECTED_CONTEXT='named', DOCKER_CONTEXT=explicit,
-                                       KILL_AFTER_IMPORT='yes')
+                                       KILL_AFTER_PIN='yes')
                 self.assertEqual(result.returncode, -9, result.stderr)
-                snapshot = state / 'docker-connection/config'
-                self.assertEqual((snapshot / 'snapshot').read_text(), 'endpoint-and-tls')
-                self.assertFalse((snapshot / 'config.json').exists())
-                self.assertFalse((state / 'run').exists())
+                self.assertEqual(list(state.iterdir()), [])
                 unrelated = state / 'unrelated'
                 unrelated.touch()
                 result = self.run_demo('a', '--stop')
                 self.assertIn('No kept demo', result.stderr)
-                self.assertFalse(snapshot.parent.exists())
+                self.assertEqual(list(state.iterdir()), [unrelated])
                 self.assertTrue(unrelated.is_file())
                 self.assertEqual((caller_config / 'config.json').read_text(), '{"fixture":true}')
+                unrelated.unlink()
 
     def test_allocator_excludes_compose_dotenv_claims(self):
         if not shutil.which('docker') or subprocess.run(
@@ -310,27 +346,35 @@ printf '%s\\n' "$home_port" "${app_ports[cherry-seed]}" "${api_ports[cherry-seed
         for look in ('CS_LOOK=meadow # comment', 'CS_LOOK="meadow"', 'CS_LOOK=meadow',
                      'export CS_LOOK=meadow', 'CS_LOOK: meadow', '  CS_LOOK = meadow  '):
             with self.subTest(look=look):
-                settings.write_bytes(f"{look}\r\nCS_APP_PORT='3000'\r\nCS_API_PORT=54321\r\nCS_HOME_PORT=9443\r\n".encode())
+                settings.write_bytes(f"POSTGRES_PASSWORD=local-test\r\nJWT_SECRET=local-test\r\nCS_WITH_HOME=true\r\n{look}\r\nCS_APP_PORT='3000'\r\nCS_API_PORT=54321\r\nCS_HOME_PORT=9443\r\n".encode())
                 result = subprocess.run(['bash', '-c', command, 'bash', ROOT, self.scratch],
                                         capture_output=True, text=True, env=env, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), ['9444', '3001', '54322'])
                 shutil.rmtree(self.scratch / 'generated')
                 shutil.rmtree(self.scratch / 'partners')
-        settings.write_text('CS_APP_PORT=3000\nCS_API_PORT=54321\n')
-        result = subprocess.run(['bash', '-c', command, 'bash', ROOT, self.scratch],
-                                capture_output=True, text=True, env=env, timeout=15)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ['9443', '3001', '54322'])
-        valid = {'CS_APP_PORT': '3000', 'CS_API_PORT': '54321', 'CS_HOME_PORT': '9443'}
-        for key in valid:
-            with self.subTest(invalid=key):
-                settings.write_text(''.join(f'{name}={value if name != key else ""}\n'
-                                            for name, value in valid.items()))
+        base = 'POSTGRES_PASSWORD=local-test\nJWT_SECRET=local-test\nCS_APP_PORT=3000\nCS_API_PORT=54321\n'
+        for home, port, expected in (
+                ('false', '', '9443'), ('false', 'CS_HOME_PORT=\n', '9443'),
+                ('false', 'CS_HOME_PORT=9443\n', '9443'),
+                ('true', '', '9444'), ('true', 'CS_HOME_PORT=\n', '9444')):
+            with self.subTest(home=home, port=port):
+                settings.write_text(f'{base}CS_WITH_HOME={home}\n{port}')
+                result = subprocess.run(['bash', '-c', command, 'bash', ROOT, self.scratch],
+                                        capture_output=True, text=True, env=env, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [expected, '3001', '54322'])
+                shutil.rmtree(self.scratch / 'generated')
+                shutil.rmtree(self.scratch / 'partners')
+        for invalid in ('CS_APP_PORT=\n', 'CS_API_PORT=\n',
+                        'CS_WITH_HOME=true\nCS_HOME_PORT=bogus\n', "SYNTHETIC='unclosed-secret"):
+            with self.subTest(invalid=invalid):
+                settings.write_text(base + invalid)
                 result = subprocess.run(['bash', '-c', command, 'bash', ROOT, self.scratch],
                                         capture_output=True, text=True, env=env, timeout=15)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn(f'{key} must be a port', result.stderr)
+                self.assertIn('standalone Cherry Seed', result.stderr)
+                self.assertNotIn('unclosed-secret', result.stderr)
 
     def test_stop_uses_the_validated_connection_after_context_changes(self):
         for index, (selected, explicit) in enumerate([('default', ''), ('named', ''), ('named', 'named')]):
@@ -348,9 +392,38 @@ printf '%s\\n' "$home_port" "${app_ports[cherry-seed]}" "${api_ports[cherry-seed
                 self.assertFalse(work.exists())
                 self.assertFalse((record.parent / 'docker-connection').exists())
 
-    def test_stop_retains_record_when_context_snapshot_fails(self):
+    def test_pinned_socket_survives_transient_path_replacement(self):
+        alias = self.scratch / 'current.sock'
+        original = self.scratch / 'engine.sock'
+        wrong = self.scratch / 'wrong.sock'
+        alias.symlink_to(original)
+        with socket.socket(socket.AF_UNIX) as other:
+            other.bind(str(wrong))
+            other.listen()
+            # Probe the actual pinned path while the original name points away.
+            # An endpoint resolved for each request would reach the other socket.
+            result = subprocess.run(
+                ['python3', ROOT / 'demo/pin-docker.py', '-c', 'python3 - "$@"', 'probe',
+                 alias, wrong, original],
+                input="""import os, socket, sys
+from pathlib import Path
+alias, wrong, original = map(Path, sys.argv[1:])
+for target in (wrong, original):
+    alias.unlink()
+    alias.symlink_to(target)
+    with socket.socket(socket.AF_UNIX) as client:
+        client.connect(os.environ['DOCKER_HOST'].removeprefix('unix://'))
+""",
+                env={**self.env, 'FIXTURE_ENDPOINT_OVERRIDE': f'unix://{alias}'},
+                text=True, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            other.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                other.accept()
+
+    def test_stop_retains_record_when_socket_cannot_be_pinned(self):
         record, _, work = self.make_record('a', 'abc000000001')
-        result = self.run_demo('a', '--stop', SELECTED_CONTEXT='named', IMPORT_STATUS='1')
+        result = self.run_demo('a', '--stop', SELECTED_CONTEXT='named', FIXTURE_ENDPOINT_OVERRIDE='tcp://localhost:2375')
         self.assertEqual(result.returncode, 1)
         self.assertIn('Could not pin', result.stderr)
         self.assertTrue(record.is_file())

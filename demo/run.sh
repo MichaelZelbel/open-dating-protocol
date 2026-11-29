@@ -12,6 +12,11 @@ if [[ $# -gt 1 || "$keep" == bad ]]; then
   echo 'Usage: bash demo/run.sh [--keep | --stop]' >&2
   exit 2
 fi
+if [[ "$keep" == true || "$stop" == true ]] && [[ "${ODP_DEMO_PINNED_PID:-}" != "$BASHPID" ]]; then
+  exec python3 "$(dirname -- "${BASH_SOURCE[0]}")/pin-docker.py" "$0" "$@"
+fi
+unset ODP_DEMO_PINNED_PID
+
 # Ports another Cherry Seed instance of this person has claimed; a kept instance never takes one of them.
 user_state="${XDG_STATE_HOME:-$HOME/.local/state}"
 
@@ -102,51 +107,11 @@ check_docker_engine() {
   fi
 }
 
-reap_docker_connection() {
-  if [[ -d "$connection_dir" && ! -L "$connection_dir" && -O "$connection_dir" &&
-    -f "$connection_dir/owned" && ! -L "$connection_dir/owned" ]]; then
-    # Keep the ownership marker until all context material is gone.
-    rm -rf -- "$connection_dir/config" &&
-      rm -- "$connection_dir/owned" &&
-      rmdir -- "$connection_dir"
-  fi
-}
-
-pin_docker_connection() {
-  local context config snapshot
-  context="$(docker context show)" && [[ -n "$context" ]] || return 1
-  if [[ "$context" != default ]]; then
-    canonical_path config -m -- "${DOCKER_CONFIG:-$HOME/.docker}" || return 1
-    snapshot="$connection_dir/config"
-    (umask 077; mkdir -- "$connection_dir" &&
-      : > "$connection_dir/owned" && mkdir -- "$snapshot") || return 1
-    docker context export "$context" - |
-      DOCKER_CONFIG="$snapshot" docker context import "$context" - >/dev/null || return 1
-    # Registry settings and CLI plugins stay in the caller's config.
-    if [[ -f "$config/config.json" ]]; then
-      ln -s -- "$config/config.json" "$snapshot/config.json" || return 1
-    fi
-    if [[ -d "$config/cli-plugins" ]]; then
-      ln -s -- "$config/cli-plugins" "$snapshot/cli-plugins" || return 1
-    fi
-    unset DOCKER_HOST
-    export DOCKER_CONFIG="$snapshot"
-  fi
-  export DOCKER_CONTEXT="$context"
-}
-
-cleanup_docker_connection() {
-  local code="$1"
-  if [[ -n "$connection_dir" ]]; then reap_docker_connection || code=1; fi
-  exit "$code"
-}
-
 remove_run() {
   remove_projects && rm -rf -- "$work" || return 1
   if [[ "$keep" == true || "$stop" == true ]]; then rm -f -- "$keep_record"; fi
 }
 
-connection_dir=
 if [[ "$keep" == true || "$stop" == true ]]; then
   for tool in flock realpath stat; do
     command -v "$tool" >/dev/null || { echo "Keeping or stopping the demo requires $tool." >&2; exit 1; }
@@ -156,9 +121,7 @@ if [[ "$keep" == true || "$stop" == true ]]; then
   private_directory "$keep_dir"
   # Lock the directory inode, which remains in place across starts and stops.
   exec {state_lock}<"$keep_dir"
-  flock --exclusive "$state_lock"
-  connection_dir="$keep_dir/docker-connection"
-  reap_docker_connection
+  flock --exclusive --wait 1800 "$state_lock"
   keep_record="$keep_dir/run"
   if [[ "$stop" == true ]]; then
     if read_keep_record "$keep_record" "$user_state"; then
@@ -177,11 +140,6 @@ if [[ "$keep" == true || "$stop" == true ]]; then
       exit 1
     }
   fi
-  trap 'cleanup_docker_connection "$?"' EXIT
-  pin_docker_connection || {
-    echo 'Could not pin the selected Docker connection.' >&2
-    exit 1
-  }
   if [[ "$stop" == true ]]; then
     remove_run || { echo 'The kept demo could not be removed completely; run --stop again.' >&2; exit 1; }
     exit 0
@@ -192,7 +150,7 @@ cleanup() {
   local code=$? pid
   trap - EXIT
   for pid in "${instance_pids[@]}"; do wait "$pid" || true; done
-  if [[ "$code" == 0 && "$kept_ready" == true ]]; then cleanup_docker_connection 0; fi
+  if [[ "$code" == 0 && "$kept_ready" == true ]]; then exit 0; fi
   if [[ "$provisioning" == true ]]; then
     if [[ "$cleanup_failed" == false ]]; then remove_run || code=1; fi
   else
@@ -205,7 +163,7 @@ cleanup() {
       fi
     fi
   fi
-  cleanup_docker_connection "$code"
+  exit "$code"
 }
 instance_pids=()
 kept_ready=false cleanup_failed=false provisioning=false work_acquired=false scratch_record=
@@ -478,28 +436,38 @@ take_port() {
 }
 
 standalone_ports() (
-  unset CS_APP_PORT CS_API_PORT CS_HOME_PORT
-  # Render only the claims so unrelated settings and secrets stay out of the projection.
-  model="$(docker compose --project-name odp-port-claims --env-file "$1" --file - config --format json <<'YAML'
+  unset CS_APP_PORT CS_API_PORT CS_HOME_PORT CS_WITH_HOME
+  local selection model
+  local -a compose=(docker compose --project-name odp-port-claims --env-file "$1")
+  local -a profiles=()
+  # Use Compose to parse the saved home flag, then read actual publications
+  # from the standalone model, including Compose defaults and active profiles.
+  if ! selection="$("${compose[@]}" --file - config --format json 2>/dev/null <<'YAML'
 services:
   claims:
     image: scratch
     environment:
-      - CS_APP_PORT
-      - CS_API_PORT
-      - CS_HOME_PORT
+      CS_WITH_HOME: ${CS_WITH_HOME:-false}
 YAML
-)" || return 1
-  node --input-type=module -e '
-    import { readFileSync } from "node:fs"
-    import { pathToFileURL } from "node:url"
-    const { validatePort } = await import(pathToFileURL(process.argv[2]))
-    const { CS_APP_PORT, CS_API_PORT, CS_HOME_PORT } =
-      JSON.parse(readFileSync(0, "utf8")).services.claims.environment
-    const ports = [validatePort(CS_APP_PORT, "CS_APP_PORT"), validatePort(CS_API_PORT, "CS_API_PORT")]
-    if (CS_HOME_PORT != null) ports.push(validatePort(CS_HOME_PORT, "CS_HOME_PORT"))
-    console.log(ports.join("\n"))
-  ' - "$seed/lib.mjs" <<< "$model"
+)" ||
+    ! selection="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(0)).services.claims.environment.CS_WITH_HOME)' <<< "$selection" 2>/dev/null)"; then
+    echo 'Could not parse standalone Cherry Seed settings.' >&2
+    return 1
+  fi
+  if [[ "$selection" == true ]]; then profiles=(--profile home); fi
+  if ! model="$(CS_STATE_DIR="${1%/*}" "${compose[@]}" "${profiles[@]}" --file "$seed/compose.yaml" config --format json 2>/dev/null)"; then
+    echo 'Could not render standalone Cherry Seed publications. Check the saved instance settings.' >&2
+    return 1
+  fi
+  if ! node -e '
+    const { services } = JSON.parse(require("fs").readFileSync(0))
+    const ports = Object.values(services).flatMap(service => service.ports ?? [])
+    if (ports.some(({ published }) => !/^[0-9]+$/.test(published))) process.exit(1)
+    console.log(ports.map(({ published }) => published).join("\n"))
+  ' <<< "$model" 2>/dev/null; then
+    echo 'Expected fixed standalone Cherry Seed publications.' >&2
+    return 1
+  fi
 )
 
 configure_kept() {
@@ -532,14 +500,13 @@ configure_kept() {
 }
 
 kept_home_logs() {
-  "${kept_home[@]}" logs --tail 40 home pds >&2 || true
+  "${kept_home[@]}" logs --tail 40 home pds plc pg-tcp-ready >&2 || true
 }
 
 start_kept_home() {
   local diagnostic
   echo 'Starting the shared home...'
-  if ! { "${kept_home[@]}" up --detach --wait pg &&
-    "${kept_home[@]}" up --detach --wait --wait-timeout 900 home; }; then
+  if ! "${kept_home[@]}" up --detach --wait --wait-timeout 900 home; then
     echo 'The shared home did not become ready.' >&2
     kept_home_logs
     return 1
@@ -592,7 +559,7 @@ if [[ "$keep" == true ]]; then
   publication_dir="/tmp/odp-demo-ports-$(id -u)"
   private_directory "$publication_dir"
   exec {publication_lock}<"$publication_dir"
-  flock --exclusive "$publication_lock"
+  flock --exclusive --wait 1800 "$publication_lock"
 
   declare -A app_ports api_ports
   rejected_ports=()

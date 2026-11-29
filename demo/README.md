@@ -31,8 +31,9 @@ bash demo/run.sh --keep   # runs the whole demo, removes the lab, then starts th
 bash demo/run.sh --stop   # removes every container, network, volume and temporary file of the kept demo
 ```
 
-Keeping and stopping a demo on Linux or WSL requires Bash, `flock` (util-linux), and `realpath` and `stat`
-(GNU coreutils). To run two demos at once, give each a separate state root. They can share the same
+Keeping and stopping a demo on Linux or WSL requires Bash, Python 3.9 or later,
+`flock` (util-linux), `realpath` and `stat` (GNU coreutils), and a local Unix-socket Docker
+endpoint (the default endpoint or a named context). To run two demos at once, give each a separate state root. They can share the same
 `TMPDIR`. Run the two starts in separate terminals.
 
 ```bash
@@ -48,10 +49,17 @@ XDG_STATE_HOME="$HOME/.local/state/demo-a" bash demo/run.sh --stop
 XDG_STATE_HOME="$HOME/.local/state/demo-b" bash demo/run.sh --stop
 ```
 
-The ownership record lives under `odp-demo/` in that state root. Teardown checks the Docker
-daemon identity before and after removing resources. If cleanup fails, run `--stop` again.
-If a start was interrupted before creating its run record, `--stop` clears any owned Docker
-context snapshot before reporting that there is no kept demo.
+The ownership record lives under `odp-demo/` in that state root. Each invocation pins
+the selected Unix socket and teardown checks the Docker daemon identity before and after
+removing resources. If cleanup fails, select the original daemon and run `--stop` again.
+
+An interrupted earlier launcher may have left
+`${XDG_STATE_HOME:-$HOME/.local/state}/odp-demo/docker-connection`, with or without an `owned` file.
+The current launcher leaves that path alone. If you confirm it was created by the earlier
+launcher (check the affected state root and that its `config` contains the imported demo
+context rather than your original Docker configuration), wait for any active launcher using that state root to exit, then move the whole directory to
+a private location under a new name before retrying with the original state root and daemon. It may contain Docker TLS material. Preserve the
+`run` file so the current launcher can still identify the kept resources.
 If an earlier development revision (for example `3f1eda9`) started the demo or left cleanup pending
 with a three-field ownership record, run `bash demo/run.sh --stop` from that starting revision with
 the original `XDG_STATE_HOME` and Docker daemon before starting a demo on this revision.
@@ -66,4 +74,4 @@ To check concurrent startup and independent teardown on a local Docker daemon, r
 `python3 tests/demo_keep_docker.py` from the checkout root. Add `--late-binds` to inject port collisions
 during publication or `--negative` to check when startup gives up. The fault tests use the
 `node:22-bookworm` image to supply a competing publisher. Use `--default` to check the scripted
-journey and its exit cleanup or `--tcp-readiness` to check the kept database's Compose health probe.
+journey and its exit cleanup or `--tcp-readiness` to verify the socket health probe and the separate TCP startup gate for PLC.
