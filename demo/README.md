@@ -55,11 +55,8 @@ removing resources. If cleanup fails, select the original daemon and run `--stop
 
 An interrupted earlier launcher may have left
 `${XDG_STATE_HOME:-$HOME/.local/state}/odp-demo/docker-connection`, with or without an `owned` file.
-The current launcher leaves that path alone. If you confirm it was created by the earlier
-launcher (check the affected state root and that its `config` contains the imported demo
-context rather than your original Docker configuration), wait for any active launcher using that state root to exit, then move the whole directory to
-a private location under a new name before retrying with the original state root and daemon. It may contain Docker TLS material. Preserve the
-`run` file so the current launcher can still identify the kept resources.
+The current launcher leaves that path alone. Preserve the `run` file and select the
+original Docker daemon when retrying `--stop`.
 If an earlier development revision (for example `3f1eda9`) started the demo or left cleanup pending
 with a three-field ownership record, run `bash demo/run.sh --stop` from that starting revision with
 the original `XDG_STATE_HOME` and Docker daemon before starting a demo on this revision.

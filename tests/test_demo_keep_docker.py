@@ -103,14 +103,18 @@ class DemoKeepDockerTests(unittest.TestCase):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
                 config = {'services': {
                     'pg': {'healthcheck': {'test': ['CMD', 'pg_isready', '-U', 'plc', '-d', 'plc']},
-                           'environment': {}, 'image': 'postgres'},
+                           'environment': {'POSTGRES_USER': 'plc', 'POSTGRES_DB': 'plc'}, 'image': 'postgres'},
                     'pg-tcp-ready': {'depends_on': {'pg': {'condition': 'service_healthy'}},
                                      'entrypoint': ['sh', '-ec', 'exec "$@"', 'gate'],
-                                     'command': ['pg_isready', '-h', 'pg', '-p', '5432']},
-                    'plc': {'depends_on': {'pg-tcp-ready': {'condition': 'service_completed_successfully'}}},
+                                     'command': ['pg_isready', '-h', 'pg', '-p', '5432', '-U', 'plc', '-d', 'plc']},
+                    'plc': {'depends_on': {'pg-tcp-ready': {'condition': 'service_completed_successfully'}},
+                            'environment': dict.fromkeys(('DB_CREDS_JSON', 'DB_MIGRATE_CREDS_JSON'),
+                                json.dumps(dict(host='pg', port='5432', username='plc', database='plc')))},
                 }}
                 checks = [subprocess.CompletedProcess([], code, 'probe output', 'exec diagnostic')
-                          for code in (0, status, 0)]
+                          for code in (0, status)]
+                checks.extend([subprocess.CompletedProcess([], 1, '', 'PostgreSQL did not accept TCP connections for PLC.'),
+                               subprocess.CompletedProcess([], 0)])
                 with (patch.object(driver.subprocess, 'check_output', return_value=json.dumps(config)),
                       patch.object(driver.subprocess, 'run', side_effect=checks),
                       patch.object(driver, 'docker', return_value='') as docker,

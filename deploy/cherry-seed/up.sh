@@ -82,7 +82,8 @@ state_dir="$("${lib[@]}" init --name "$name" \
   $([[ "$no_confirm" == true ]] && echo --no-email-confirm) \
   $([[ "$with_home" == true ]] && echo --with-home))"
 env_file="$state_dir/instance.env"
-setting() { sed -n "s/^$1='\(.*\)'$/\1/p" "$env_file"; }
+source "$here/standalone-compose.sh"
+setting() { standalone_setting "$env_file" "$1"; }
 
 export CS_STATE_DIR="$state_dir"
 export CS_APP_IMAGE_TAG
@@ -92,14 +93,12 @@ if trees="$(git -C "$repo" rev-parse HEAD:apps/cherry-seed HEAD:deploy/cherry-se
 else
   CS_APP_IMAGE_TAG=local
 fi
-compose=(docker compose --progress quiet --project-name "$project" --file "$here/compose.yaml" --env-file "$env_file")
-profiles=()
-if [[ "$with_home" == true && "$(setting CS_WITH_HOME)" != true ]]; then
+standalone_compose "$here" "$env_file"
+if [[ "$with_home" == true && "$saved_home" != true ]]; then
   echo "Instance \"$name\" was made without a home; remove it with down.sh first." >&2
   exit 1
 fi
-if [[ "$(setting CS_WITH_HOME)" == true ]]; then
-  profiles=(--profile home)
+if [[ "$saved_home" == true ]]; then
   export CS_CHECK_DIAGNOSTICS=true
   # The lab names only exist on the internal network; the gateway answers https there on 8443.
   export CS_FUNCTIONS_SUPABASE_URL=https://supabase.test:8443
@@ -107,14 +106,14 @@ else
   export CS_CHECK_DIAGNOSTICS=false
 fi
 
-if [[ -n "$("${compose[@]}" "${profiles[@]}" ps --quiet 2>/dev/null)" ]]; then
+if [[ -n "$("${compose[@]}" ps --quiet 2>/dev/null)" ]]; then
   echo "Instance \"$name\" is already running. Stop it with: bash deploy/cherry-seed/down.sh --name \"$name\"" >&2
   exit 1
 fi
 
 api_port="$(setting CS_API_PORT)"
 app_port="$(setting CS_APP_PORT)"
-for published in "$api_port" "$app_port" $([[ "$(setting CS_WITH_HOME)" == true ]] && setting CS_HOME_PORT); do
+for published in "$api_port" "$app_port" $([[ "$saved_home" == true ]] && setting CS_HOME_PORT); do
   if [[ "$(free_port "$published")" != "$published" ]]; then
     echo "Port $published is taken; choose another with --port or --api-port." >&2
     exit 1
@@ -139,36 +138,36 @@ fi
 
 fail_closed() {
   echo "$1 Stopping the instance." >&2
-  "${compose[@]}" "${profiles[@]}" down --remove-orphans >/dev/null 2>&1 || true
+  "${compose[@]}" down --remove-orphans >/dev/null 2>&1 || true
   exit 1
 }
 
 echo "Building images for \"$name\"..."
-if [[ "$(setting CS_WITH_HOME)" == true ]] && ! docker image inspect odp-plc-lab:29f1a70 >/dev/null 2>&1; then
+if [[ "$saved_home" == true ]] && ! docker image inspect odp-plc-lab:29f1a70 >/dev/null 2>&1; then
   docker build --quiet --tag odp-plc-lab:29f1a70 --file packages/server/Dockerfile \
     'https://github.com/did-method-plc/did-method-plc.git#29f1a70ee9f6f80a25946cac103b2f745e371334' >/dev/null
 fi
-if [[ "$(setting CS_WITH_HOME)" == true ]]; then
+if [[ "$saved_home" == true ]]; then
   bash "$repo/deploy/pds-patched/build.sh" >/dev/null
 fi
-"${compose[@]}" "${profiles[@]}" build >/dev/null
-"${compose[@]}" "${profiles[@]}" up --no-start >/dev/null
+"${compose[@]}" build >/dev/null
+"${compose[@]}" up --no-start >/dev/null
 [[ "$(docker network inspect --format '{{.Internal}}' "${project}_internal")" == true ]] ||
   fail_closed 'The internal network is not isolated from the outside.'
 
-if [[ "$(setting CS_WITH_HOME)" == true ]]; then
+if [[ "$saved_home" == true ]]; then
   # The functions need the home's admission Space, which exists once the home has started.
   echo 'Starting the home...'
-  "${compose[@]}" "${profiles[@]}" up --detach --wait --wait-timeout 600 home >/dev/null ||
+  "${compose[@]}" up --detach --wait --wait-timeout 600 home >/dev/null ||
     fail_closed 'The home did not become ready.'
-  space_uri="$("${compose[@]}" "${profiles[@]}" exec -T home cat /home-data/space.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).spaceUri')"
+  space_uri="$("${compose[@]}" exec -T home cat /home-data/space.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).spaceUri')"
   "${lib[@]}" home-settings "$state_dir" "$space_uri"
   # home-settings changed what the functions are configured with; recreate them now, not during the final wait.
-  "${compose[@]}" "${profiles[@]}" up --no-start >/dev/null
+  "${compose[@]}" up --no-start >/dev/null
 fi
 
 echo "Starting \"$name\"..."
-"${compose[@]}" "${profiles[@]}" up --detach --wait --wait-timeout 600 >/dev/null ||
+"${compose[@]}" up --detach --wait --wait-timeout 600 >/dev/null ||
   fail_closed 'The instance did not become ready.'
 
 # The functions download their modules on first use, which needs the `warm` network; once each has loaded
@@ -185,7 +184,7 @@ for function_name in odp-bind odp-managed; do
     }
     process.exit(1)" "$api_port" "$function_name" || fail_closed "The function $function_name did not load."
 done
-docker network disconnect "${project}_warm" "$("${compose[@]}" "${profiles[@]}" ps --quiet functions)" ||
+docker network disconnect "${project}_warm" "$("${compose[@]}" ps --quiet functions)" ||
   fail_closed 'The functions could not be cut off from the outside network.'
 
 echo "Cherry Seed \"$name\" is ready."

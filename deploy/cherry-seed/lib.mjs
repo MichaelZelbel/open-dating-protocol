@@ -100,10 +100,13 @@ export function generateInstance({ name, slug, appId, appPort, apiPort, homePort
   return values
 }
 
+// An odd run of trailing backslashes escapes the closing quote in Compose's dotenv reader.
+const escapesEnvQuote = /(?:^|[^\\])\\(?:\\\\)*$/
+
 /** Compose env-file text. Values are single-quoted, so JSON and punctuation stay literal. */
 export function renderEnv(values) {
   for (const [key, value] of Object.entries(values)) {
-    if (!/^[A-Z][A-Z0-9_]*$/.test(key) || /['\n\r]/.test(value)) throw new Error(`Setting ${key} cannot be written to an env file`)
+    if (!/^[A-Z][A-Z0-9_]*$/.test(key) || /['\n\r]/.test(value) || escapesEnvQuote.test(value)) throw new Error(`Setting ${key} cannot be written to an env file`)
   }
   return `${Object.entries(values).map(([key, value]) => `${key}='${value}'`).join('\n')}\n`
 }
@@ -112,7 +115,7 @@ export function parseEnv(text) {
   return Object.fromEntries(
     text.split(/\r?\n/).filter((line) => line.trim() && !/^\s*#/.test(line)).map((line) => {
       const match = /^([A-Z][A-Z0-9_]*)='(.*)'$/s.exec(line)
-      if (!match) throw new Error('The instance env file is not in the expected format')
+      if (!match || escapesEnvQuote.test(match[2])) throw new Error('The instance env file is not in the expected format')
       return [match[1], match[2]]
     }),
   )
@@ -146,10 +149,11 @@ export function sharedHomeSettings(values, { slug, port, spaceUri }) {
 
 /** Creates the 0700 state directory and the 0600 env file; never replaces an existing env file. */
 export function writeInstance(dir, values) {
+  const settings = renderEnv(values)
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   fs.chmodSync(dir, 0o700)
   const file = path.join(dir, 'instance.env')
-  fs.writeFileSync(file, renderEnv(values), { mode: 0o600, flag: 'wx' })
+  fs.writeFileSync(file, settings, { mode: 0o600, flag: 'wx' })
   return file
 }
 
@@ -233,14 +237,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const appPort = validatePort(values.CS_APP_PORT, 'CS_APP_PORT')
       const apiPort = validatePort(values.CS_API_PORT, 'CS_API_PORT')
       const homePort = values.CS_HOME_PORT === undefined ? undefined : validatePort(values.CS_HOME_PORT, 'CS_HOME_PORT')
-      if (format === 'ports') console.log([appPort, apiPort, homePort].filter(Number.isInteger).join('\n'))
-      else {
-        const { CS_NAME: name, CS_APP_URL: appUrl, CS_API_URL: apiUrl } = values
-        if (!appUrl || !apiUrl) throw new Error('The instance env file is missing an endpoint URL')
-        if (format === 'app-url') console.log(appUrl)
-        else if (format === undefined) console.log(JSON.stringify({ name, appUrl, apiUrl, appPort, apiPort, homePort }))
-        else throw new Error(`Unknown endpoint format: ${format}`)
-      }
+      const { CS_NAME: name, CS_APP_URL: appUrl, CS_API_URL: apiUrl } = values
+      if (!appUrl || !apiUrl) throw new Error('The instance env file is missing an endpoint URL')
+      if (format === 'app-url') console.log(appUrl)
+      else if (format === undefined) console.log(JSON.stringify({ name, appUrl, apiUrl, appPort, apiPort, homePort }))
+      else throw new Error(`Unknown endpoint format: ${format}`)
       process.exit(0)
     }
     if (process.argv[2] === 'home-settings') {

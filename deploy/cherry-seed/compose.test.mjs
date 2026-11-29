@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
-import { generateInstance } from './lib.mjs'
+import { generateInstance, readInstance } from './lib.mjs'
 
 const lines = fs.readFileSync(new URL('./compose.yaml', import.meta.url), 'utf8').split('\n').filter((line) => !line.trim().startsWith('#'))
 // Built here, from pinned sources: the app and migrator from their Dockerfiles (base images by digest), the
@@ -48,6 +50,37 @@ test('every published port is bound to 127.0.0.1', () => {
   assert.equal(ports.length, 3)
   for (const port of ports) assert.match(port, /^127\.0\.0\.1:/, port)
   assert.ok(ports.includes('127.0.0.1:${CS_HOME_PORT:-9443}:${CS_HOME_PORT:-9443}/tcp'))
+})
+
+test('generated instance names respect the closing quote in Compose dotenv files', () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-dotenv-'))
+  try {
+    const env = { PATH: process.env.PATH, XDG_STATE_HOME: scratch }
+    const init = (name) => spawnSync(process.execPath,
+      ['lib.mjs', 'init', '--name', name, '--port', '3000', '--api-port', '54321'],
+      { cwd: import.meta.dirname, env, encoding: 'utf8', timeout: 10_000 })
+    const bad = init('Invalid\\')
+    assert.equal(bad.status, 1, bad.stderr)
+    assert.match(bad.stderr, /Setting CS_NAME cannot be written/)
+    assert.equal(fs.existsSync(path.join(scratch, 'cherry-seed', 'invalid')), false)
+    const name = 'Valid\\Name\\\\'
+    const good = init(name)
+    assert.equal(good.status, 0, good.stderr)
+    const dir = good.stdout.trim()
+    const file = path.join(dir, 'instance.env')
+    const render = () => spawnSync('docker',
+      ['compose', '--env-file', file, '-f', 'compose.yaml', 'config', '--environment'],
+      { cwd: import.meta.dirname, env: { ...env, CS_STATE_DIR: dir }, encoding: 'utf8', timeout: 10_000 })
+    assert.equal(readInstance(dir).CS_NAME, name)
+    const rendered = render()
+    assert.equal(rendered.status, 0, rendered.stderr)
+    assert.ok(rendered.stdout.split('\n').includes('CS_NAME=' + name))
+    fs.appendFileSync(file, "CS_NAME='Invalid\\'\n")
+    assert.throws(() => readInstance(dir), /expected format/)
+    assert.equal(render().status, 1)
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true })
+  }
 })
 
 test('Kong and functions activate together only for standalone local-home configuration', () => {

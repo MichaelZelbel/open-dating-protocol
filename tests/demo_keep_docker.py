@@ -89,10 +89,22 @@ def check_ports(project, work, log):
 
 
 def stop(env, project, work):
+    containers = [container for slug in SLUGS for container in resources(f'{project}-{slug}', 'ps', '--all')]
+    mounted = {mount['Name'] for container in json.loads(docker('inspect', *containers))
+               for mount in container['Mounts'] if mount['Type'] == 'volume'}
+    named = {name for slug in SLUGS for name in resources(f'{project}-{slug}', 'volume', 'ls')}
+    anonymous = mounted - named
+    assert anonymous, 'The stop fixture must exercise anonymous volume removal'
     subprocess.run([*RUN, '--stop'], env=env, check=True, timeout=120)
     assert not (Path(env['XDG_STATE_HOME']) / 'odp-demo/run').exists()
     assert not Path(work).exists()
     check_removed(project)
+    leaked = anonymous.intersection(docker('volume', 'ls', '--quiet').splitlines())
+    try:
+        assert not leaked, f'Stop left anonymous volumes: {sorted(leaked)}'
+    finally:
+        if leaked:
+            docker('volume', 'rm', *sorted(leaked))
 
 
 def check_removed(project):
@@ -305,7 +317,8 @@ def run_negative(scratch):
                            if path.stat().st_size)
                 ports = marker.read_text().splitlines()
                 assert len(ports) == len(set(ports)) == 3, ports
-                assert f'Bind for 127.0.0.1:{ports[-1]} failed: port is already allocated' in output, output
+                assert re.search(rf'^Error response from daemon: .*127\.0\.0\.1:{ports[-1]}\b',
+                                 output, re.M), output
             else:
                 assert 'test service failed to start' in output, output
             assert not (Path(env['XDG_STATE_HOME']) / 'odp-demo/run').exists()
@@ -362,7 +375,15 @@ def check_tcp_readiness(scratch):
     assert gate['depends_on']['pg']['condition'] == 'service_healthy'
     assert config['services']['plc']['depends_on']['pg-tcp-ready']['condition'] == 'service_completed_successfully'
     probe_command = gate['command']
-    assert probe_command[:5] == ['pg_isready', '-h', 'pg', '-p', '5432']
+    assert probe_command[0] == 'pg_isready'
+    probe = dict(zip(probe_command[1::2], probe_command[2::2], strict=True))
+    plc = config['services']['plc']['environment']
+    for key in ('DB_CREDS_JSON', 'DB_MIGRATE_CREDS_JSON'):
+        credentials = json.loads(plc[key])
+        assert (probe['-h'], probe['-p']) == (credentials['host'], str(credentials['port']))
+        assert probe['-h'] == 'pg'
+        assert probe['-U'] == credentials['username'] == pg['environment']['POSTGRES_USER']
+        assert probe['-d'] == credentials['database'] == pg['environment']['POSTGRES_DB']
     script = scratch / 'wait.sh'
     script.write_text('touch /tmp/socket-ready\nuntil [ -e /tmp/enable-tcp ]; do sleep 0.1; done\n')
     label = f'odp.demo.test.readiness={scratch.name}'
@@ -384,10 +405,14 @@ def check_tcp_readiness(scratch):
             f'Expected pg_isready status 2 (no response), got {probe.returncode}: '
             f'{probe.stdout}{probe.stderr}'
         )
-        docker('exec', name, 'touch', '/tmp/enable-tcp')
         # Compose config re-escapes dollars for Compose input, whereas exec
         # passes these arguments directly to the shell.
         entrypoint = [arg.replace('$$', '$') for arg in gate['entrypoint']]
+        exhausted = subprocess.run(['docker', 'exec', name, *entrypoint, *probe_command],
+                                   timeout=75, capture_output=True, text=True)
+        assert exhausted.returncode == 1, exhausted
+        assert 'PostgreSQL did not accept TCP connections for PLC.' in exhausted.stderr, exhausted
+        docker('exec', name, 'touch', '/tmp/enable-tcp')
         subprocess.run(['docker', 'exec', name, *entrypoint, *probe_command],
                        timeout=75, check=True)
         print('The socket health check passed during initialization; the separate PLC gate passed after TCP opened.')

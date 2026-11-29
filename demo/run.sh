@@ -29,6 +29,7 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd -- "$root/.." && pwd)"
 seed="$repo/deploy/cherry-seed"
 source "$root/keep-record.sh"
+source "$seed/standalone-compose.sh"
 
 # Name, app id and look of the three Cherry Seed instances; the first two use home A, the third home B.
 instances=("Cherry Seed:cherry-seed:cherry-seed" "City Walks:city-walks:harbour" "World Hangouts:world-hangouts:meadow")
@@ -108,7 +109,10 @@ check_docker_engine() {
 }
 
 remove_run() {
-  remove_projects && rm -rf -- "$work" || return 1
+  if ! remove_projects || ! rm -rf -- "$work"; then
+    echo "Could not clean up Docker project $project and its work directory: $work" >&2
+    return 1
+  fi
   if [[ "$keep" == true || "$stop" == true ]]; then rm -f -- "$keep_record"; fi
 }
 
@@ -149,10 +153,16 @@ fi
 cleanup() {
   local code=$? pid
   trap - EXIT
+  trap '' INT TERM
   for pid in "${instance_pids[@]}"; do wait "$pid" || true; done
+  if [[ -n "$scenario" ]]; then wait "$scenario" || true; fi
   if [[ "$code" == 0 && "$kept_ready" == true ]]; then exit 0; fi
   if [[ "$provisioning" == true ]]; then
-    if [[ "$cleanup_failed" == false ]]; then remove_run || code=1; fi
+    if [[ "$cleanup_failed" == true ]]; then
+      echo "Could not clean up Docker project $project; retained work directory: $work" >&2
+    else
+      remove_run || code=1
+    fi
   else
     if [[ "$work_acquired" == true ]]; then rm -rf -- "$work" || code=1; fi
     if [[ -n "$scratch_record" ]]; then
@@ -163,15 +173,27 @@ cleanup() {
       fi
     fi
   fi
+  if [[ "$code" == 0 && "$keep" == false ]]; then
+    echo 'Nothing is left running. To open the apps in a browser, run: bash demo/run.sh --keep (remove them with: bash demo/run.sh --stop).'
+  fi
   exit "$code"
 }
 instance_pids=()
+scenario=
+defer_signals() {
+  trap 'pending_signal=130' INT
+  trap 'pending_signal=143' TERM
+}
+resume_signals() {
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  (( pending_signal == 0 )) || exit "$pending_signal"
+}
 kept_ready=false cleanup_failed=false provisioning=false work_acquired=false scratch_record=
 trap cleanup EXIT
 # Defer signals while an acquisition can succeed before Bash records its ownership.
 pending_signal=0
-trap 'pending_signal=130' INT
-trap 'pending_signal=143' TERM
+defer_signals
 project="odp-two-homes-$(openssl rand -hex 6)"
 if [[ "$keep" == true ]]; then
   engine="$(docker_engine)" || { echo 'Could not identify the Docker daemon.' >&2; exit 1; }
@@ -188,9 +210,7 @@ else
   work="$(trap '' INT TERM; mktemp -d "${TMPDIR:-/tmp}/odp-two-homes.XXXXXXXX")"
   work_acquired=true
 fi
-trap 'exit 130' INT
-trap 'exit 143' TERM
-(( pending_signal == 0 )) || exit "$pending_signal"
+resume_signals
 provisioning=true
 
 run_user="$(id -u):$(id -g)"
@@ -350,8 +370,10 @@ on_instances() {
   local failed=0 unrelated=0
   for instance in "${instances[@]}"; do
     slug="$(slug_of "$instance")"
+    defer_signals
     instance_compose "$instance" "$@" >/dev/null 2>"$work/$slug.stderr" &
     instance_pids+=($!)
+    resume_signals
   done
   for pid in "${instance_pids[@]}"; do
     if wait "$pid"; then statuses+=(0); else statuses+=("$?"); fi
@@ -392,8 +414,10 @@ for instance in "${instances[@]}"; do check_internal "$(instance_project "$insta
 
 # The scenario creates both homes and writes each instance's home settings into its env file; the instances' functions
 # and apps start from those files, and the scenario goes on once they are up.
+defer_signals
 "${compose[@]}" run --rm --no-deps --use-aliases --user "$run_user" scenario &
 scenario=$!
+resume_signals
 for _ in $(seq 300); do
   [[ -e "$ODP_DEMO_HANDSHAKE_DIR/homes-ready" ]] && break
   kill -0 "$scenario" 2>/dev/null || break
@@ -404,9 +428,11 @@ if [[ -e "$ODP_DEMO_HANDSHAKE_DIR/homes-ready" ]]; then
   touch "$ODP_DEMO_HANDSHAKE_DIR/instances-ready"
 fi
 if ! wait "$scenario"; then
+  scenario=
   echo 'Two-home demo failed. Check the scenario error above.' >&2
   exit 1
 fi
+scenario=
 for instance in "${instances[@]}"; do
   for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=$(instance_project "$instance")"); do
     if docker inspect --format '{{json .NetworkSettings.Ports}}' "$id" | grep -q HostPort; then
@@ -436,26 +462,11 @@ take_port() {
 }
 
 standalone_ports() (
-  unset CS_APP_PORT CS_API_PORT CS_HOME_PORT CS_WITH_HOME
-  local selection model
-  local -a compose=(docker compose --project-name odp-port-claims --env-file "$1")
-  local -a profiles=()
-  # Use Compose to parse the saved home flag, then read actual publications
-  # from the standalone model, including Compose defaults and active profiles.
-  if ! selection="$("${compose[@]}" --file - config --format json 2>/dev/null <<'YAML'
-services:
-  claims:
-    image: scratch
-    environment:
-      CS_WITH_HOME: ${CS_WITH_HOME:-false}
-YAML
-)" ||
-    ! selection="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(0)).services.claims.environment.CS_WITH_HOME)' <<< "$selection" 2>/dev/null)"; then
-    echo 'Could not parse standalone Cherry Seed settings.' >&2
-    return 1
-  fi
-  if [[ "$selection" == true ]]; then profiles=(--profile home); fi
-  if ! model="$(CS_STATE_DIR="${1%/*}" "${compose[@]}" "${profiles[@]}" --file "$seed/compose.yaml" config --format json 2>/dev/null)"; then
+  local model saved_home
+  local -a compose
+  export CS_STATE_DIR="${1%/*}"
+  if ! standalone_compose "$seed" "$1" ||
+    ! model="$("${compose[@]}" config --format json 2>/dev/null)"; then
     echo 'Could not render standalone Cherry Seed publications. Check the saved instance settings.' >&2
     return 1
   fi
@@ -595,4 +606,3 @@ if [[ "$keep" == true ]]; then
   exit 0
 fi
 echo 'Every instance ran on networks without outbound access and published no port.'
-echo 'Nothing is left running. To open the apps in a browser, run: bash demo/run.sh --keep (remove them with: bash demo/run.sh --stop).'

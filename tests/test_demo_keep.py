@@ -2,6 +2,7 @@ import fcntl
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -12,6 +13,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN = (ROOT / 'demo/run.sh').read_text(encoding='utf-8')
+
+
+def bind_local(endpoint, path):
+    directory = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        endpoint.bind(f'/proc/self/fd/{directory}/{path.name}')
+    finally:
+        os.close(directory)
 
 
 class DemoKeepTests(unittest.TestCase):
@@ -41,7 +50,7 @@ class DemoKeepTests(unittest.TestCase):
         self.scratch = Path(scratch.name)
         self.log = self.scratch / 'docker.log'
         endpoint = socket.socket(socket.AF_UNIX)
-        endpoint.bind(str(self.scratch / 'engine.sock'))
+        bind_local(endpoint, self.scratch / 'engine.sock')
         endpoint.listen()
         self.addCleanup(endpoint.close)
         docker = self.scratch / 'docker'
@@ -345,6 +354,7 @@ exit 0
 root="$1/demo" seed="$1/deploy/cherry-seed" user_state="$2/caller"
 tls="$2/tls" home_config="$2/partners"
 export XDG_STATE_HOME="$2/generated"
+source "$seed/standalone-compose.sh"
 declare -A app_ports api_ports
 rejected_ports=()
 instances=("Cherry Seed:cherry-seed:cherry-seed")
@@ -362,11 +372,22 @@ free_port() {
 configure_kept || exit
 printf '%s\\n' "$home_port" "${app_ports[cherry-seed]}" "${api_ports[cherry-seed]}"
 '''
-        env = {**os.environ, 'CS_APP_PORT': '3900', 'CS_API_PORT': '55900', 'CS_HOME_PORT': '9900'}
+        env = {key: value for key, value in os.environ.items()
+               if key not in ('CS_APP_PORT', 'CS_API_PORT', 'CS_HOME_PORT', 'COMPOSE_PROFILES')}
+        overrides = {**env, 'CS_APP_PORT': '3000', 'CS_API_PORT': '54321', 'CS_HOME_PORT': '9443',
+                     'CS_WITH_HOME': 'false'}
+        settings.write_text("POSTGRES_PASSWORD=local-test\nJWT_SECRET=local-test\nCS_WITH_HOME='true'\n"
+                            "CS_APP_PORT='31000'\nCS_API_PORT='55000'\nCS_HOME_PORT='9550'\n")
+        result = subprocess.run(['bash', '-c', command, 'bash', ROOT, self.scratch],
+                                capture_output=True, text=True, env=overrides, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['9444', '3001', '54322'])
+        shutil.rmtree(self.scratch / 'generated')
+        shutil.rmtree(self.scratch / 'partners')
         for look in ('CS_LOOK=meadow # comment', 'CS_LOOK="meadow"', 'CS_LOOK=meadow',
                      'export CS_LOOK=meadow', 'CS_LOOK: meadow', '  CS_LOOK = meadow  '):
             with self.subTest(look=look):
-                settings.write_bytes(f"POSTGRES_PASSWORD=local-test\r\nJWT_SECRET=local-test\r\nCS_WITH_HOME=true\r\n{look}\r\nCS_APP_PORT='3000'\r\nCS_API_PORT=54321\r\nCS_HOME_PORT=9443\r\n".encode())
+                settings.write_bytes(f"POSTGRES_PASSWORD=local-test\r\nJWT_SECRET=local-test\r\nCS_WITH_HOME='true'\n{look}\r\nCS_APP_PORT='3000'\r\nCS_API_PORT=54321\r\nCS_HOME_PORT=9443\r\n".encode())
                 result = subprocess.run(['bash', '-c', command, 'bash', ROOT, self.scratch],
                                         capture_output=True, text=True, env=env, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -377,7 +398,7 @@ printf '%s\\n' "$home_port" "${app_ports[cherry-seed]}" "${api_ports[cherry-seed
         for home, port, expected in (
                 ('false', '', '9443'), ('false', 'CS_HOME_PORT=\n', '9443'),
                 ('false', 'CS_HOME_PORT=9443\n', '9443'),
-                ('true', '', '9444'), ('true', 'CS_HOME_PORT=\n', '9444')):
+                ('true', '', '9443'), ("'true'", '', '9444'), ("'true'", 'CS_HOME_PORT=\n', '9444')):
             with self.subTest(home=home, port=port):
                 settings.write_text(f'{base}CS_WITH_HOME={home}\n{port}')
                 result = subprocess.run(['bash', '-c', command, 'bash', ROOT, self.scratch],
@@ -418,7 +439,7 @@ printf '%s\\n' "$home_port" "${app_ports[cherry-seed]}" "${api_ports[cherry-seed
         wrong = self.scratch / 'wrong.sock'
         alias.symlink_to(original)
         with socket.socket(socket.AF_UNIX) as other:
-            other.bind(str(wrong))
+            bind_local(other, wrong)
             other.listen()
             # Probe the actual pinned path while the original name points away.
             # An endpoint resolved for each request would reach the other socket.
@@ -469,6 +490,82 @@ for target in (wrong, original):
                 self.assertIn('Invalid kept demo record', result.stderr)
                 self.assertTrue(work.is_dir())
         self.assertNotIn('ps ', self.log.read_text())
+
+    def test_term_during_worker_creation_joins_before_cleanup(self):
+        cleanup = RUN[RUN.index('cleanup() {'):RUN.index('project="odp-two-homes-')]
+        scenario = RUN[RUN.index('defer_signals\n"${compose[@]}" run'):RUN.index('for _ in $(seq 300)')]
+        wave = RUN[RUN.index('on_instances() {'):RUN.index('# The same waves')]
+        setup = '''
+keep="$1" project=fixture work="$2/work"
+mkdir "$work"
+touch "$work/run"
+instances=(fixture)
+slug_of() { echo fixture; }
+remove_run() {
+  [[ -e "$work/resource" ]] || exit 86
+  rm -rf "$work"
+}
+create_resource() {
+  touch "$2/started"
+  sleep 0.4
+  touch "$2/work/resource"
+}
+instance_compose() { create_resource "$@"; }
+compose=(create_resource fixture "$2")
+run_user=0:0
+'''
+        for keep, worker in (('false', 'scenario'), ('true', 'scenario'), ('true', 'instance')):
+            for registration in (False, True):
+                with self.subTest(keep=keep, worker=worker, registration=registration):
+                    launch = scenario if worker == 'scenario' else wave
+                    if registration:
+                        for line in ('scenario=$!', 'instance_pids+=($!)'):
+                            launch = launch.replace(line, 'kill -TERM "$BASHPID"\n    ' + line)
+                    finish = 'wait "$scenario"' if worker == 'scenario' else 'on_instances "" "$2"'
+                    with tempfile.TemporaryDirectory(dir=self.scratch) as path:
+                        ready = Path(path) / 'started'
+                        script = setup + cleanup + 'provisioning=true\n' + launch + finish
+                        with subprocess.Popen(['bash', '-euc', script, 'bash', keep, path],
+                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+                            try:
+                                if not registration:
+                                    deadline = time.monotonic() + 3
+                                    while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+                                        time.sleep(0.01)
+                                    self.assertTrue(ready.exists())
+                                    proc.send_signal(signal.SIGTERM)
+                                output = proc.communicate(timeout=5)
+                                self.assertEqual(proc.returncode, 143, output)
+                            finally:
+                                if proc.poll() is None:
+                                    proc.kill()
+                                    proc.wait(timeout=5)
+                        self.assertFalse((Path(path) / 'work').exists())
+
+    def test_plain_reports_cleanup_only_after_successful_inventory(self):
+        functions = RUN[RUN.index('remove_projects() {'):RUN.index('if [[ "$keep" == true || "$stop" == true ]]; then\n  for tool')]
+        cleanup = RUN[RUN.index('cleanup() {'):RUN.index('project="odp-two-homes-')]
+        script = functions + cleanup + '''
+project=odp-fixture keep=false stop=false provisioning=true work="$1" failed="$2"
+instances=()
+docker() { [[ "$1 $2" != "$failed" ]]; }
+'''
+        for failed in ('', 'ps --all', 'network ls', 'volume ls'):
+            with self.subTest(failed=failed), tempfile.TemporaryDirectory(dir=self.scratch) as path:
+                work = Path(path) / 'work'
+                work.mkdir()
+                (work / 'tls').mkdir()
+                result = subprocess.run(['bash', '-euc', script, 'bash', work, failed],
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, int(bool(failed)), result)
+                if failed:
+                    self.assertIn('odp-fixture', result.stderr)
+                    self.assertIn(str(work), result.stderr)
+                    self.assertTrue((work / 'tls').is_dir())
+                    self.assertNotIn('Nothing is left running', result.stdout)
+                else:
+                    self.assertIn('Nothing is left running', result.stdout)
+                    self.assertFalse(work.exists())
 
     def test_term_at_record_rename_cleans_acquired_paths(self):
         shim = self.scratch / 'mv'
