@@ -55,7 +55,9 @@ run_backup() {
 # A home without the optional fictional examples: the older archive shape.
 run_backup
 bash "$ROOT/deploy/self-host/verify-backup.sh" "$archive"
-if tar -tzf "$archive" | grep -q '^examples/'; then
+# Finish reading the archive before grep -q can exit early and give tar SIGPIPE.
+listing="$(tar -tzf "$archive")"
+if grep -q '^examples/' <<<"$listing"; then
   echo 'Backup invented an examples directory that this home does not have.' >&2
   exit 1
 fi
@@ -88,10 +90,11 @@ os.chmod(root / 'state.json', 0o600)
 PY
 
 run_backup
-tar -tzf "$archive" | grep -qx 'examples/state.json' || {
+listing="$(tar -tzf "$archive")"
+grep -Fqx 'examples/state.json' <<<"$listing" || {
   echo 'Backup left out the example credential state.' >&2; exit 1; }
 for index in 01 02 03 04 05 06 07 08 09 10; do
-  tar -tzf "$archive" | grep -qx "examples/did/demo-$index.pds.example.org/did.json" || {
+  grep -Fqx "examples/did/demo-$index.pds.example.org/did.json" <<<"$listing" || {
     echo "Backup left out the did:web document of demo-$index." >&2; exit 1; }
 done
 bash "$ROOT/deploy/self-host/verify-backup.sh" "$archive"
@@ -102,9 +105,9 @@ printf 'synthetic-key' >/var/lib/open-dating-protocol/standby/attestation-key.js
 printf 'synthetic-copy' >/var/lib/open-dating-protocol/standby/copies/member.json
 python3 -c "import sqlite3; c=sqlite3.connect('/var/lib/open-dating-protocol/standby/standby.sqlite'); c.execute('CREATE TABLE t (v TEXT)'); c.commit(); c.close()"
 run_backup
-tar -tzf "$archive" >/tmp/odp-standby-listing
+listing="$(tar -tzf "$archive")"
 for entry in standby/attestation-key.json standby/copies/member.json standby/standby.sqlite; do
-  grep -qx "$entry" /tmp/odp-standby-listing || { echo "Backup left out $entry." >&2; exit 1; }
+  grep -Fqx "$entry" <<<"$listing" || { echo "Backup left out $entry." >&2; exit 1; }
 done
 bash "$ROOT/deploy/self-host/verify-backup.sh" "$archive"
 # Standby copies without the attestation key are not a recoverable standby.
@@ -115,11 +118,10 @@ if bash "$ROOT/deploy/self-host/verify-backup.sh" "$archive" >/dev/null 2>&1; th
 fi
 rm -rf -- /var/lib/open-dating-protocol/standby
 run_backup
-tar -tzf "$archive" >/tmp/odp-standby-listing
-if grep -q '^standby/' /tmp/odp-standby-listing; then
+listing="$(tar -tzf "$archive")"
+if grep -q '^standby/' <<<"$listing"; then
   echo 'Backup invented a standby directory that this home does not have.' >&2; exit 1
 fi
-rm -f /tmp/odp-standby-listing
 
 # An incomplete examples directory must not pass as a recoverable backup.
 rm -f -- /var/lib/open-dating-protocol/examples/did/demo-07.pds.example.org/did.json

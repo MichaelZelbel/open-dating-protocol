@@ -268,7 +268,21 @@ fi
 cleanup() {
   local code=$? pid
   trap - EXIT
+  trap '' INT TERM
+  if [[ -n "$scenario" && ! -e "$ODP_DEMO_HANDSHAKE_DIR/instances-ready" ]]; then
+    if ! printf 'cancelled\n' > "$ODP_DEMO_HANDSHAKE_DIR/instances-aborted"; then
+      echo 'Could not write the scenario cancellation marker. Stopping the scenario.' >&2
+      if check_docker_engine; then
+        # Compose may still be creating the container when cancellation arrives.
+        while kill -0 "$scenario" 2>/dev/null; do
+          if docker kill "$project-scenario" >/dev/null 2>&1; then break; fi
+          sleep 1
+        done
+      fi
+    fi
+  fi
   for pid in "${instance_pids[@]}"; do wait "$pid" || true; done
+  if [[ -n "$scenario" ]]; then wait "$scenario" || true; fi
   if [[ "$code" == 0 && "$kept_ready" == true ]]; then exit 0; fi
   if [[ "$provisioning" == true ]]; then
     if [[ "$cleanup_failed" == false ]]; then remove_run || code=1; fi
@@ -285,6 +299,7 @@ cleanup() {
   exit "$code"
 }
 instance_pids=()
+scenario=
 kept_ready=false cleanup_failed=false provisioning=false work_acquired=false scratch_record=
 trap cleanup EXIT
 # Defer signals while an acquisition can succeed before Bash records its ownership.
@@ -511,8 +526,13 @@ for instance in "${instances[@]}"; do check_internal "$(instance_project "$insta
 
 # The scenario creates both homes and writes each instance's home settings into its env file; the instances' functions
 # and apps start from those files, and the scenario goes on once they are up.
-"${compose[@]}" run --rm --no-deps --use-aliases --user "$run_user" scenario &
+trap 'pending_signal=130' INT
+trap 'pending_signal=143' TERM
+"${compose[@]}" run --rm --no-deps --use-aliases --name "$project-scenario" --user "$run_user" scenario &
 scenario=$!
+trap 'exit 130' INT
+trap 'exit 143' TERM
+(( pending_signal == 0 )) || exit "$pending_signal"
 for _ in $(seq 300); do
   [[ -e "$ODP_DEMO_HANDSHAKE_DIR/homes-ready" ]] && break
   kill -0 "$scenario" 2>/dev/null || break
@@ -523,9 +543,11 @@ if [[ -e "$ODP_DEMO_HANDSHAKE_DIR/homes-ready" ]]; then
   touch "$ODP_DEMO_HANDSHAKE_DIR/instances-ready"
 fi
 if ! wait "$scenario"; then
+  scenario=
   echo 'Two-home demo failed. Check the scenario error above.' >&2
   exit 1
 fi
+scenario=
 for instance in "${instances[@]}"; do
   for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=$(instance_project "$instance")"); do
     if docker inspect --format '{{json .NetworkSettings.Ports}}' "$id" | grep -q HostPort; then
@@ -691,7 +713,11 @@ if [[ "$keep" == true ]]; then
   for attempt in 1 2 3; do
     rm -rf -- "$ODP_DEMO_STATE_DIR/cherry-seed" "$home_config"
     if provision_kept; then break; else result=$?; fi
-    if [[ "$result" != 2 || "$attempt" == 3 ]]; then exit 1; fi
+    [[ "$result" == 2 ]] || exit 1
+    if [[ "$attempt" == 3 ]]; then
+      echo 'A selected loopback port was taken on the final startup attempt.' >&2
+      exit 1
+    fi
     remove_projects || { cleanup_failed=true; exit 1; }
     echo 'A selected loopback port was taken during startup. Retrying the kept demo.' >&2
   done

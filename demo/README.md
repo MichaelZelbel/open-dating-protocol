@@ -90,3 +90,6 @@ To check concurrent startup and independent teardown on a local Docker daemon, r
 during publication or `--negative` to check when startup gives up. The fault tests use the
 `node:22-bookworm` image to supply a competing publisher. Use `--default` to check the scripted
 journey and its exit cleanup or `--tcp-readiness` to verify the socket health probe and the separate TCP startup gate for PLC.
+Pass `--second-checkout /path/to/checkout` to verify overlap from two clean checkouts
+at the same commit. Use `--cancellation` to check that interrupting startup cleans up
+even when the cancellation marker cannot be written.
