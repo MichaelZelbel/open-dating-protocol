@@ -76,7 +76,10 @@ TMPDIR=/path/to/original/tmp bash demo/run.sh --stop
 The old marker records the project and scratch path. Recovery checks that the selected Engine
 has matching Compose labels and the original configuration or TLS bind mounts for the occupied
 projects. If that proof is unavailable, the command leaves the marker and scratch directory in
-place. Check the original Docker selection and temporary directory before retrying.
+place. Check the original Docker selection and temporary directory before retrying. If cleanup
+starts but cannot finish, repeat the same command with the same Docker selection, `TMPDIR` and
+`XDG_STATE_HOME`. Keep the marker and the saved ownership proof in that state root until the retry
+succeeds.
 
 The scripted check runs first, unchanged. Its lab homes live only as long as the check, so `--keep` then starts one home (a PDS, a PLC directory and the authority service, serving all three apps) and Cherry Seed, City Walks and World Hangouts on it, each with its own app and API address on a free loopback port. The launcher prints the three app URLs and the shared home URL. Trust the printed `ca.pem` once in the browser. Because the apps share the home, a member who signs up in one app can be found, edited and withdrawn from the other two, and every app's Browse lists the ten fictional samples. `demo/kept-check.mjs` proves both, and that every shipped portrait is served, before `--keep` returns; it can be run again alone while the demo is up.
 

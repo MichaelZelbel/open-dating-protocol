@@ -118,28 +118,61 @@ check_docker_engine() {
 }
 
 remove_run() {
-  remove_projects && rm -rf -- "$work" || return 1
-  if [[ "$keep" == true || "$stop" == true ]]; then rm -f -- "$keep_record"; fi
+  remove_projects || return 1
+  if [[ "$legacy_verified" == true ]]; then
+    [[ "$(stat -c '%d:%i:%z' -- "$keep_record")" == "$legacy_marker_id" && ! -L "$work" ]] || return 1
+    if [[ -e "$work" ]]; then
+      [[ "$(stat -c '%d:%i' -- "$work")" == "$legacy_work_id" ]] || return 1
+    fi
+  fi
+  rm -rf -- "$work" || return 1
+  if [[ "$keep" == true || "$stop" == true ]]; then rm -f -- "$keep_record" || return 1; fi
+  if [[ "$legacy_verified" == true ]]; then rm -f -- "$legacy_journal"; fi
 }
 
 # The old file has no Engine ID. The labelled containers' original read-only
 # bind mounts link the selected Engine and each occupied project to this scratch tree.
 legacy_verified=false
 declare -A legacy_resources=()
+legacy_proof=()
 verify_legacy_projects() {
-  local name ids networks volumes source target instance
+  local name ids networks volumes source target instance kind id identity entry
+  local -a inventory=()
+  local -A saved_inventory=()
   local -a names=("$project" "$project-home")
   local confirmed=false
   for instance in "${instances[@]}"; do names+=("$project-$(slug_of "$instance")"); done
-  engine="$(docker_engine)" || return 1
+  if [[ ${#legacy_proof[@]} == 0 ]]; then
+    engine="$(docker_engine)" || return 1
+  else
+    for entry in "${legacy_proof[@]:4}"; do saved_inventory["$entry"]=true; done
+  fi
+  check_docker_engine || return 1
   for name in "${names[@]}"; do
-    ids="$(project_resources "$name" ps --all)" &&
-      networks="$(project_resources "$name" network ls)" &&
+    ids="$(project_resources "$name" ps --all --no-trunc)" &&
+      networks="$(project_resources "$name" network ls --no-trunc)" &&
       volumes="$(project_resources "$name" volume ls)" || return 1
     legacy_resources[$name:container]="$ids"
     legacy_resources[$name:network]="$networks"
     legacy_resources[$name:volume]="$volumes"
-    [[ -n "$ids$networks$volumes" ]] || continue
+    for kind in container network volume; do
+      while IFS= read -r id; do
+        [[ -n "$id" ]] || continue
+        identity="$id"
+        if [[ "$kind" == volume ]]; then
+          # Docker lists volumes by name. Include their creation metadata so a
+          # replacement under a previously verified name fails the retry.
+          identity="$(docker volume inspect --format '{{json .}}' -- "$id" | sha256sum)" || return 1
+        fi
+        entry="$name:$kind:$id:$identity"
+        if [[ ${#legacy_proof[@]} != 0 ]]; then
+          [[ "${saved_inventory[$entry]:-}" == true ]] || return 1
+        else
+          inventory+=("$entry")
+        fi
+      done <<< "${legacy_resources[$name:$kind]}"
+    done
+    [[ ${#legacy_proof[@]} == 0 && -n "$ids$networks$volumes" ]] || continue
     [[ -n "$ids" && "$name" != "$project" ]] || return 1
     if [[ "$name" == "$project-home" ]]; then
       source="$work/keep-home-config"
@@ -158,7 +191,10 @@ verify_legacy_projects() {
       ' "$source" "$target" || return 1
     confirmed=true
   done
-  [[ "$confirmed" == true ]] && check_docker_engine
+  check_docker_engine || return 1
+  if [[ ${#legacy_proof[@]} == 0 ]]; then
+    [[ "$confirmed" == true ]] && save_legacy_proof "${inventory[@]}"
+  fi
 }
 
 if [[ "$keep" == true || "$stop" == true ]]; then

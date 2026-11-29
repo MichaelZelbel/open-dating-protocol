@@ -100,6 +100,13 @@ if [[ "$1 $2" == 'volume rm' && "$3" == owned-volume ]]; then exit 9; fi
 if [[ -n "$LEGACY_PROJECT" ]]; then
   if [[ "$1 $2" == 'ps --all' && "$*" == *"project=$LEGACY_PROJECT-home" && -e "$TMPDIR/legacy-container" ]]; then
     echo legacy-container
+  elif [[ "$1 $2" == 'volume ls' && "$*" == *"project=$LEGACY_PROJECT-home" && -e "$TMPDIR/legacy-volume" ]]; then
+    echo legacy-volume
+  elif [[ "$1 $2" == 'volume inspect' && "${@: -1}" == legacy-volume ]]; then
+    cat "$TMPDIR/legacy-volume"
+  elif [[ "$1 $2" == 'volume rm' && "$3" == legacy-volume ]]; then
+    [[ ! -e "$TMPDIR/block-volume-removal" ]] || exit 9
+    rm "$TMPDIR/legacy-volume"
   elif [[ "$1 $2" == 'container inspect' && "${@: -1}" == legacy-container ]]; then
     printf '[{"Type":"bind","Source":"%s","Destination":"/config","RW":false}]\n' "$LEGACY_BIND"
   elif [[ "$1" == rm && "${@: -1}" == legacy-container ]]; then
@@ -206,6 +213,71 @@ exit 0
         self.assertFalse(work.exists())
         self.assertTrue(sibling.is_file())
         self.assertTrue(sibling_work.is_dir())
+
+    def test_legacy_stop_resumes_after_container_removal(self):
+        marker, project, work = self.make_legacy_record()
+        container = self.scratch / 'legacy-container'
+        volume = self.scratch / 'legacy-volume'
+        block = self.scratch / 'block-volume-removal'
+        container.touch()
+        volume.write_text('original volume')
+        block.touch()
+        env = {'LEGACY_PROJECT': project, 'LEGACY_BIND': str(work / 'keep-home-config')}
+
+        result = self.run_demo('a', '--stop', **env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('run --stop again', result.stderr)
+        self.assertFalse(container.exists())
+        self.assertTrue(volume.exists())
+        self.assertTrue(marker.exists())
+        self.assertTrue(work.exists())
+
+        block.unlink()
+        for engine, metadata in (
+            ('other-engine', 'original volume'), ('original-engine', 'replacement volume'),
+        ):
+            with self.subTest(engine=engine, metadata=metadata):
+                self.log.write_text('')
+                volume.write_text(metadata)
+                result = self.run_demo('a', '--stop', **env, ENGINE_ID=engine)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertNotIn('volume rm', self.log.read_text())
+                self.assertTrue(volume.exists())
+                self.assertTrue(marker.exists())
+                self.assertTrue(work.exists())
+
+        volume.write_text('original volume')
+        result = self.run_demo('a', '--stop', **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(volume.exists())
+        self.assertFalse(marker.exists())
+        self.assertFalse(work.exists())
+        self.assertEqual(list((self.scratch / 'a/odp-demo').iterdir()), [])
+
+    def test_legacy_stop_resumes_after_scratch_removal(self):
+        marker, project, work = self.make_legacy_record()
+        (self.scratch / 'legacy-container').touch()
+        rm = self.scratch / 'rm'
+        rm.write_text(
+            '#!/usr/bin/env bash\n'
+            'if [[ "${@: -1}" == "$BLOCK_UNLINK" ]]; then exit 9; fi\n'
+            f'exec {shutil.which("rm")} "$@"\n'
+        )
+        rm.chmod(0o755)
+        env = {'LEGACY_PROJECT': project, 'LEGACY_BIND': str(work / 'keep-home-config')}
+
+        result = self.run_demo('a', '--stop', **env, BLOCK_UNLINK=str(marker))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(marker.exists())
+        self.assertFalse(work.exists())
+
+        result = self.run_demo('a', '--stop', **env, ENGINE_ID='other-engine')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(marker.exists())
+        result = self.run_demo('a', '--stop', **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(marker.exists())
+        self.assertEqual(list((self.scratch / 'a/odp-demo').iterdir()), [])
 
     def test_stop_preserves_legacy_record_without_engine_or_project_proof(self):
         marker, project, work = self.make_legacy_record()

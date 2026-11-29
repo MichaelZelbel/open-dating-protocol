@@ -30,7 +30,7 @@ read_keep_record() {
 
 # Main wrote two Bash %q assignments. Match that exact format without executing the file.
 read_legacy_keep_record() {
-  local marker="$1" scratch="$2" candidate canonical_work work_line project_line
+  local marker="$1" scratch="$2" work_line project_line
   [[ -f "$marker" && ! -L "$marker" && -O "$marker" ]] || return 1
   exec {legacy_lock}<"$marker"
   flock --exclusive --wait 30 "$legacy_lock" || return 1
@@ -40,12 +40,45 @@ read_legacy_keep_record() {
   } < "$marker" || return 1
   project="${project_line#project=}"
   [[ "$project_line" == "project=$project" && "$project" =~ ^odp-two-homes-[0-9a-f]{12}$ ]] || return 1
+  legacy_marker_id="$(stat -Lc '%d:%i:%z' -- "/proc/$$/fd/$legacy_lock")" || return 1
+  legacy_journal="$keep_dir/legacy-${project##*-}"
+  if [[ -e "$legacy_journal" || -L "$legacy_journal" ]]; then
+    [[ -f "$legacy_journal" && ! -L "$legacy_journal" && -O "$legacy_journal" ]] || return 1
+    mapfile -d '' -t legacy_proof < "$legacy_journal" || return 1
+    [[ ${#legacy_proof[@]} -gt 4 && "${legacy_proof[0]}" == "$legacy_marker_id" ]] || return 1
+    engine="${legacy_proof[1]}"
+    legacy_work_id="${legacy_proof[2]}"
+    legacy_work_matches "$marker" "$scratch" "${legacy_proof[3]}" || return 1
+    if [[ -e "$work" ]]; then
+      [[ "$(stat -c '%d:%i' -- "$work")" == "$legacy_work_id" ]] || return 1
+    fi
+    return 0
+  fi
+  local candidate
   for candidate in "$scratch"/odp-two-homes.????????; do
-    [[ -d "$candidate" && ! -L "$candidate" && -O "$candidate" ]] || continue
-    cmp -s "$marker" <(printf 'work=%q\nproject=%q\n' "$candidate" "$project") || continue
-    canonical_path canonical_work -- "$candidate" || return 1
-    work="$canonical_work"
+    [[ -d "$candidate" ]] || continue
+    legacy_work_matches "$marker" "$scratch" "$candidate" || continue
+    legacy_work_id="$(stat -c '%d:%i' -- "$work")" || return 1
     return 0
   done
   return 1
 }
+
+legacy_work_matches() {
+  local marker="$1" scratch="$2" candidate="$3"
+  [[ "$candidate" == "$scratch"/odp-two-homes.???????? &&
+    "${candidate##*/}" == odp-two-homes.???????? && ! -L "$candidate" &&
+    ( ! -e "$candidate" || ( -d "$candidate" && -O "$candidate" ) ) ]] &&
+    cmp -s "$marker" <(printf 'work=%q\nproject=%q\n' "$candidate" "$project") &&
+    canonical_path work -m -- "$candidate" || return 1
+  legacy_candidate="$candidate"
+}
+
+save_legacy_proof() (
+  umask 077
+  local pending
+  pending="$(mktemp -- "$legacy_journal.XXXXXXXX")" || return 1
+  trap 'rm -f -- "$pending"' EXIT
+  printf '%s\0' "$legacy_marker_id" "$engine" "$legacy_work_id" "$legacy_candidate" "$@" > "$pending" &&
+    mv -T -- "$pending" "$legacy_journal"
+)
