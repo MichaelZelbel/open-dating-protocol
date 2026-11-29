@@ -123,6 +123,10 @@ def cancellation_release(env):
     return Path(env['DEMO_TEST_GATE']) / f'{env["DEMO_TEST_RUN"]}.release'
 
 
+def instance_waiting_path(gate, project):
+    return gate / f'{project}.waiting'
+
+
 def intercept_docker():
     args = sys.argv[1:]
     waves = os.environ['DEMO_TEST_WAVES'].split(',')
@@ -139,7 +143,7 @@ def intercept_docker():
     if failure.startswith('cancel') and args[:1] == ['compose'] and args[-2:] == ['functions', 'app']:
         project = args[args.index('--project-name') + 1]
         gate = Path(os.environ['DEMO_TEST_GATE'])
-        (gate / f'{project}.waiting').touch()
+        instance_waiting_path(gate, project).touch()
         deadline = time.monotonic() + 60
         release = cancellation_release(os.environ)
         while not release.exists():
@@ -397,7 +401,7 @@ def run_cancellation_case(scratch, name, failure, launcher_logs):
         handshake = Path(work) / 'handshake'
         before_ready = failure == CANCEL_BEFORE_READY
         waiting = ([scratch / BEFORE_READY_WAITING] if before_ready
-                   else [scratch / f'{project}-{slug}.waiting' for slug in SLUGS])
+                   else [instance_waiting_path(scratch, f'{project}-{slug}') for slug in SLUGS])
         while not all(path.exists() for path in waiting):
             assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
             time.sleep(0.1)
