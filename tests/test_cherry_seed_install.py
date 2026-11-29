@@ -196,8 +196,8 @@ class TlsFolderIsTraversable(unittest.TestCase):
                 self.assertTrue(stat.S_IMODE((state / 'tls' / name).stat().st_mode) & 0o004, name)
 
 
-class StandaloneHomePublication(unittest.TestCase):
-    def test_retries_a_docker_bind_conflict_before_starting_the_home(self):
+class StandalonePortPublication(unittest.TestCase):
+    def launch_with_conflict(self, service, endpoint, *, explicit=False, saved=False, unrelated=False):
         with tempfile.TemporaryDirectory() as tmp, socket.socket() as app, socket.socket() as api:
             root = Path(tmp)
             docker = root / 'docker'
@@ -205,16 +205,21 @@ class StandaloneHomePublication(unittest.TestCase):
 set -eu
 case " $* " in
   *" network inspect "*) echo true ;;
-  *" up --detach --no-deps home-edge "*)
-    port=$(sed -n "s/^CS_HOME_PORT='\\(.*\\)'$/\\1/p" "$CS_STATE_DIR/instance.env")
+  *" up --detach --no-deps $BIND_SERVICE "*)
+    port=$(sed -n "s/^CS_${BIND_ENDPOINT}_PORT='\\(.*\\)'$/\\1/p" "$CS_STATE_DIR/instance.env")
     echo "$port" >> "$BIND_ATTEMPTS"
     if [[ $(wc -l < "$BIND_ATTEMPTS") == 1 ]]; then
+      if [[ "$UNRELATED" == True ]]; then
+        echo "Error response from daemon: No such container" >&2
+        exit 1
+      fi
       echo "Error response from daemon: Bind for 127.0.0.1:$port failed: port is already allocated" >&2
       exit 1
     fi ;;
   *" up --detach --wait --wait-timeout 600 home "*)
     echo 'Synthetic home startup failure' >&2
     exit 1 ;;
+  *" up --detach --wait --wait-timeout 600 "*) echo 'Saved instance bind failure' >&2; exit 1 ;;
   *" down --remove-orphans "*) touch "$BIND_ATTEMPTS.cleaned" ;;
 esac
 """)
@@ -226,21 +231,62 @@ esac
             for listener in (app, api):
                 listener.close()
             attempts = root / 'attempts'
+            env = {**os.environ, 'PATH': f"{root}:{os.environ['PATH']}", 'XDG_STATE_HOME': tmp,
+                   'BIND_ATTEMPTS': str(attempts), 'BIND_SERVICE': service, 'BIND_ENDPOINT': endpoint,
+                   'UNRELATED': str(unrelated)}
+            flags = ['--name', 'Bind Test']
+            if not saved:
+                flags += ['--with-home']
+            if explicit or saved:
+                flags += ['--port', app_port, '--api-port', api_port]
+            if saved:
+                subprocess.run(
+                    ['node', str(ROOT / 'deploy/cherry-seed/lib.mjs'), 'init', *flags],
+                    env=env, check=True, capture_output=True, timeout=10,
+                )
+                flags = flags[:2]
             result = subprocess.run(
-                ['bash', str(ROOT / 'deploy/cherry-seed/up.sh'), '--with-home', '--name', 'Bind Test',
-                 '--port', app_port, '--api-port', api_port],
-                capture_output=True, text=True, timeout=30,
-                env={**os.environ, 'PATH': f"{root}:{os.environ['PATH']}", 'XDG_STATE_HOME': tmp,
-                     'BIND_ATTEMPTS': str(attempts)},
+                ['bash', str(ROOT / 'deploy/cherry-seed/up.sh'), *flags],
+                capture_output=True, text=True, timeout=30, env=env,
             )
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn('Synthetic home startup failure', result.stderr)
-            first, second = map(int, attempts.read_text().splitlines())
-            self.assertGreater(second, first)
-            self.assertIn(f'Home port {first} was taken during startup. Retrying on {second}.', result.stderr)
-            saved = (root / 'cherry-seed/bind-test/instance.env').read_text()
-            self.assertIn(f"CS_HOME_PORT='{second}'\n", saved)
-            self.assertTrue(attempts.with_suffix('.cleaned').exists())
+            self.assertTrue(attempts.with_suffix('.cleaned').exists(), result.stderr)
+            state = (root / 'cherry-seed/bind-test/instance.env').read_text()
+            bound = list(map(int, attempts.read_text().splitlines())) if attempts.exists() else []
+            return result.stderr, bound, state, api_port
+
+    def test_retries_automatic_bind_conflicts_before_starting_the_home(self):
+        for service, endpoint, label, url in (
+            ('kong', 'API', 'API', 'http://api.bind-test.localhost'),
+            ('app', 'APP', 'App', 'http://localhost'),
+            ('home-edge', 'HOME', 'Home', None),
+        ):
+            with self.subTest(service=service):
+                stderr, (first, second), state, _ = self.launch_with_conflict(service, endpoint)
+                self.assertGreater(second, first)
+                self.assertIn(f'{label} port {first} was taken during startup. Retrying on {second}.', stderr)
+                self.assertIn(f"CS_{endpoint}_PORT='{second}'\n", state)
+                if url:
+                    self.assertIn(f"CS_{endpoint}_URL='{url}:{second}'\n", state)
+                self.assertIn('Synthetic home startup failure', stderr)
+
+    def test_keeps_explicit_api_port_on_bind_conflict(self):
+        stderr, bound, state, port = self.launch_with_conflict('kong', 'API', explicit=True)
+        self.assertEqual(bound, [int(port)])
+        self.assertIn(f"CS_API_PORT='{port}'\n", state)
+        self.assertIn('The API port could not be published.', stderr)
+
+    def test_keeps_saved_api_port_when_restarted_without_port_flags(self):
+        stderr, bound, state, port = self.launch_with_conflict('kong', 'API', saved=True)
+        self.assertEqual(bound, [])
+        self.assertIn(f"CS_API_PORT='{port}'\n", state)
+        self.assertIn('Saved instance bind failure', stderr)
+
+    def test_does_not_retry_an_unrelated_docker_error(self):
+        stderr, bound, _, _ = self.launch_with_conflict('kong', 'API', unrelated=True)
+        self.assertEqual(len(bound), 1)
+        self.assertIn('No such container', stderr)
+        self.assertIn('The API port could not be published.', stderr)
 
 
 if __name__ == '__main__':

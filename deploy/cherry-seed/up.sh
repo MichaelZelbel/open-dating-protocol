@@ -55,10 +55,13 @@ repo="$(cd -- "$here/../.." && pwd)"
 lib=(node "$here/lib.mjs")
 slug="$(node --input-type=module -e "import { slugOf } from '$here/lib.mjs'; console.log(slugOf(process.argv[1]))" "$name")"
 project="cherry-seed-$slug"
-fresh_home=false
-if [[ "$with_home" == true && ! -e "${XDG_STATE_HOME:-$HOME/.local/state}/cherry-seed/$slug/instance.env" ]]; then
-  fresh_home=true
+fresh=false
+if [[ ! -e "${XDG_STATE_HOME:-$HOME/.local/state}/cherry-seed/$slug/instance.env" ]]; then
+  fresh=true
 fi
+auto_app=false auto_api=false
+[[ "$fresh" == true && -z "$port" ]] && auto_app=true
+[[ "$fresh" == true && -z "$api_port" ]] && auto_api=true
 
 # The first port from $1 that nothing listens on, and that no other Cherry Seed instance has chosen.
 free_port() {
@@ -117,13 +120,13 @@ if [[ -n "$("${compose[@]}" "${profiles[@]}" ps --quiet 2>/dev/null)" ]]; then
   exit 1
 fi
 
-api_port="$(setting CS_API_PORT)"
-app_port="$(setting CS_APP_PORT)"
-published_ports=("$api_port" "$app_port")
-if [[ "$(setting CS_WITH_HOME)" == true && "$fresh_home" == false ]]; then
-  published_ports+=("$(setting CS_HOME_PORT)")
+fixed_ports=()
+[[ "$auto_api" == false ]] && fixed_ports+=("$(setting CS_API_PORT)")
+[[ "$auto_app" == false ]] && fixed_ports+=("$(setting CS_APP_PORT)")
+if [[ "$(setting CS_WITH_HOME)" == true && "$fresh" == false ]]; then
+  fixed_ports+=("$(setting CS_HOME_PORT)")
 fi
-for published in "${published_ports[@]}"; do
+for published in "${fixed_ports[@]}"; do
   if [[ "$(free_port "$published")" != "$published" ]]; then
     echo "Port $published is taken; choose another with --port or --api-port." >&2
     exit 1
@@ -152,26 +155,29 @@ fail_closed() {
   exit 1
 }
 
-bind_fresh_home() {
+publish_port() {
+  local service="$1" endpoint="$2" auto="$3"
+  local label="${endpoint^}"
+  [[ "$endpoint" == api ]] && label=API
   local attempt diagnostic port next address conflict rootless host_bind daemon_error
   for attempt in 1 2 3 4; do
-    # Start just the TCP proxy so a failed publication cannot provision a PDS with the rejected URL.
-    if diagnostic="$("${compose[@]}" "${profiles[@]}" up --detach --no-deps home-edge 2>&1)"; then
+    if diagnostic="$("${compose[@]}" "${profiles[@]}" up --detach --no-deps "$service" 2>&1 >/dev/null)"; then
+      printf '%s' "$diagnostic" >&2
       return 0
     fi
     printf '%s\n' "$diagnostic" >&2
-    port="$(setting CS_HOME_PORT)"
+    port="$(setting "CS_${endpoint^^}_PORT")"
     address="127\\.0\\.0\\.1:$port"
     # Compose's daemon diagnostics, also handled by the kept demo launcher.
     conflict="Bind for $address failed: port is already allocated"
     rootless="RootlessKit PortManager\\.AddPort\\(\\): listen tcp4 $address: bind: address already in use"
     host_bind="failed to bind host port $address/tcp: (.*bind: )?address already in use"
     daemon_error="^Error response from daemon: .*($conflict|$rootless|$host_bind)[[:space:]]*$"
-    [[ "$attempt" != 4 && "$diagnostic" != *$'\n'* && "$diagnostic" =~ $daemon_error ]] || return 1
-    next="$(free_port "$((port + 1))" "$app_port" "$api_port" $(claimed_ports))"
+    [[ "$auto" == true && "$attempt" != 4 && "$diagnostic" != *$'\n'* && "$diagnostic" =~ $daemon_error ]] || return 1
+    next="$(free_port "$((port + 1))" $(claimed_ports))"
     [[ -n "$next" ]] || return 1
-    "${lib[@]}" home-port "$state_dir" "$next" || return 1
-    echo "Home port $port was taken during startup. Retrying on $next." >&2
+    "${lib[@]}" set-port "$state_dir" "$endpoint" "$next" || return 1
+    echo "$label port $port was taken during startup. Retrying on $next." >&2
   done
 }
 
@@ -184,13 +190,30 @@ if [[ "$(setting CS_WITH_HOME)" == true ]]; then
   bash "$repo/deploy/pds-patched/build.sh" >/dev/null
 fi
 "${compose[@]}" "${profiles[@]}" build >/dev/null
-"${compose[@]}" "${profiles[@]}" up --no-start >/dev/null
+prepare_services=()
+final_options=()
+if [[ "$fresh" == true ]]; then
+  # Create the internal network without configuring services that consume the selected ports.
+  prepare_services=(db)
+  # Keep the bound containers through the readiness wait, including across parallel image builds.
+  final_options=(--no-recreate)
+fi
+"${compose[@]}" "${profiles[@]}" up --no-start "${prepare_services[@]}" >/dev/null
 [[ "$(docker network inspect --format '{{.Internal}}' "${project}_internal")" == true ]] ||
   fail_closed 'The internal network is not isolated from the outside.'
 
+# Publish one service at a time, so a bind error identifies exactly which endpoint to retry.
+# Resolve the API and app URLs before migrations or the home persist either one.
+if [[ "$fresh" == true ]]; then
+  publish_port kong api "$auto_api" || fail_closed 'The API port could not be published.'
+  publish_port app app "$auto_app" || fail_closed 'The app port could not be published.'
+fi
+api_port="$(setting CS_API_PORT)"
+app_port="$(setting CS_APP_PORT)"
+
 if [[ "$(setting CS_WITH_HOME)" == true ]]; then
-  if [[ "$fresh_home" == true ]]; then
-    bind_fresh_home || fail_closed 'The home port could not be published.'
+  if [[ "$fresh" == true ]]; then
+    publish_port home-edge home true || fail_closed 'The home port could not be published.'
   fi
   # The functions need the home's admission Space, which exists once the home has started.
   echo 'Starting the home...'
@@ -198,12 +221,14 @@ if [[ "$(setting CS_WITH_HOME)" == true ]]; then
     fail_closed 'The home did not become ready.'
   space_uri="$("${compose[@]}" "${profiles[@]}" exec -T home cat /home-data/space.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).spaceUri')"
   "${lib[@]}" home-settings "$state_dir" "$space_uri"
-  # home-settings changed what the functions are configured with; recreate them now, not during the final wait.
-  "${compose[@]}" "${profiles[@]}" up --no-start >/dev/null
+  if [[ "$fresh" == false ]]; then
+    # A saved instance already has a functions container from preparation.
+    "${compose[@]}" "${profiles[@]}" up --no-start >/dev/null
+  fi
 fi
 
 echo "Starting \"$name\"..."
-"${compose[@]}" "${profiles[@]}" up --detach --wait --wait-timeout 600 >/dev/null ||
+"${compose[@]}" "${profiles[@]}" up "${final_options[@]}" --detach --wait --wait-timeout 600 >/dev/null ||
   fail_closed 'The instance did not become ready.'
 
 # The functions download their modules on first use, which needs the `warm` network; once each has loaded
