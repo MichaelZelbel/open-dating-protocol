@@ -103,6 +103,42 @@ class DemoKeepDockerTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 check(scratch, 'project', f'{own}\n{driver.RETRY}', ['kong'], {'54321'})
 
+    def test_kept_publication_without_injection_accounts_only_for_its_selected_port(self):
+        own = 'Error response from daemon: Bind for 127.0.0.1:54321 failed: port is already allocated'
+        for target, wave in (('cherry-seed', 'kong'), ('city-walks', 'app'), ('world-hangouts', 'kong')):
+            for selected_port in ('54322', '54323'):
+                with self.subTest(target=target, selected_port=selected_port), tempfile.TemporaryDirectory() as tmp:
+                    scratch = Path(tmp)
+                    instance = f'project-{target}'
+                    owned = 'project-cherry-seed-kong'
+                    (scratch / owned).touch()
+                    (scratch / f'{owned}-54321.bind.json').write_text(json.dumps({
+                        'wave': owned, 'port': '54321', 'owned': True, 'holder': 'fixture',
+                        'status': 1, 'diagnostic': own,
+                    }))
+                    external = own.replace('54321', '54322')
+                    args = ['docker', 'compose', '--project-name', instance, '--env-file', '/test/state/.env',
+                            '--file', '/test/demo/kept-instance.yaml', 'up', wave]
+                    env = {'DEMO_TEST_WAVES': 'kong', 'DEMO_TEST_GATE': tmp, 'DEMO_REAL_DOCKER': '/test/docker'}
+                    with (patch.object(sys, 'argv', args), patch.dict(os.environ, env, clear=True),
+                          patch.object(driver, 'endpoints', return_value={'apiPort': selected_port,
+                                                                       'appPort': selected_port}),
+                          patch.object(driver.subprocess, 'run',
+                                       return_value=subprocess.CompletedProcess([], 1, stderr=external)) as run,
+                          patch.object(driver.sys, 'stderr') as stderr,
+                          self.assertRaises(SystemExit) as status):
+                        driver.intercept_docker()
+                    self.assertEqual(status.exception.code, 1)
+                    run.assert_called_once_with(['/test/docker', *args[1:]], stderr=subprocess.PIPE,
+                                                text=True, timeout=600)
+                    stderr.write.assert_called_once_with(external)
+                    output = f'{own}\n{driver.RETRY}\n{external}\n{driver.RETRY}'
+                    if selected_port == '54322':
+                        driver.check_bind_attempts(scratch, 'project', output, ['kong'], set())
+                    else:
+                        with self.assertRaises(AssertionError):
+                            driver.check_bind_attempts(scratch, 'project', output, ['kong'], set())
+
     def test_cancellation_services_concurrent_gates_before_teardown(self):
         for withheld_slug in driver.SLUGS:
             with self.subTest(withheld_slug=withheld_slug), tempfile.TemporaryDirectory() as tmp:

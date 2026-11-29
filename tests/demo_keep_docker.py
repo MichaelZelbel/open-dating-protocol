@@ -173,12 +173,15 @@ def inject_publication(args, marker, port):
         )
 
     try:
-        result = subprocess.run([engine, *args], stderr=subprocess.PIPE, text=True, timeout=600)
+        return observe_publication(engine, args, marker, port, owned=owned, holder=holder)
     finally:
         if owned:
             subprocess.run([engine, 'rm', '--force', name], stdout=subprocess.DEVNULL,
                            check=True, timeout=60)
 
+
+def observe_publication(engine, args, marker, port, *, owned=False, holder=None):
+    result = subprocess.run([engine, *args], stderr=subprocess.PIPE, text=True, timeout=600)
     diagnostic = result.stderr.strip()
     if result.returncode and publication_conflict(diagnostic, port):
         evidence = marker.with_name(f'{marker.name}-{port}.bind.json')
@@ -199,16 +202,19 @@ def inject_publication(args, marker, port):
 def check_bind_attempts(scratch, project, output, waves, ports, *, exhausted=False):
     # The launcher joins each wave before printing its retry decision. Match
     # exactly one failed target Compose call to the diagnostic in that attempt.
-    targets = {f'{project}-home-home-edge': 'home-edge',
-               f'{project}-cherry-seed-kong': 'kong',
-               f'{project}-cherry-seed-app': 'app'}
+    targets = {f'{project}-{slug}-{wave}': wave for slug in SLUGS for wave in ('kong', 'app')}
+    targets[f'{project}-home-home-edge'] = 'home-edge'
+    injector_targets = {f'{project}-home-home-edge', f'{project}-cherry-seed-kong',
+                        f'{project}-cherry-seed-app'}
     evidence = {}
     rejected = set()
     for path in scratch.glob(f'{project}-*.bind.json'):
         result = json.loads(path.read_text())
         port = result['port']
         diagnostic = result['diagnostic']
-        assert result['wave'] in targets and targets[result['wave']] in waves, result
+        assert result['wave'] in targets, result
+        if result['owned']:
+            assert result['wave'] in injector_targets, result
         assert result['status'] != 0 and publication_conflict(diagnostic, port), result
         assert port not in rejected and port not in ports, (result, rejected, ports)
         assert diagnostic not in evidence, result
@@ -237,6 +243,8 @@ def check_bind_attempts(scratch, project, output, waves, ports, *, exhausted=Fal
     assert retries <= 2 and final_failure == exhausted, output
     if exhausted:
         assert retries == 2, output
+    if not waves:
+        assert retries == 0, output
     assert sorted(owned) == sorted(waves), (owned, waves, output)
 
 
@@ -248,10 +256,10 @@ def instance_waiting_path(gate, project):
     return gate / f'{project}.waiting'
 
 
-
 def intercept_docker():
     args = sys.argv[1:]
-    waves = os.environ['DEMO_TEST_WAVES'].split(',')
+    planned_waves = os.environ['DEMO_TEST_WAVES']
+    engine = os.environ['DEMO_REAL_DOCKER']
     failure = os.environ.get('DEMO_TEST_FAILURE', '')
     if failure == CANCEL_BEFORE_READY and args[:1] == ['compose'] and args[-1:] == ['scenario']:
         gate = Path(os.environ['DEMO_TEST_GATE'])
@@ -278,25 +286,28 @@ def intercept_docker():
         project_file = Path(os.environ['DEMO_TEST_GATE']) / 'project'
         if not project_file.exists():
             project_file.write_text(project)
-    if args[:1] == ['compose'] and 'up' in args:
+    if planned_waves and args[:1] == ['compose'] and '--project-name' in args and 'up' in args:
         wave = args[-1]
         project = args[args.index('--project-name') + 1]
-        kept_instance = project.endswith('-cherry-seed') and any(arg.endswith('/kept-instance.yaml') for arg in args)
-        if wave in waves and (kept_instance or wave == 'home-edge'):
-            if wave == 'home-edge':
-                port = os.environ['KEPT_HOME_PORT']
-            else:
-                state = Path(args[args.index('--env-file') + 1]).parent
-                key = 'apiPort' if wave == 'kong' else 'appPort'
-                port = str(endpoints(state)[key])
-            marker = Path(os.environ['DEMO_TEST_GATE']) / f'{project}-{wave}'
-            if failure == 'unrelated':
-                marker.with_suffix('.unrelated').touch()
-                print('Error response from daemon: test service failed to start', file=sys.stderr)
-                raise SystemExit(1)
-            if not marker.exists() or failure == 'exhausted':
-                raise SystemExit(inject_publication(args, marker, port))
-    os.execv(os.environ['DEMO_REAL_DOCKER'], ['docker', *args])
+        if wave == 'home-edge' and project.endswith('-home') and any(arg.endswith('/kept-home.yaml') for arg in args):
+            port = os.environ['KEPT_HOME_PORT']
+        elif wave in ('kong', 'app') and any(arg.endswith('/kept-instance.yaml') for arg in args):
+            state = Path(args[args.index('--env-file') + 1]).parent
+            key = 'apiPort' if wave == 'kong' else 'appPort'
+            port = str(endpoints(state)[key])
+        else:
+            os.execv(engine, ['docker', *args])
+            return
+        marker = Path(os.environ['DEMO_TEST_GATE']) / f'{project}-{wave}'
+        inject = wave in planned_waves.split(',') and (wave == 'home-edge' or project.endswith('-cherry-seed'))
+        if inject and failure == 'unrelated':
+            marker.with_suffix('.unrelated').touch()
+            print('Error response from daemon: test service failed to start', file=sys.stderr)
+            raise SystemExit(1)
+        if inject and (not marker.exists() or failure == 'exhausted'):
+            raise SystemExit(inject_publication(args, marker, port))
+        raise SystemExit(observe_publication(engine, args, marker, port))
+    os.execv(engine, ['docker', *args])
 
 
 def start_runs(scratch, plans, overlap, runs, *, default=False, second_checkout=None, launcher_logs=None):
