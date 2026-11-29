@@ -20,6 +20,8 @@ from urllib.request import ProxyHandler, build_opener
 ROOT = Path(__file__).resolve().parents[1]
 SLUGS = ('cherry-seed', 'city-walks', 'world-hangouts')
 RUN = ['bash', str(ROOT / 'demo/run.sh')]
+CANCEL_BEFORE_READY = 'cancel-before-ready'
+BEFORE_READY_WAITING = 'before-ready.waiting'
 
 
 def docker(*args):
@@ -117,15 +119,20 @@ def intercept_flock():
     os.execv(os.environ['DEMO_REAL_FLOCK'], ['flock', *args])
 
 
+def cancellation_release(env):
+    return Path(env['DEMO_TEST_GATE']) / f'{env["DEMO_TEST_RUN"]}.release'
+
+
 def intercept_docker():
     args = sys.argv[1:]
     waves = os.environ['DEMO_TEST_WAVES'].split(',')
     failure = os.environ.get('DEMO_TEST_FAILURE', '')
-    if failure == 'cancel-before-ready' and args[:1] == ['compose'] and args[-1:] == ['scenario']:
+    if failure == CANCEL_BEFORE_READY and args[:1] == ['compose'] and args[-1:] == ['scenario']:
         gate = Path(os.environ['DEMO_TEST_GATE'])
-        (gate / 'before-ready.waiting').touch()
+        (gate / BEFORE_READY_WAITING).touch()
         deadline = time.monotonic() + 60
-        while not (gate / 'before-ready.release').exists():
+        release = cancellation_release(os.environ)
+        while not release.exists():
             if time.monotonic() >= deadline:
                 sys.exit('Timed out waiting to create the scenario')
             time.sleep(0.1)
@@ -134,7 +141,8 @@ def intercept_docker():
         gate = Path(os.environ['DEMO_TEST_GATE'])
         (gate / f'{project}.waiting').touch()
         deadline = time.monotonic() + 60
-        while not (gate / f'{os.environ["DEMO_TEST_RUN"]}.release').exists():
+        release = cancellation_release(os.environ)
+        while not release.exists():
             if time.monotonic() >= deadline:
                 sys.exit('Timed out waiting for cancellation test release')
             time.sleep(0.1)
@@ -184,7 +192,7 @@ def intercept_docker():
     os.execv(os.environ['DEMO_REAL_DOCKER'], ['docker', *args])
 
 
-def start_runs(scratch, plans, overlap, runs, *, default=False, second_checkout=None):
+def start_runs(scratch, plans, overlap, runs, *, default=False, second_checkout=None, launcher_logs=None):
     tmp = scratch / 'tmp'
     tmp.mkdir()
     bin_dir = scratch / 'bin'
@@ -211,6 +219,8 @@ def start_runs(scratch, plans, overlap, runs, *, default=False, second_checkout=
         print(f'{checkout}: {" ".join(command)}', flush=True)
         log = scratch / f'{name}.log'
         with log.open('w') as output:
+            if launcher_logs is not None:
+                launcher_logs.append(log)
             proc = subprocess.Popen(command, cwd=checkout, env=env, stdout=output,
                                     stderr=subprocess.STDOUT, start_new_session=True)
         runs.append((proc, env, log))
@@ -364,19 +374,20 @@ def run_negative(scratch):
             cleanup_runs(attempt, scratch, runs)
 
 
-def run_cancellation(scratch):
+def run_cancellation(scratch, launcher_logs):
     for name, failure in [('cancel', 'cancel'), ('write-fails', 'cancel-write-fails'),
-                          ('before-ready', 'cancel-before-ready')]:
+                          ('before-ready', CANCEL_BEFORE_READY)]:
         case = scratch / f'{scratch.name}-{name}'
         case.mkdir()
-        run_cancellation_case(case, name, failure)
+        run_cancellation_case(case, name, failure, launcher_logs)
 
 
-def run_cancellation_case(scratch, name, failure):
+def run_cancellation_case(scratch, name, failure, launcher_logs):
     runs = []
     try:
-        start_runs(scratch, [(name, '', failure)], False, runs)
+        start_runs(scratch, [(name, '', failure)], False, runs, launcher_logs=launcher_logs)
         proc, env, log = runs[0]
+        release = cancellation_release(env)
         state = Path(env['XDG_STATE_HOME'])
         deadline = time.monotonic() + 600
         while not (state / 'odp-demo/run').is_file():
@@ -384,15 +395,15 @@ def run_cancellation_case(scratch, name, failure):
             time.sleep(0.1)
         project, work = record(state)
         handshake = Path(work) / 'handshake'
-        before_ready = name == 'before-ready'
-        waiting = ([scratch / 'before-ready.waiting'] if before_ready
+        before_ready = failure == CANCEL_BEFORE_READY
+        waiting = ([scratch / BEFORE_READY_WAITING] if before_ready
                    else [scratch / f'{project}-{slug}.waiting' for slug in SLUGS])
         while not all(path.exists() for path in waiting):
             assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
             time.sleep(0.1)
         assert (handshake / 'homes-ready').is_file() != before_ready
         assert not (handshake / 'instances-ready').exists()
-        if name != 'cancel':
+        if failure != 'cancel':
             (handshake / 'instances-aborted').mkdir()
             diagnostic = 'Could not write the scenario cancellation marker.'
         else:
@@ -402,11 +413,11 @@ def run_cancellation_case(scratch, name, failure):
             while diagnostic not in log.read_text():
                 assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
                 time.sleep(0.1)
-        (scratch / f'{name}.release').touch()
+        release.touch()
         assert proc.wait(timeout=90) == 143, log.read_text()
         output = log.read_text()
         assert diagnostic in output and 'The demo is left running' not in output, output
-        if name != 'cancel':
+        if failure != 'cancel':
             assert 'The launcher stopped before the instances were ready' not in output, output
         check_removed(project)
         assert not (state / 'odp-demo/run').exists() and not Path(work).exists()
@@ -415,7 +426,7 @@ def run_cancellation_case(scratch, name, failure):
     finally:
         with cleanup_actions() as attempt:
             if runs:
-                attempt((scratch / f'{name}.release').touch)
+                attempt(cancellation_release(runs[0][1]).touch)
             cleanup_runs(attempt, scratch, runs)
 
 
@@ -497,43 +508,48 @@ def check_tcp_readiness(scratch):
             remove_labelled(attempt, label, ('network', 'ls'), ('network', 'rm'))
 
 
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument('--negative', action='store_true', help='check unrelated failures and retry exhaustion')
+    cases.add_argument('--late-binds', action='store_true', help='inject Docker bind conflicts at all three publisher waves')
+    cases.add_argument('--default', action='store_true', help='check the default scripted journey and exit cleanup')
+    cases.add_argument('--cancellation', action='store_true', help='check scenario cancellation and failed marker writes')
+    cases.add_argument('--tcp-readiness', action='store_true', help='check socket health and the separate PLC TCP readiness gate')
+    parser.add_argument('--logs', type=Path, help='directory in which to retain launcher logs')
+    parser.add_argument('--second-checkout', type=Path, help='checkout to use for the second overlapping launch')
+    options = parser.parse_args()
+    scratch = Path(tempfile.mkdtemp(prefix='odp-keep-test-'))
+    launcher_logs = []
+    try:
+        try:
+            if options.negative:
+                run_negative(scratch)
+            elif options.default:
+                run_default(scratch)
+            elif options.cancellation:
+                run_cancellation(scratch, launcher_logs)
+            elif options.tcp_readiness:
+                check_tcp_readiness(scratch)
+            else:
+                run_overlap(scratch, options.late_binds, options.second_checkout)
+        finally:
+            if options.logs:
+                options.logs.mkdir(parents=True, exist_ok=True)
+                logs = launcher_logs if options.cancellation else scratch.glob('*.log')
+                for log in logs:
+                    shutil.copyfile(log, options.logs / log.name)
+    except BaseException:
+        print(f'Retained test state and launcher logs at {scratch}', file=sys.stderr)
+        raise
+    shutil.rmtree(scratch)
+    print('Kept demo Docker checks passed.')
+
+
 if __name__ == '__main__':
     if Path(sys.argv[0]).name == 'flock':
         intercept_flock()
     elif Path(sys.argv[0]).name == 'docker':
         intercept_docker()
     else:
-        parser = argparse.ArgumentParser(description=__doc__)
-        cases = parser.add_mutually_exclusive_group()
-        cases.add_argument('--negative', action='store_true', help='check unrelated failures and retry exhaustion')
-        cases.add_argument('--late-binds', action='store_true', help='inject Docker bind conflicts at all three publisher waves')
-        cases.add_argument('--default', action='store_true', help='check the default scripted journey and exit cleanup')
-        cases.add_argument('--cancellation', action='store_true', help='check scenario cancellation and failed marker writes')
-        cases.add_argument('--tcp-readiness', action='store_true', help='check socket health and the separate PLC TCP readiness gate')
-        parser.add_argument('--logs', type=Path, help='directory in which to retain launcher logs')
-        parser.add_argument('--second-checkout', type=Path, help='checkout to use for the second overlapping launch')
-        options = parser.parse_args()
-        scratch = Path(tempfile.mkdtemp(prefix='odp-keep-test-'))
-        try:
-            try:
-                if options.negative:
-                    run_negative(scratch)
-                elif options.default:
-                    run_default(scratch)
-                elif options.cancellation:
-                    run_cancellation(scratch)
-                elif options.tcp_readiness:
-                    check_tcp_readiness(scratch)
-                else:
-                    run_overlap(scratch, options.late_binds, options.second_checkout)
-            finally:
-                if options.logs:
-                    options.logs.mkdir(parents=True, exist_ok=True)
-                    pattern = '*/*.log' if options.cancellation else '*.log'
-                    for log in scratch.glob(pattern):
-                        shutil.copyfile(log, options.logs / log.name)
-        except BaseException:
-            print(f'Retained test state and launcher logs at {scratch}', file=sys.stderr)
-            raise
-        shutil.rmtree(scratch)
-        print('Kept demo Docker checks passed.')
+        main()
