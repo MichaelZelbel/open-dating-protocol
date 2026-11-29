@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { readInstance, stateDir } from './lib.mjs'
-import { homeProfileCheck } from './managed-check.mjs'
-import { collectorDiagnosticsEnv } from './managed-check-diagnostics.mjs'
-import { describeKongMismatch } from './managed-check-report.mjs'
+import { runCheck, verifyFailure, verifyKongFailure } from './managed-check-fixture.mjs'
 
 const header = 'x-cherry-seed-check-id'
 
@@ -25,34 +22,6 @@ function send(port, method, path, markers = []) {
     req.setTimeout(10_000, () => req.destroy(new Error('Gate probe timed out')))
     req.on('error', reject)
     req.end()
-  })
-}
-
-export function verifyFailure(result, status, signature, origin, gateway, functions) {
-  assert.equal(result.status, 1, `${origin}: check must exit 1`)
-  assert.ok(result.stdout.includes('PASS the test accounts are removed'), `${origin}: account cleanup must pass`)
-  assert.ok(!/fixture-profile-sentinel|Bearer |eyJ[a-zA-Z0-9_-]+\.|accessJwt/i.test(result.stdout + result.stderr),
-    `${origin}: failure output must exclude response and credential sentinels`)
-  const time = '\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z'
-  const prefix = `FAIL ${homeProfileCheck}`
-  const expected = new RegExp(`^${prefix} \\(owner-session at ${time}; HTTP ${status}; signature=${signature}; `
-    + `request-id=([a-f0-9]{32}); origin=${origin}; Kong=\\[${time} ${gateway}\\]; functions=\\[${functions.replaceAll('TIME', time)}\\]\\)$`, 'm')
-  const match = expected.exec(result.stdout)
-  if (!match && origin === 'Kong') {
-    console.error(describeKongMismatch(result, prefix, time, { status, signature, gateway, functions }))
-  }
-  assert.ok(match, `${origin}: expected the marked check request to produce matching service evidence`)
-  console.log(match[0])
-  return match[1]
-}
-
-export function verifyKongFailure(result) {
-  return verifyFailure(result, 503, 'other-json', 'Kong', 'exit 503', 'evidence-unavailable')
-}
-
-export function runCheck(checkout, name, env) {
-  return spawnSync(process.execPath, ['deploy/cherry-seed/check.mjs', '--name', name], {
-    cwd: checkout, env: { ...env, [collectorDiagnosticsEnv]: '1' }, timeout: 120_000, encoding: 'utf8',
   })
 }
 
@@ -155,14 +124,4 @@ async function runFixture() {
   }
 }
 
-function isFixtureEntry(entry) {
-  if (!entry) return false
-  if (import.meta.url === pathToFileURL(entry).href) return true
-  try {
-    return import.meta.url === pathToFileURL(realpathSync(entry)).href
-  } catch {
-    return false
-  }
-}
-
-if (isFixtureEntry(process.argv[1])) await runFixture()
+await runFixture()

@@ -134,9 +134,10 @@ with the pin changes committed, run `node deploy/cherry-seed/managed-check.runti
 a disposable local-home project and runs the documented check against controlled worker, dispatcher, and gateway
 failures. It also probes requests that should produce no diagnostic events.
 
-If the Kong attribution assertion fails, the fixture prints the redacted check failure line, the first field
-that failed to match, the timestamped Kong events for that request ID (or their absence), and the in-window
-collector status for Kong and functions:
+If the Kong attribution assertion fails, the fixture prints the redacted formatted FAIL line if present and
+explicitly reports when it is absent. It also prints the first field that failed to match. With a valid request
+ID, the report lists that request's timestamped Kong events or says they are absent. Without a valid request ID,
+it reports that Kong events are unavailable. The in-window collector status is reported for Kong and functions.
 
 - `complete` means a log read completed within the window, even if it found no matching events.
 - `container missing` means the service lookup succeeded and found no container.

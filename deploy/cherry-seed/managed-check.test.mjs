@@ -5,11 +5,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { Worker } from 'node:worker_threads'
+import { promisify } from 'node:util'
 import { renderEnv, stateDir } from './lib.mjs'
-import { verifyFailure, verifyKongFailure } from './managed-check.runtime.mjs'
+import { verifyFailure, verifyKongFailure } from './managed-check-fixture.mjs'
 import { formatFailure, homeProfileCheck, openOwnerSession, projectEvents, readSession } from './managed-check.mjs'
 
 const id = 'a'.repeat(32)
@@ -114,6 +114,9 @@ for (const [field, alter] of [
     const diagnostic = report(t, childResult(line))
     assert.equal(diagnostic.split('\n')[0], field === 'formatted FAIL line' ? 'Formatted FAIL line absent' : line)
     assert.ok(diagnostic.includes(`\nFirst mismatch: ${field}\n`))
+    if (field === 'formatted FAIL line' || field === 'request ID') {
+      assert.match(diagnostic, /^Kong events unavailable without a valid request ID$/m)
+    }
   })
 }
 
@@ -172,9 +175,10 @@ test('transport failure prints fixed evidence when the project has no containers
 })
 
 const runtime = new URL('./managed-check.runtime.mjs', import.meta.url)
+const fixtureModule = new URL('./managed-check-fixture.mjs', import.meta.url)
 const checkout = fileURLToPath(new URL('../..', import.meta.url))
 
-test('fixture dispatches direct and symlink launches and stays inert on import', (t) => {
+test('fixture dispatches direct and symlink launches and its helpers stay inert on import', (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'cherry-seed-entry-'))
   t.after(() => rmSync(scratch, { recursive: true, force: true }))
   const alias = join(scratch, 'alias.mjs')
@@ -189,10 +193,33 @@ test('fixture dispatches direct and symlink launches and stays inert on import',
     assert.match(result.stdout, /^Fixture instance:/)
     assert.match(result.stderr, /Command failed: git worktree add/)
   }
+  const loader = join(scratch, 'loader.mjs')
+  writeFileSync(loader, `
+    import { unlinkSync } from 'node:fs'
+    export async function resolve(specifier, context, nextResolve) {
+      const resolved = await nextResolve(specifier, context)
+      if (!context.parentURL) unlinkSync(${JSON.stringify(alias)})
+      return resolved
+    }
+  `)
+  const registerLoader = `import { register } from 'node:module'; register(${JSON.stringify(pathToFileURL(loader).href)})`
+  const removedAlias = launch('--import', `data:text/javascript,${encodeURIComponent(registerLoader)}`, alias)
+  assert.equal(removedAlias.status, 1, removedAlias.stderr)
+  assert.match(removedAlias.stdout, /^Fixture instance:/)
+  assert.match(removedAlias.stderr, /Command failed: git worktree add/)
+  symlinkSync(fileURLToPath(fixtureModule), alias)
+
   const importer = join(scratch, 'importer.mjs')
-  const importFixture = `await import(${JSON.stringify(runtime.href)})`
+  const importFixture = `await import(${JSON.stringify(fixtureModule.href)})`
   writeFileSync(importer, importFixture)
-  for (const imported of [launch(importer), launch('--input-type=module', '-e', importFixture, alias + '.missing')]) {
+  const unrelated = join(scratch, 'unrelated.mjs')
+  writeFileSync(unrelated, '')
+  for (const imported of [
+    launch(importer),
+    launch('--input-type=module', '-e', importFixture),
+    ...[fileURLToPath(fixtureModule), alias, alias + '.missing', unrelated].map((arg) =>
+      launch('--input-type=module', '-e', importFixture, arg)),
+  ]) {
     assert.equal(imported.status, 0, imported.stderr)
     assert.equal(imported.stdout + imported.stderr, '')
   }
@@ -323,14 +350,11 @@ test('the fixture child supplies marker-linked collector status and the standalo
     ANON_KEY: 'test-anon', SERVICE_ROLE_KEY: 'test-service',
   }))
 
-  // The synchronous fixture launcher runs off-thread so the local HTTP server can answer the child.
-  const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(`
-    import { parentPort, workerData } from 'node:worker_threads'
-    import { runCheck } from ${JSON.stringify(runtime.href)}
-    parentPort.postMessage(runCheck(...workerData))
-  `)}`), { workerData: [checkout, name, childEnv] })
-  t.after(() => worker.terminate())
-  const [result] = await once(worker, 'message')
+  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import { runCheck } from ${JSON.stringify(fixtureModule.href)}
+    console.log(JSON.stringify(runCheck(process.argv[1], process.argv[2], process.env)))
+  `, checkout, name], { cwd: scratch, env: childEnv, timeout: 5_000 })
+  const result = JSON.parse(stdout)
   const output = report(t, result)
   assert.match(requestId, /^[a-f0-9]{32}$/)
   assert.ok(output.includes('First mismatch: signature'))
