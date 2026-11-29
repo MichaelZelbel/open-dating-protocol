@@ -187,13 +187,17 @@ exit 0
             self.assertTrue(sibling.is_file())
             self.assertTrue(sibling_work.is_dir())
 
-    def make_legacy_record(self, scratch=None):
+    def make_legacy_record(self, scratch=None, *, locale='C'):
         scratch = scratch or self.scratch
         work = scratch / 'odp-two-homes.aBcDeFgH'
         (work / 'keep-home-config').mkdir(parents=True)
         project = 'odp-two-homes-abc000000099'
         marker = scratch / f'odp-demo-keep-{os.getuid()}.env'
-        marker.write_text(f'work={work}\nproject={project}\n')
+        with marker.open('wb') as stream:
+            subprocess.run(
+                ['bash', '-c', r'printf "work=%q\nproject=%q\n" "$1" "$2"', 'bash', work, project],
+                env={**self.env, 'LC_ALL': locale}, stdout=stream, check=True, timeout=5,
+            )
         return marker, project, work
 
     def test_keep_refuses_to_replace_legacy_marker(self):
@@ -218,6 +222,37 @@ exit 0
         self.assertFalse(work.exists())
         self.assertTrue(sibling.is_file())
         self.assertTrue(sibling_work.is_dir())
+
+    def test_legacy_stop_across_locales_requires_matching_ownership(self):
+        foreign = self.scratch / 'foreign-home'
+        foreign.mkdir()
+        for writer, reader in (('C.utf8', 'C'), ('C', 'C.utf8')):
+            with self.subTest(writer=writer, reader=reader):
+                scratch = self.scratch / f'café demo {writer}'
+                marker, project, work = self.make_legacy_record(scratch, locale=writer)
+                container = scratch / 'legacy-container'
+                container.touch()
+                contents = marker.read_bytes()
+                self.assertEqual(b'caf\xc3\xa9' in contents, writer == 'C.utf8')
+                env = {'LC_ALL': reader, 'TMPDIR': str(scratch), 'LEGACY_PROJECT': project}
+
+                self.log.write_text('')
+                result = self.run_demo('b', '--stop', **env, LEGACY_BIND=str(foreign))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('Could not verify the legacy kept demo', result.stderr)
+                self.assertIn('container inspect', self.log.read_text())
+                self.assertNotIn('rm ', self.log.read_text())
+                self.assertEqual(marker.read_bytes(), contents)
+                self.assertTrue(work.is_dir())
+                self.assertTrue(container.is_file())
+                self.assertEqual(list((self.scratch / 'b/odp-demo').iterdir()), [])
+
+                result = self.run_demo('b', '--stop', **env, LEGACY_BIND=str(work / 'keep-home-config'))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(marker.exists())
+                self.assertFalse(work.exists())
+                self.assertFalse(container.exists())
+                self.assertEqual(list((self.scratch / 'b/odp-demo').iterdir()), [])
 
     def test_stop_recovers_legacy_demo_with_symlinked_tmpdir(self):
         alias = self.scratch / 'tmp-alias'
@@ -286,6 +321,8 @@ exit 0
         self.assertTrue(marker.exists())
         self.assertTrue(work.exists())
 
+        journal = self.scratch / 'a/odp-demo/legacy-abc000000099'
+        saved_proof = journal.read_bytes()
         block.unlink()
         for engine, metadata in (
             ('other-engine', 'original volume'), ('original-engine', 'replacement volume'),
@@ -299,6 +336,7 @@ exit 0
                 self.assertTrue(volume.exists())
                 self.assertTrue(marker.exists())
                 self.assertTrue(work.exists())
+                self.assertEqual(journal.read_bytes(), saved_proof)
 
         volume.write_text('original volume')
         result = self.run_demo('a', '--stop', **env)

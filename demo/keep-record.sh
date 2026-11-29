@@ -28,19 +28,60 @@ read_keep_record() {
       ( ! -e "$work" || ( -d "$work" && -O "$work" ) ) ]]
 }
 
-# Main wrote two Bash %q assignments. Match that exact format without executing the file.
+# Decode the two forms Bash %q writes for a nonempty path. Use bytes because
+# printable non-ASCII characters may be literal or octal depending on LC_CTYPE.
+decode_legacy_keep_record() {
+  python3 - "$1" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+record = re.fullmatch(
+    rb"work=([^\n]+)\nproject=(odp-two-homes-[0-9a-f]{12})\n",
+    Path(sys.argv[1]).read_bytes(),
+)
+if record is None:
+    sys.exit(1)
+quoted, project = record.groups()
+
+if quoted.startswith(b"$'") and quoted.endswith(b"'"):
+    value = quoted[2:-1]
+    escapes = {
+        b"a": b"\a", b"b": b"\b", b"E": b"\x1b", b"f": b"\f",
+        b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v",
+        b"\\": b"\\", b"'": b"'",
+    }
+    escape = rb"\\([0-3][0-7]{2}|[abEfnrtv\\'])"
+    if not re.fullmatch(rb"(?:[^\\'\x00-\x1f\x7f]|" + escape + rb")+", value):
+        sys.exit(1)
+
+    def unescape(match):
+        code = match[1]
+        return bytes([int(code, 8)]) if len(code) == 3 else escapes[code]
+
+    work = re.sub(escape, unescape, value)
+else:
+    if not re.fullmatch(rb"""(?:[^\\'"$\x60&;|<>() \x00-\x1f\x7f]|\\[ -~])+""", quoted):
+        sys.exit(1)
+    work = re.sub(rb"\\(.)", rb"\1", quoted)
+
+if b"\0" in work:
+    sys.exit(1)
+sys.stdout.buffer.write(work + b"\0" + project + b"\0")
+PY
+}
+
 read_legacy_keep_record() {
-  local marker="$1" scratch="$2" work_line project_line
+  local marker="$1" scratch="$2" candidate locked_marker
   [[ -f "$marker" && ! -L "$marker" && -O "$marker" ]] || return 1
   exec {legacy_lock}<"$marker"
   flock --exclusive --wait 30 "$legacy_lock" || return 1
-  [[ "$marker" -ef "/proc/$$/fd/$legacy_lock" ]] || return 1
+  locked_marker="/proc/$$/fd/$legacy_lock"
+  [[ "$marker" -ef "$locked_marker" ]] || return 1
+  legacy_marker_id="$(stat -Lc '%d:%i:%z' -- "$locked_marker")" || return 1
   {
-    IFS= read -r work_line && IFS= read -r project_line
-  } < "$marker" || return 1
-  project="${project_line#project=}"
-  [[ "$project_line" == "project=$project" && "$project" =~ ^odp-two-homes-[0-9a-f]{12}$ ]] || return 1
-  legacy_marker_id="$(stat -Lc '%d:%i:%z' -- "/proc/$$/fd/$legacy_lock")" || return 1
+    IFS= read -r -d '' candidate && IFS= read -r -d '' project
+  } < <(decode_legacy_keep_record "$locked_marker") || return 1
   legacy_journal="$keep_dir/legacy-${project##*-}"
   if [[ -e "$legacy_journal" || -L "$legacy_journal" ]]; then
     [[ -f "$legacy_journal" && ! -L "$legacy_journal" && -O "$legacy_journal" ]] || return 1
@@ -48,28 +89,21 @@ read_legacy_keep_record() {
     [[ ${#legacy_proof[@]} -gt 4 && "${legacy_proof[0]}" == "$legacy_marker_id" ]] || return 1
     engine="${legacy_proof[1]}"
     legacy_work_id="${legacy_proof[2]}"
-    legacy_work_matches "$marker" "$scratch" "${legacy_proof[3]}" || return 1
+    [[ "$candidate" == "${legacy_proof[3]}" ]] && legacy_work_matches "$scratch" "$candidate" || return 1
     if [[ -e "$work" ]]; then
       [[ "$(stat -c '%d:%i' -- "$work")" == "$legacy_work_id" ]] || return 1
     fi
     return 0
   fi
-  local candidate
-  for candidate in "$scratch"/odp-two-homes.????????; do
-    [[ -d "$candidate" ]] || continue
-    legacy_work_matches "$marker" "$scratch" "$candidate" || continue
-    legacy_work_id="$(stat -c '%d:%i' -- "$work")" || return 1
-    return 0
-  done
-  return 1
+  [[ -d "$candidate" ]] && legacy_work_matches "$scratch" "$candidate" || return 1
+  legacy_work_id="$(stat -c '%d:%i' -- "$work")"
 }
 
 legacy_work_matches() {
-  local marker="$1" scratch="$2" candidate="$3"
+  local scratch="$1" candidate="$2"
   [[ "$candidate" == "$scratch"/odp-two-homes.???????? &&
     "${candidate##*/}" == odp-two-homes.???????? && ! -L "$candidate" &&
     ( ! -e "$candidate" || ( -d "$candidate" && -O "$candidate" ) ) ]] &&
-    cmp -s "$marker" <(printf 'work=%q\nproject=%q\n' "$candidate" "$project") &&
     canonical_path work -m -- "$candidate" || return 1
   legacy_candidate="$candidate"
 }
