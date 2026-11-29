@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readInstance, stateDir } from './lib.mjs'
 import { homeProfileCheck } from './managed-check.mjs'
+import { collectorDiagnosticsEnv } from './managed-check-diagnostics.mjs'
 import { describeKongMismatch } from './managed-check-report.mjs'
 
 const header = 'x-cherry-seed-check-id'
@@ -49,6 +50,12 @@ export function verifyKongFailure(result) {
   return verifyFailure(result, 503, 'other-json', 'Kong', 'exit 503', 'evidence-unavailable')
 }
 
+export function runCheck(checkout, name, env) {
+  return spawnSync(process.execPath, ['deploy/cherry-seed/check.mjs', '--name', name], {
+    cwd: checkout, env: { ...env, [collectorDiagnosticsEnv]: '1' }, timeout: 120_000, encoding: 'utf8',
+  })
+}
+
 async function runFixture() {
   const repo = join(import.meta.dirname, '..', '..')
   // Both worker and state directories are interpolated into short Compose bind mounts.
@@ -64,12 +71,6 @@ async function runFixture() {
 
   function run(file, args, { cwd = checkout, timeout = 30_000, stdio = 'pipe' } = {}) {
     return execFileSync(file, args, { cwd, env, timeout, stdio, encoding: 'utf8' })
-  }
-
-  function runCheck() {
-    return spawnSync(process.execPath, ['deploy/cherry-seed/check.mjs', '--name', name], {
-      cwd: checkout, env: { ...env, CS_MANAGED_FIXTURE_DIAGNOSTICS: '1' }, timeout: 120_000, encoding: 'utf8',
-    })
   }
 
   let worktreeAdded = false
@@ -115,7 +116,7 @@ async function runFixture() {
     ]) {
       assert.equal(await send(port, method, path, markers), status, `${method} ${path}`)
     }
-    const requestId = verifyFailure(runCheck(), 503, 'managed-profile-unavailable', 'managed worker', 'service 503', 'TIME entered, TIME worker 503')
+    const requestId = verifyFailure(runCheck(checkout, name, env), 503, 'managed-profile-unavailable', 'managed worker', 'service 503', 'TIME entered, TIME worker 503')
     for (const [id, prefix] of [[kong, 'cs-check-kong'], [functions, 'cs-check-functions']]) {
       const logs = spawnSync('docker', ['logs', '--since', since, id], { env, encoding: 'utf8', timeout: 10_000 })
       assert.equal(logs.status, 0, `Read ${prefix} logs`)
@@ -128,10 +129,10 @@ async function runFixture() {
 
     rmSync(entry)
     run('docker', ['restart', functions])
-    verifyFailure(runCheck(), 500, 'other-json', 'functions dispatch', 'service 500', 'TIME entered, TIME dispatch-error')
+    verifyFailure(runCheck(checkout, name, env), 500, 'other-json', 'functions dispatch', 'service 500', 'TIME entered, TIME dispatch-error')
 
     run('docker', ['stop', functions])
-    verifyKongFailure(runCheck())
+    verifyKongFailure(runCheck(checkout, name, env))
   } catch (error) {
     console.error(error)
     process.exitCode = 1
@@ -154,4 +155,14 @@ async function runFixture() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await runFixture()
+function isFixtureEntry(entry) {
+  if (!entry) return false
+  if (import.meta.url === pathToFileURL(entry).href) return true
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(entry)).href
+  } catch {
+    return false
+  }
+}
+
+if (isFixtureEntry(process.argv[1])) await runFixture()

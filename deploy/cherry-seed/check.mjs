@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { collectorDiagnosticsEnv } from './managed-check-diagnostics.mjs'
 import { homeProfileCheck, openOwnerSession } from './managed-check.mjs'
 import { readInstance, slugOf, stateDir } from './lib.mjs'
 
@@ -120,7 +121,7 @@ async function profileOnHome(person) {
     token: person.token, body: { operation: 'owner-session' }, headers: { 'x-cherry-seed-check-id': id },
   }), project)
   if (failure) {
-    if (process.env.CS_MANAGED_FIXTURE_DIAGNOSTICS === '1') console.error(collectorStatus)
+    if (process.env[collectorDiagnosticsEnv] === '1') console.error(collectorStatus)
     return failure
   }
   const home = projectContainers().find((id) => docker('inspect', '--format', '{{index .Config.Labels "com.docker.compose.service"}}', id) === 'home')

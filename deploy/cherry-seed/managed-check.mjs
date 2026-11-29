@@ -3,6 +3,8 @@ import { randomBytes } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
+import { collectorStates, formatCollectorStatus } from './managed-check-diagnostics.mjs'
+
 export const homeProfileCheck = 'each account has an account on the home, and its profile is written there and read back from the home'
 
 const docker = promisify(execFile)
@@ -174,7 +176,8 @@ async function collectEvents(project, id, start, status) {
     if (remaining > 0) await delay(Math.min(100, remaining))
   }
   const collection = Object.fromEntries(services.map(({ service, container }) => [
-    service, container === '' ? 'container missing' : evidence.incomplete[service] === false ? 'complete' : 'incomplete',
+    service, container === '' ? collectorStates.missing
+      : evidence.incomplete[service] === false ? collectorStates.complete : collectorStates.incomplete,
   ]))
   return { ...evidence, collection }
 }
@@ -195,9 +198,8 @@ export async function openOwnerSession(request, project) {
   if (result.session) return result
 
   const evidence = await collectEvents(project, id, start, status)
-  const { kong, functions } = evidence.collection
   return {
     failure: formatFailure({ id, time, status, signature: result.signature }, evidence),
-    collectorStatus: `Owner-session collector ${id}: Kong ${kong}; functions ${functions}`,
+    collectorStatus: formatCollectorStatus(id, evidence.collection),
   }
 }

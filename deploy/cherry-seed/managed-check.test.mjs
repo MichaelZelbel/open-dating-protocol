@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { Worker } from 'node:worker_threads'
+import { renderEnv, stateDir } from './lib.mjs'
 import { verifyFailure, verifyKongFailure } from './managed-check.runtime.mjs'
 import { formatFailure, homeProfileCheck, openOwnerSession, projectEvents, readSession } from './managed-check.mjs'
 
@@ -166,13 +171,51 @@ test('transport failure prints fixed evidence when the project has no containers
   assert.doesNotMatch(result.failure, /auth-sentinel/)
 })
 
-for (const mode of ['noisy', 'delayed', 'replay', 'interrupted', 'overflow', 'stall', 'failed-lookup', 'ambiguous-lookup', 'missing-kong', 'missing-functions']) {
-  test(`collector preserves matching events with ${mode} Docker reads`, { timeout: 8_000 }, async (t) => {
-    const scratch = mkdtempSync(join(tmpdir(), 'cherry-seed-check-'))
-    const fixture = join(scratch, 'request.json')
-    const script = fileURLToPath(new URL('./managed-check-docker.fixture.mjs', import.meta.url))
-    writeFileSync(join(scratch, 'docker'), `#!/bin/sh\nexec node "$CS_DOCKER_SCRIPT" "$@"\n`, { mode: 0o755 })
-    const env = { PATH: `${scratch}:${process.env.PATH}`, CS_DOCKER_FIXTURE: fixture, CS_DOCKER_SCRIPT: script }
+const runtime = new URL('./managed-check.runtime.mjs', import.meta.url)
+const checkout = fileURLToPath(new URL('../..', import.meta.url))
+
+test('fixture dispatches direct and symlink launches and stays inert on import', (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'cherry-seed-entry-'))
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
+  const alias = join(scratch, 'alias.mjs')
+  symlinkSync(fileURLToPath(runtime), alias)
+  writeFileSync(join(scratch, 'git'), '#!/bin/sh\nexit 73\n', { mode: 0o755 })
+  const launch = (...args) => spawnSync(process.execPath, args, {
+    env: { ...process.env, PATH: `${scratch}:${process.env.PATH}` }, encoding: 'utf8', timeout: 5_000,
+  })
+  for (const entry of [fileURLToPath(runtime), alias]) {
+    const result = launch(entry)
+    assert.equal(result.status, 1, result.stderr)
+    assert.match(result.stdout, /^Fixture instance:/)
+    assert.match(result.stderr, /Command failed: git worktree add/)
+  }
+  const importer = join(scratch, 'importer.mjs')
+  const importFixture = `await import(${JSON.stringify(runtime.href)})`
+  writeFileSync(importer, importFixture)
+  for (const imported of [launch(importer), launch('--input-type=module', '-e', importFixture, alias + '.missing')]) {
+    assert.equal(imported.status, 0, imported.stderr)
+    assert.equal(imported.stdout + imported.stderr, '')
+  }
+})
+
+function dockerFixture(t) {
+  const scratch = mkdtempSync(join(tmpdir(), 'cherry-seed-check-'))
+  t.after(() => rmSync(scratch, { recursive: true, force: true }))
+  const fixture = join(scratch, 'request.json')
+  const script = fileURLToPath(new URL('./managed-check-docker.fixture.mjs', import.meta.url))
+  writeFileSync(join(scratch, 'docker'), `#!/bin/sh\nexec node "$CS_DOCKER_SCRIPT" "$@"\n`, { mode: 0o755 })
+  const env = { PATH: `${scratch}:${process.env.PATH}`, CS_DOCKER_FIXTURE: fixture, CS_DOCKER_SCRIPT: script }
+  return { scratch, fixture, env }
+}
+
+const incompleteModes = ['interrupted', 'overflow', 'stall', 'failed-lookup', 'ambiguous-lookup']
+const collectionCases = [
+  ...['noisy', 'delayed', 'replay', ...incompleteModes, 'missing-kong', 'missing-functions'].map((mode) => [mode, 'functions']),
+  ...incompleteModes.map((mode) => [mode, 'kong']),
+]
+for (const [mode, target] of collectionCases) {
+  test(`collector preserves matching events with ${mode} Docker reads for ${target}`, { timeout: 8_000 }, async (t) => {
+    const { fixture, env } = dockerFixture(t)
     for (const [key, value] of Object.entries(env)) {
       const before = process.env[key]
       process.env[key] = value
@@ -181,7 +224,6 @@ for (const mode of ['noisy', 'delayed', 'replay', 'interrupted', 'overflow', 'st
         else process.env[key] = before
       })
     }
-    t.after(() => rmSync(scratch, { recursive: true, force: true }))
 
     const emptyRead = mode === 'missing-kong' || mode === 'missing-functions'
     if (emptyRead) {
@@ -190,18 +232,24 @@ for (const mode of ['noisy', 'delayed', 'replay', 'interrupted', 'overflow', 'st
       t.mock.method(performance, 'now', () => now() + (existsSync(fixture + '.empty-read') ? 2_000 : 0))
     }
     const { failure, collectorStatus } = await openOwnerSession((id) => {
-      writeFileSync(fixture, JSON.stringify({ id, time, mode }))
+      writeFileSync(fixture, JSON.stringify({ id, time, mode, target }))
       return Response.json({ error: knownError }, { status: 503 })
     }, 'cherry-seed-collector-fixture')
+    const output = report(t, childResult(failLine(failure), collectorStatus))
     if (emptyRead) {
-      const output = report(t, childResult(failLine(failure), collectorStatus))
       const states = mode === 'missing-kong' ? 'Kong container missing; functions complete' : 'Kong complete; functions container missing'
       assert.ok(output.includes(`In-window collector status: ${states}`), output)
       assert.match(failure, /Kong=\[evidence-unavailable\]; functions=\[evidence-unavailable\]$/)
       return
     }
+    if (target === 'kong') {
+      assert.ok(output.includes('In-window collector status: Kong incomplete; functions container missing'), output)
+      assert.match(failure, /origin=unknown \(Kong evidence incomplete\)/)
+      return
+    }
     const complete = ['noisy', 'delayed', 'replay'].includes(mode)
     const missing = ['failed-lookup', 'ambiguous-lookup'].includes(mode)
+    assert.ok(output.includes(`In-window collector status: Kong complete; functions ${complete ? 'complete' : 'incomplete'}`), output)
     const origin = complete ? 'managed worker' : 'upstream of Kong (functions evidence incomplete)'
     assert.ok(failure.includes(`origin=${origin};`), failure)
     assert.ok(failure.includes(`Kong=[${time} service 503]`))
@@ -218,3 +266,84 @@ for (const mode of ['noisy', 'delayed', 'replay', 'interrupted', 'overflow', 'st
     assert.doesNotMatch(failure, /profile-sentinel/)
   })
 }
+
+
+test('an unrecognized collector state leaves the other service visible', (t) => {
+  const emitted = t.mock.method(console, 'error', () => {})
+  for (const [metadata, expected] of [
+    ['Kong unknown-state; functions complete', 'Kong unavailable; functions complete'],
+    ['Kong incomplete; functions unknown-state', 'Kong incomplete; functions unavailable'],
+  ]) {
+    const result = childResult(kongFailure(noEvidence), `Owner-session collector ${id}: ${metadata}\n`)
+    assert.throws(() => verifyKongFailure(result), evidenceError('Kong'))
+    assert.ok(emitted.mock.calls.at(-1).arguments[0].endsWith(`In-window collector status: ${expected}`))
+  }
+})
+
+test('the fixture child supplies marker-linked collector status and the standalone checker stays quiet', { timeout: 10_000 }, async (t) => {
+  const { scratch, fixture, env } = dockerFixture(t)
+  const childEnv = { ...process.env, ...env, XDG_STATE_HOME: scratch }
+  delete childEnv.CS_MANAGED_FIXTURE_DIAGNOSTICS
+  const name = 'collector-child'
+  const instance = stateDir(name, childEnv)
+  mkdirSync(instance, { recursive: true })
+  let email
+  let requestId
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const path = req.url.split('?')[0]
+    let data = {}
+    if (path === '/auth/v1/signup') {
+      email = JSON.parse(body).email
+      data = { id: email }
+    } else if (path === '/auth/v1/token') {
+      data = { access_token: 'test-token' }
+    } else if (path === '/rest/v1/rpc/my_account') {
+      data = { email }
+    } else if (path === '/rest/v1/lights') {
+      data = []
+    } else if (path === '/functions/v1/odp-managed' && req.method === 'POST') {
+      requestId = req.headers['x-cherry-seed-check-id']
+      writeFileSync(fixture, JSON.stringify({ id: requestId, time, mode: 'child' }))
+      res.statusCode = 503
+      data = { error: knownError, profile: 'fixture-profile-sentinel', accessJwt: 'Bearer eyJsecret.token' }
+    } else if (path === '/rest/v1/profiles' && !req.headers.apikey) {
+      res.statusCode = 401
+    }
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify(data))
+  })
+  server.listen(0, '127.0.0.1')
+  t.after(() => server.close())
+  await once(server, 'listening')
+  const port = String(server.address().port)
+  writeFileSync(join(instance, 'instance.env'), renderEnv({
+    CS_APP_PORT: port, CS_API_PORT: port, CS_HOME_PORT: port, CS_WITH_HOME: 'true',
+    ANON_KEY: 'test-anon', SERVICE_ROLE_KEY: 'test-service',
+  }))
+
+  // The synchronous fixture launcher runs off-thread so the local HTTP server can answer the child.
+  const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(`
+    import { parentPort, workerData } from 'node:worker_threads'
+    import { runCheck } from ${JSON.stringify(runtime.href)}
+    parentPort.postMessage(runCheck(...workerData))
+  `)}`), { workerData: [checkout, name, childEnv] })
+  t.after(() => worker.terminate())
+  const [result] = await once(worker, 'message')
+  const output = report(t, result)
+  assert.match(requestId, /^[a-f0-9]{32}$/)
+  assert.ok(output.includes('First mismatch: signature'))
+  assert.ok(output.includes(`Kong events for ${requestId}: ${time} exit 503`))
+  assert.ok(output.includes('In-window collector status: Kong complete; functions container missing'), output)
+  assert.doesNotMatch(output, /fixture-profile-sentinel|Bearer |eyJsecret|accessJwt/)
+
+  const standalone = await new Promise((resolve) => {
+    execFile(process.execPath, ['deploy/cherry-seed/check.mjs', '--name', name], {
+      cwd: checkout, env: childEnv, timeout: 5_000,
+    }, (error, stdout, stderr) => resolve({ status: error?.code, stdout, stderr }))
+  })
+  assert.equal(standalone.status, 1)
+  assert.match(standalone.stdout, new RegExp(`request-id=${requestId}; origin=Kong`))
+  assert.equal(standalone.stderr, '')
+})
