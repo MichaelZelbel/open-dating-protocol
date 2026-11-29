@@ -134,6 +134,17 @@ with the pin changes committed, run `node deploy/cherry-seed/managed-check.runti
 a disposable local-home project and runs the documented check against controlled worker, dispatcher, and gateway
 failures. It also probes requests that should produce no diagnostic events.
 
+If the Kong attribution assertion fails, the fixture prints the redacted formatted FAIL line if present and
+explicitly reports when it is absent. It also prints the first field that failed to match. With a valid request
+ID, the report lists that request's timestamped Kong events or says they are absent. Without a valid request ID,
+it reports that Kong events are unavailable. The in-window collector status is reported for Kong and functions.
+
+- `complete` means a log read completed within the window, even if it found no matching events.
+- `container missing` means the service lookup succeeded and found no container.
+- `incomplete` means the lookup failed or was ambiguous, the log read did not complete successfully within the
+  window, or the collector reached its matching-record limit and dropped events.
+- `unavailable` means the fixture had no recognized collector status for that service and request ID.
+
 The fixture prints its instance name and scratch directory before startup. If you cancel it with Ctrl-C or
 teardown fails, wait for the fixture command to exit, then use those two printed values from the original checkout:
 

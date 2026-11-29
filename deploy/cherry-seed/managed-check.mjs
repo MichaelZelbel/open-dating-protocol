@@ -3,6 +3,10 @@ import { randomBytes } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
+import { collectorStates, formatCollectorStatus } from './managed-check-diagnostics.mjs'
+
+export const homeProfileCheck = 'each account has an account on the home, and its profile is written there and read back from the home'
+
 const docker = promisify(execFile)
 const timestamp = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.(\d{9})Z /
 // The pinned Kong version wraps the log-phase plugin message in this Nginx envelope.
@@ -171,7 +175,11 @@ async function collectEvents(project, id, start, status) {
     const remaining = deadline - performance.now()
     if (remaining > 0) await delay(Math.min(100, remaining))
   }
-  return evidence
+  const collection = Object.fromEntries(services.map(({ service, container }) => [
+    service, container === '' ? collectorStates.missing
+      : evidence.incomplete[service] === false ? collectorStates.complete : collectorStates.incomplete,
+  ]))
+  return { ...evidence, collection }
 }
 
 export async function openOwnerSession(request, project) {
@@ -190,5 +198,8 @@ export async function openOwnerSession(request, project) {
   if (result.session) return result
 
   const evidence = await collectEvents(project, id, start, status)
-  return { failure: formatFailure({ id, time, status, signature: result.signature }, evidence) }
+  return {
+    failure: formatFailure({ id, time, status, signature: result.signature }, evidence),
+    collectorStatus: formatCollectorStatus(id, evidence.collection),
+  }
 }

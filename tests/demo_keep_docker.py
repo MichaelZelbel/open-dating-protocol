@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
@@ -19,6 +20,10 @@ from urllib.request import ProxyHandler, build_opener
 ROOT = Path(__file__).resolve().parents[1]
 SLUGS = ('cherry-seed', 'city-walks', 'world-hangouts')
 RUN = ['bash', str(ROOT / 'demo/run.sh')]
+CANCEL_BEFORE_READY = 'cancel-before-ready'
+BEFORE_READY_WAITING = 'before-ready.waiting'
+RETRY = 'A selected loopback port was taken during startup. Retrying the kept demo.'
+EXHAUSTED = 'A selected loopback port was taken on the final startup attempt.'
 
 
 def docker(*args):
@@ -116,8 +121,9 @@ def intercept_flock():
     os.execv(os.environ['DEMO_REAL_FLOCK'], ['flock', *args])
 
 
-def publication_conflict(diagnostic, port):
-    address = re.escape(f'127.0.0.1:{port}')
+def publication_conflict(diagnostic, port=None):
+    selected_port = r'[0-9]+' if port is None else re.escape(port)
+    address = rf'127\.0\.0\.1:{selected_port}'
     return re.fullmatch(
         rf'Error response from daemon: [^\n]*(?:Bind for {address} failed: port is already allocated'
         rf'|RootlessKit PortManager\.AddPort\(\): listen tcp4 {address}: bind: address already in use'
@@ -153,7 +159,9 @@ def inject_publication(args, marker, port):
          'node:22-bookworm', 'node', '-e', 'setInterval(() => {}, 1000)'],
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=60,
     )
-    if blocker.returncode:
+    owned = blocker.returncode == 0
+    holder = name
+    if not owned:
         diagnostic = blocker.stderr.strip().removeprefix('docker: ').removesuffix(
             "\n\nRun 'docker run --help' for more information"
         )
@@ -163,48 +171,104 @@ def inject_publication(args, marker, port):
         (marker.parent / f'{marker.name}-{port}-external.log').write_text(
             f'Fixture could not publish 127.0.0.1:{port}; holder: {holder}\n{blocker.stderr}'
         )
-        # Preserve Compose's own result so the demo can classify the collision.
-        # Leave the marker unwritten so the next attempt still injects this wave.
-        return subprocess.run([engine, *args], timeout=600).returncode
 
     try:
         result = subprocess.run([engine, *args], stderr=subprocess.PIPE, text=True, timeout=600)
     finally:
-        subprocess.run([engine, 'rm', '--force', name], stdout=subprocess.DEVNULL,
-                       check=True, timeout=60)
+        if owned:
+            subprocess.run([engine, 'rm', '--force', name], stdout=subprocess.DEVNULL,
+                           check=True, timeout=60)
 
-    # Count only the exact collision created by the fixture's own publisher.
-    if result.returncode == 0 or not publication_conflict(result.stderr, port):
+    diagnostic = result.stderr.strip()
+    if result.returncode and publication_conflict(diagnostic, port):
+        evidence = marker.with_name(f'{marker.name}-{port}.bind.json')
+        with evidence.open('x') as recorded:
+            json.dump({'wave': marker.name, 'port': port, 'owned': owned, 'holder': holder,
+                       'status': result.returncode, 'diagnostic': diagnostic}, recorded)
+        if owned:
+            marker.touch()
+    elif owned:
         sys.exit(f'Expected a publication conflict for {marker.name} on {port}; '
-                 f'Compose exited {result.returncode}: {result.stderr.strip()}')
-    with marker.open('a') as recorded:
-        recorded.write(port + '\n')
-    (marker.parent / f'{marker.name}-{port}.log').write_text(
-        f'Fixture publisher: {name} on 127.0.0.1:{port}\n'
-        f'{result.stderr}'
-    )
+                 f'Compose exited {result.returncode}: {diagnostic}')
+    # Let the launcher classify Compose's output. A third-party collision leaves
+    # the wave armed, even when Compose confirms that the selected port was taken.
     sys.stderr.write(result.stderr)
     return result.returncode
+
+
+def check_bind_attempts(scratch, project, output, waves, ports, *, exhausted=False):
+    # The launcher joins each wave before printing its retry decision. Match
+    # exactly one failed target Compose call to the diagnostic in that attempt.
+    targets = {f'{project}-home-home-edge': 'home-edge',
+               f'{project}-cherry-seed-kong': 'kong',
+               f'{project}-cherry-seed-app': 'app'}
+    evidence = {}
+    rejected = set()
+    for path in scratch.glob(f'{project}-*.bind.json'):
+        result = json.loads(path.read_text())
+        port = result['port']
+        diagnostic = result['diagnostic']
+        assert result['wave'] in targets and targets[result['wave']] in waves, result
+        assert result['status'] != 0 and publication_conflict(diagnostic, port), result
+        assert port not in rejected and port not in ports, (result, rejected, ports)
+        assert diagnostic not in evidence, result
+        evidence[diagnostic] = result
+        rejected.add(port)
+
+    diagnostics = []
+    owned = []
+    retries = 0
+    final_failure = False
+    for line in output.splitlines():
+        if publication_conflict(line):
+            diagnostics.append(line.strip())
+        if line in (RETRY, EXHAUSTED):
+            assert not final_failure and len(diagnostics) == 1, (line, diagnostics, output)
+            result = evidence.pop(diagnostics.pop(), None)
+            assert result is not None, (line, output)
+            if result['owned']:
+                owned.append(targets[result['wave']])
+            if line == RETRY:
+                retries += 1
+            else:
+                final_failure = True
+
+    assert not evidence and not diagnostics, (evidence, diagnostics, output)
+    assert retries <= 2 and final_failure == exhausted, output
+    if exhausted:
+        assert retries == 2, output
+    assert sorted(owned) == sorted(waves), (owned, waves, output)
+
+
+def cancellation_release(env):
+    return Path(env['DEMO_TEST_GATE']) / f'{env["DEMO_TEST_RUN"]}.release'
+
+
+def instance_waiting_path(gate, project):
+    return gate / f'{project}.waiting'
+
 
 
 def intercept_docker():
     args = sys.argv[1:]
     waves = os.environ['DEMO_TEST_WAVES'].split(',')
     failure = os.environ.get('DEMO_TEST_FAILURE', '')
-    if failure == 'cancel-before-ready' and args[:1] == ['compose'] and args[-1:] == ['scenario']:
+    if failure == CANCEL_BEFORE_READY and args[:1] == ['compose'] and args[-1:] == ['scenario']:
         gate = Path(os.environ['DEMO_TEST_GATE'])
-        (gate / 'before-ready.waiting').touch()
+        (gate / BEFORE_READY_WAITING).touch()
         deadline = time.monotonic() + 60
-        while not (gate / 'before-ready.release').exists():
+        release = cancellation_release(os.environ)
+        while not release.exists():
             if time.monotonic() >= deadline:
                 sys.exit('Timed out waiting to create the scenario')
             time.sleep(0.1)
     if failure.startswith('cancel') and args[:1] == ['compose'] and args[-2:] == ['functions', 'app']:
         project = args[args.index('--project-name') + 1]
         gate = Path(os.environ['DEMO_TEST_GATE'])
-        (gate / f'{project}.waiting').touch()
+        instance_waiting_path(gate, project).touch()
         deadline = time.monotonic() + 60
-        while not (gate / f'{os.environ["DEMO_TEST_RUN"]}.release').exists():
+        release = cancellation_release(os.environ)
+        while not release.exists():
             if time.monotonic() >= deadline:
                 sys.exit('Timed out waiting for cancellation test release')
             time.sleep(0.1)
@@ -227,7 +291,7 @@ def intercept_docker():
                 port = str(endpoints(state)[key])
             marker = Path(os.environ['DEMO_TEST_GATE']) / f'{project}-{wave}'
             if failure == 'unrelated':
-                marker.touch()
+                marker.with_suffix('.unrelated').touch()
                 print('Error response from daemon: test service failed to start', file=sys.stderr)
                 raise SystemExit(1)
             if not marker.exists() or failure == 'exhausted':
@@ -235,7 +299,7 @@ def intercept_docker():
     os.execv(os.environ['DEMO_REAL_DOCKER'], ['docker', *args])
 
 
-def start_runs(scratch, plans, overlap, runs, *, default=False, second_checkout=None):
+def start_runs(scratch, plans, overlap, runs, *, default=False, second_checkout=None, launcher_logs=None):
     tmp = scratch / 'tmp'
     tmp.mkdir()
     bin_dir = scratch / 'bin'
@@ -262,6 +326,8 @@ def start_runs(scratch, plans, overlap, runs, *, default=False, second_checkout=
         print(f'{checkout}: {" ".join(command)}', flush=True)
         log = scratch / f'{name}.log'
         with log.open('w') as output:
+            if launcher_logs is not None:
+                launcher_logs.append(log)
             proc = subprocess.Popen(command, cwd=checkout, env=env, stdout=output,
                                     stderr=subprocess.STDOUT, start_new_session=True)
         runs.append((proc, env, log))
@@ -347,13 +413,7 @@ def run_overlap(scratch, late_binds, second_checkout=None):
             ports, home_port = check_ports(project, work, output)
             if late_binds:
                 waves = env['DEMO_TEST_WAVES'].split(',')
-                assert output.count('Retrying the kept demo.') == len(waves), output
-                for wave in waves:
-                    target = 'home' if wave == 'home-edge' else 'cherry-seed'
-                    marker = scratch / f'{project}-{target}-{wave}'
-                    assert marker.is_file(), f'Fixture did not inject {wave} within the demo retry budget'
-                    rejected = marker.read_text().strip()
-                    assert rejected and rejected not in ports, (wave, rejected, ports)
+                check_bind_attempts(scratch, project, output, waves, ports)
             checked.append((env, project, work, ports, home_port, output))
         assert all((scratch / f'ready-{name}').is_file() for name in ('a', 'b')), 'Both launches must reach the publication barrier'
         first, second = checked
@@ -380,90 +440,95 @@ def run_overlap(scratch, late_binds, second_checkout=None):
 
 def run_negative(scratch):
     runs = []
+    projects = []
     try:
         start_runs(scratch, [('a', 'kong', 'unrelated'), ('b', 'kong', 'exhausted')], False, runs)
-        for (proc, env, log), retry_count in zip(runs, (0, 2)):
+        for (proc, env, log), exhausted in zip(runs, (False, True)):
             assert proc.wait(timeout=1800) == 1, log.read_text()
             output = log.read_text()
             assert 'River revoked World Hangouts.' in output, output
-            assert output.count('Retrying the kept demo.') == retry_count, output
             assert 'The demo is left running' not in output, output
             assert 'error while interpolating' not in output, output
-            if retry_count:
-                marker, = (path for path in scratch.glob('odp-two-homes-*-cherry-seed-kong')
-                           if path.stat().st_size)
-                ports = marker.read_text().splitlines()
-                assert len(ports) == len(set(ports)) == 3, ports
-                address = re.escape(f'127.0.0.1:{ports[-1]}')
-                assert re.search(
-                    rf'^Error response from daemon: .*('
-                    rf'Bind for {address} failed: port is already allocated|'
-                    rf'listen tcp4 {address}: bind: address already in use|'
-                    rf'failed to bind host port {address}/tcp: (?:.*bind: )?address already in use'
-                    r')[ \t]*$', output, re.MULTILINE
-                ), output
-                assert 'A selected loopback port was taken on the final startup attempt.' in output, output
-            else:
+            suffix = '-cherry-seed-kong' if exhausted else '-cherry-seed-kong.unrelated'
+            marker, = scratch.glob(f'odp-two-homes-*{suffix}')
+            project = marker.name.removesuffix(suffix)
+            projects.append(project)
+            waves = ['kong'] * 3 if exhausted else []
+            check_bind_attempts(scratch, project, output, waves, set(), exhausted=exhausted)
+            if not exhausted:
                 assert 'test service failed to start' in output, output
-                assert 'A selected loopback port was taken on the final startup attempt.' not in output, output
             assert not (Path(env['XDG_STATE_HOME']) / 'odp-demo/run').exists()
         assert not list((scratch / 'tmp').iterdir()), list((scratch / 'tmp').iterdir())
-        markers = list(scratch.glob('odp-two-homes-*-cherry-seed-kong'))
-        assert len(markers) == 2
-        for marker in markers:
-            check_removed(marker.name.removesuffix('-cherry-seed-kong'))
-    finally:
-        with cleanup_actions() as attempt:
-            cleanup_runs(attempt, scratch, runs)
-
-
-def run_cancellation(scratch):
-    runs = []
-    try:
-        start_runs(scratch, [('cancel', '', 'cancel'), ('write-fails', '', 'cancel-write-fails'),
-                             ('before-ready', '', 'cancel-before-ready')], False, runs)
-        for proc, env, log in runs:
-            name = env['DEMO_TEST_RUN']
-            state = Path(env['XDG_STATE_HOME'])
-            deadline = time.monotonic() + 600
-            while not (state / 'odp-demo/run').is_file():
-                assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
-                time.sleep(0.1)
-            project, work = record(state)
-            handshake = Path(work) / 'handshake'
-            before_ready = name == 'before-ready'
-            waiting = ([scratch / 'before-ready.waiting'] if before_ready
-                       else [scratch / f'{project}-{slug}.waiting' for slug in SLUGS])
-            while not all(path.exists() for path in waiting):
-                assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
-                time.sleep(0.1)
-            assert (handshake / 'homes-ready').is_file() != before_ready
-            assert not (handshake / 'instances-ready').exists()
-            if name != 'cancel':
-                (handshake / 'instances-aborted').mkdir()
-                diagnostic = 'Could not write the scenario cancellation marker.'
-            else:
-                diagnostic = 'The launcher stopped before the instances were ready'
-            proc.send_signal(signal.SIGTERM)
-            if before_ready:
-                while diagnostic not in log.read_text():
-                    assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
-                    time.sleep(0.1)
-            (scratch / f'{name}.release').touch()
-            assert proc.wait(timeout=90) == 143, log.read_text()
-            output = log.read_text()
-            assert diagnostic in output and 'The demo is left running' not in output, output
-            if name != 'cancel':
-                assert 'The launcher stopped before the instances were ready' not in output, output
+        assert len(set(projects)) == 2
+        for project in projects:
             check_removed(project)
-            assert not (state / 'odp-demo/run').exists() and not Path(work).exists()
-            print(f'{name}: exit 143, {diagnostic} Owned Docker resources, work and record removed.', flush=True)
-        assert not list((scratch / 'tmp').iterdir())
     finally:
-        for _, env, _ in runs:
-            (scratch / f'{env["DEMO_TEST_RUN"]}.release').touch()
         with cleanup_actions() as attempt:
             cleanup_runs(attempt, scratch, runs)
+
+
+def run_cancellation(scratch, launcher_logs):
+    runs = []
+    plans = [('cancel', '', 'cancel'), ('write-fails', '', 'cancel-write-fails'),
+             ('before-ready', '', CANCEL_BEFORE_READY)]
+    try:
+        start_runs(scratch, plans, False, runs, launcher_logs=launcher_logs)
+        # Each wrapper has its own release deadline. A sibling's teardown must
+        # never delay signaling or releasing a launcher whose wrappers are parked.
+        with ThreadPoolExecutor(max_workers=len(plans)) as workers:
+            cases = [workers.submit(run_cancellation_case, *run) for run in runs]
+            for case in as_completed(cases, timeout=1800):
+                case.result()
+        assert not list((scratch / 'tmp').iterdir()), 'Cancellation left shared temporary files'
+        print('Shared cancellation temporary directory is empty.', flush=True)
+    finally:
+        with cleanup_actions() as attempt:
+            for _, env, _ in runs:
+                attempt(cancellation_release(env).touch)
+            cleanup_runs(attempt, scratch, runs)
+
+
+def run_cancellation_case(proc, env, log):
+    name = env['DEMO_TEST_RUN']
+    failure = env['DEMO_TEST_FAILURE']
+    scratch = Path(env['DEMO_TEST_GATE'])
+    release = cancellation_release(env)
+    state = Path(env['XDG_STATE_HOME'])
+    deadline = time.monotonic() + 600
+    while not (state / 'odp-demo/run').is_file():
+        assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
+        time.sleep(0.1)
+    project, work = record(state)
+    handshake = Path(work) / 'handshake'
+    before_ready = failure == CANCEL_BEFORE_READY
+    waiting = ([scratch / BEFORE_READY_WAITING] if before_ready
+               else [instance_waiting_path(scratch, f'{project}-{slug}') for slug in SLUGS])
+    while not all(path.exists() for path in waiting):
+        assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
+        time.sleep(0.1)
+    assert (handshake / 'homes-ready').is_file() != before_ready
+    assert not (handshake / 'instances-ready').exists()
+    if failure != 'cancel':
+        (handshake / 'instances-aborted').mkdir()
+        diagnostic = 'Could not write the scenario cancellation marker.'
+    else:
+        diagnostic = 'The launcher stopped before the instances were ready'
+    print(f'{name}: observed {", ".join(path.name for path in waiting)} before SIGTERM.', flush=True)
+    proc.send_signal(signal.SIGTERM)
+    if before_ready:
+        while diagnostic not in log.read_text():
+            assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
+            time.sleep(0.1)
+        print(f'{name}: observed the failed-marker diagnostic before releasing scenario creation.', flush=True)
+    release.touch()
+    assert proc.wait(timeout=90) == 143, log.read_text()
+    output = log.read_text()
+    assert diagnostic in output and 'The demo is left running' not in output, output
+    if failure != 'cancel':
+        assert 'The launcher stopped before the instances were ready' not in output, output
+    check_removed(project)
+    assert not (state / 'odp-demo/run').exists() and not Path(work).exists()
+    print(f'{name}: exit 143, {diagnostic} Owned Docker resources, work and record removed.', flush=True)
 
 
 def run_default(scratch):
@@ -544,42 +609,48 @@ def check_tcp_readiness(scratch):
             remove_labelled(attempt, label, ('network', 'ls'), ('network', 'rm'))
 
 
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument('--negative', action='store_true', help='check unrelated failures and retry exhaustion')
+    cases.add_argument('--late-binds', action='store_true', help='inject Docker bind conflicts at all three publisher waves')
+    cases.add_argument('--default', action='store_true', help='check the default scripted journey and exit cleanup')
+    cases.add_argument('--cancellation', action='store_true', help='check scenario cancellation and failed marker writes')
+    cases.add_argument('--tcp-readiness', action='store_true', help='check socket health and the separate PLC TCP readiness gate')
+    parser.add_argument('--logs', type=Path, help='directory in which to retain launcher logs')
+    parser.add_argument('--second-checkout', type=Path, help='checkout to use for the second overlapping launch')
+    options = parser.parse_args()
+    scratch = Path(tempfile.mkdtemp(prefix='odp-keep-test-'))
+    launcher_logs = []
+    try:
+        try:
+            if options.negative:
+                run_negative(scratch)
+            elif options.default:
+                run_default(scratch)
+            elif options.cancellation:
+                run_cancellation(scratch, launcher_logs)
+            elif options.tcp_readiness:
+                check_tcp_readiness(scratch)
+            else:
+                run_overlap(scratch, options.late_binds, options.second_checkout)
+        finally:
+            if options.logs:
+                options.logs.mkdir(parents=True, exist_ok=True)
+                logs = launcher_logs if options.cancellation else [*scratch.glob('*.log'), *scratch.glob('*.bind.json')]
+                for log in logs:
+                    shutil.copyfile(log, options.logs / log.name)
+    except BaseException:
+        print(f'Retained test state and launcher logs at {scratch}', file=sys.stderr)
+        raise
+    shutil.rmtree(scratch)
+    print('Kept demo Docker checks passed.')
+
+
 if __name__ == '__main__':
     if Path(sys.argv[0]).name == 'flock':
         intercept_flock()
     elif Path(sys.argv[0]).name == 'docker':
         intercept_docker()
     else:
-        parser = argparse.ArgumentParser(description=__doc__)
-        cases = parser.add_mutually_exclusive_group()
-        cases.add_argument('--negative', action='store_true', help='check unrelated failures and retry exhaustion')
-        cases.add_argument('--late-binds', action='store_true', help='inject Docker bind conflicts at all three publisher waves')
-        cases.add_argument('--default', action='store_true', help='check the default scripted journey and exit cleanup')
-        cases.add_argument('--cancellation', action='store_true', help='check scenario cancellation and failed marker writes')
-        cases.add_argument('--tcp-readiness', action='store_true', help='check socket health and the separate PLC TCP readiness gate')
-        parser.add_argument('--logs', type=Path, help='directory in which to retain launcher logs')
-        parser.add_argument('--second-checkout', type=Path, help='checkout to use for the second overlapping launch')
-        options = parser.parse_args()
-        scratch = Path(tempfile.mkdtemp(prefix='odp-keep-test-'))
-        try:
-            try:
-                if options.negative:
-                    run_negative(scratch)
-                elif options.default:
-                    run_default(scratch)
-                elif options.cancellation:
-                    run_cancellation(scratch)
-                elif options.tcp_readiness:
-                    check_tcp_readiness(scratch)
-                else:
-                    run_overlap(scratch, options.late_binds, options.second_checkout)
-            finally:
-                if options.logs:
-                    options.logs.mkdir(parents=True, exist_ok=True)
-                    for log in scratch.glob('*.log'):
-                        shutil.copyfile(log, options.logs / log.name)
-        except BaseException:
-            print(f'Retained test state and launcher logs at {scratch}', file=sys.stderr)
-            raise
-        shutil.rmtree(scratch)
-        print('Kept demo Docker checks passed.')
+        main()
