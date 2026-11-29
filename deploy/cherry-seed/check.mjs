@@ -6,7 +6,8 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { openOwnerSession } from './managed-check.mjs'
+import { collectorDiagnosticsEnv } from './managed-check-diagnostics.mjs'
+import { homeProfileCheck, openOwnerSession } from './managed-check.mjs'
 import { readInstance, slugOf, stateDir } from './lib.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -116,10 +117,13 @@ async function makeProfile(person) {
 // With a home, the profile lands there: the app's functions open the member's account on the home (the same
 // session the browser gets), the profile is written into the member's own space on the home's PDS, and read back from it.
 async function profileOnHome(person) {
-  const { session, failure } = await openOwnerSession((id) => request('/functions/v1/odp-managed', {
+  const { session, failure, collectorStatus } = await openOwnerSession((id) => request('/functions/v1/odp-managed', {
     token: person.token, body: { operation: 'owner-session' }, headers: { 'x-cherry-seed-check-id': id },
   }), project)
-  if (failure) return failure
+  if (failure) {
+    if (process.env[collectorDiagnosticsEnv] === '1') console.error(collectorStatus)
+    return failure
+  }
   const home = projectContainers().find((id) => docker('inspect', '--format', '{{index .Config.Labels "com.docker.compose.service"}}', id) === 'home')
   const input = JSON.stringify({ did: session.did, accessJwt: session.accessJwt, spaceUri: session.spaceUri, displayName: person.headline })
   const out = execFileSync('docker', ['exec', '-i', home, 'node', '/code/home.mjs', 'member'], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -139,7 +143,7 @@ async function browseLikeMatchChat() {
 await check('a test account signs up and signs in', async () => (await signUpAndIn(first)) ?? (await signUpAndIn(second)))
 await check('each account makes a profile and reads it back', async () => (await makeProfile(first)) ?? (await makeProfile(second)))
 if (instance.CS_WITH_HOME === 'true') {
-  await check('each account has an account on the home, and its profile is written there and read back from the home', async () => (await profileOnHome(first)) ?? (await profileOnHome(second)))
+  await check(homeProfileCheck, async () => (await profileOnHome(first)) ?? (await profileOnHome(second)))
 }
 await check('the second account finds the first in Browse, likes it, matches and chats', browseLikeMatchChat)
 await check('the test accounts are removed', async () => {
