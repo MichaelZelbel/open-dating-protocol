@@ -42,7 +42,7 @@ trap cleanup EXIT
 # The lab PDSs trust just this short-lived certificate; local-address requests are
 # confined to this internal network. Only this lab ever runs with a private PLC.
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=pds-a.odp.test \
-  -addext 'subjectAltName=DNS:pds-a.odp.test,DNS:pds-b.odp.test' \
+  -addext 'subjectAltName=DNS:pds-a.odp.test,DNS:pds-b.odp.test,DNS:accounts.pds-a.odp.test,DNS:accounts.pds-b.odp.test' \
   -keyout "$ODP_DEMO_TLS_DIR/key.pem" -out "$ODP_DEMO_TLS_DIR/cert.pem" >/dev/null 2>&1
 chmod 755 "$ODP_DEMO_TLS_DIR"
 chmod 644 "$ODP_DEMO_TLS_DIR/cert.pem"
@@ -63,7 +63,39 @@ done <<< "$images"
   exit 1
 }
 
-"${compose[@]}" run --rm --no-deps --use-aliases --user "$run_user" scenario || {
-  echo 'Account-migration lab failed. Check the scenario error above.' >&2
-  exit 1
+check_cutover() {
+  local line member_verified=0 source_deactivated=0 early_deactivation=0 output_failed=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    # Drain the scenario even if stdout fails so its exit status remains available.
+    if [[ $output_failed == 0 ]] && ! printf '%s\n' "$line"; then output_failed=1; fi
+    case "$line" in
+      'ODP_MIGRATION: member-verified') member_verified=1 ;;
+      'ODP_MIGRATION: source-deactivated')
+        source_deactivated=1
+        if [[ $member_verified == 0 ]]; then early_deactivation=1; fi
+        ;;
+    esac
+  done
+  if [[ $output_failed == 1 ]]; then return 74; fi
+  if [[ $early_deactivation == 1 ]]; then return 75; fi
+  if [[ $source_deactivated == 0 ]]; then return 76; fi
+  return 0
 }
+
+if "${compose[@]}" run --rm --no-deps --use-aliases --user "$run_user" scenario | check_cutover; then
+  exit 0
+else
+  statuses=("${PIPESTATUS[@]}")
+  if [[ ${statuses[1]} == 75 ]]; then
+    echo 'The lab must verify the admitted member before deactivating the source.' >&2
+  fi
+  if [[ ${statuses[0]} != 0 ]]; then
+    echo 'Account-migration lab failed. Check the scenario error above.' >&2
+    exit "${statuses[0]}"
+  fi
+  case "${statuses[1]}" in
+    74) echo 'Could not write account-migration scenario output.' >&2 ;;
+    76) echo 'The lab exited successfully without both cutover milestones.' >&2 ;;
+  esac
+  exit 1
+fi

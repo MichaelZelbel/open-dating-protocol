@@ -6,19 +6,30 @@ const usage = `Move an Open Dating Protocol account, with the same DID, to anoth
 
 Usage: node migrate.mjs <command> [options]
 
+Before export or run, capture each memberspace roster (DIDs and read/write flags)
+as owner. For personal and managed Spaces, confirm policy-specific access instead.
+Before switching identity, confirm the destination access plan, including an
+allowlisted app and a member for any admitted-member check. --allowed-app none
+cannot support that check. Repeated --allowed-app flags apply to every selected
+Space. Plan separate export, import and verify groups before switching identity
+if Spaces need different app lists. See docs/ACCOUNT-MIGRATION.md.
+
 Commands
   plan              print what will happen, change nothing
   run               export, create-account, switch-identity, activate, import-spaces, verify (never deactivates the source)
   export | create-account | switch-identity | activate | import-spaces | verify
                     one step; each can be repeated
-  deactivate-source switch the old account off, only after a clean verify
+  deactivate-source switch the old account off after a clean owner verify
+                    For memberspace, first restore the member DIDs and permissions.
+                    For admitted-member access, obtain a fresh credential through a destination-allowlisted app, and verify the
+                    destination profile, listing and media as an admitted member.
 
 Options
   --did DID                  the account (did:plc:...)
   --source URL               the home it leaves
   --dest URL                 the home it moves to
   --export-dir DIR           where the export goes. It holds the account's private data: keep it outside any git
-                             checkout, on an encrypted drive, and delete it once the account is verified
+                             checkout on an encrypted drive. Delete it and the state file after cutover and final checks.
   --handle HANDLE            the handle on the destination (create-account)
   --email ADDRESS            the account's email (create-account)
   --plc-url URL              identity directory, default https://plc.directory. Test runs MUST pass a private one

@@ -4,7 +4,7 @@ x-pds: &pds
     PDS_PORT: "3000"
     PDS_DEV_MODE: "true"
     PDS_DISABLE_SSRF_PROTECTION: "true"
-    PDS_DID_PLC_URL: http://plc:3000
+    PDS_DID_PLC_URL: &plc-url http://plc:3000
     PDS_INVITE_REQUIRED: "true"
     PDS_CRAWLERS: ""
     PDS_DATA_DIRECTORY: /app/data
@@ -27,7 +27,7 @@ services:
     volumes:
       - plc-data:/var/lib/postgresql/data
     healthcheck:
-      test: [CMD, pg_isready, -U, plc, -d, plc]
+      test: [CMD, pg_isready, -h, 127.0.0.1, -p, "5432", -U, plc, -d, plc]
       interval: 1s
       timeout: 2s
       retries: 30
@@ -72,12 +72,13 @@ services:
     image: ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741
     entrypoint: [node, /code/demo/migration-lab.mjs]
     environment:
+      PDS_DID_PLC_URL: *plc-url
       NODE_EXTRA_CA_CERTS: /demo-tls/cert.pem
       ODP_DEMO_ADMIN_A: ${ODP_DEMO_ADMIN_A:?Run demo/migration-run.sh}
       ODP_DEMO_ADMIN_B: ${ODP_DEMO_ADMIN_B:?Run demo/migration-run.sh}
     networks:
       default:
-        aliases: [pds-a.odp.test, pds-b.odp.test]
+        aliases: [pds-a.odp.test, pds-b.odp.test, accounts.pds-a.odp.test, accounts.pds-b.odp.test]
     volumes:
       - ..:/code:ro
       - *cert

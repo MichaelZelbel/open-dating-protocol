@@ -20,9 +20,21 @@ node migrate.mjs plan --did did:plc:... --source https://old.example --dest http
   --export-dir ~/odp-export --allowed-app https://accounts.new.example/v1/apps/APP/client-metadata.json
 ```
 
-Replace `plan` with `run` to do everything up to and including `verify`. Both `--export-dir`
-and the state file hold the account's private data: keep them outside any git checkout and delete them
-once the account is verified on the new home. The secrets are read from the environment only.
+Before export or `run`, [capture the source membership roster](../../docs/ACCOUNT-MIGRATION.md#before-export-and-cutover)
+for each memberspace Space and check the access prerequisites for personal and managed Spaces.
+If export refuses because it found archived policy state or additional writers,
+confirm the access restoration plan before retrying with `--accept-state-loss`.
+Before switching identity, confirm the destination can serve each Space's
+intended readers. For an admitted-member check, arrange a destination-allowlisted
+app and a member. `--allowed-app none` cannot support that check. Repeated
+`--allowed-app` values replace the allowlist for every selected Space in one
+invocation. Before switching identity, plan separate export, import and verify
+groups for Spaces that need different lists (see the guide above).
+
+Replace `plan` with `run` and supply the destination `--handle` and `--email` to do everything
+up to and including the owner's `verify`. Keep the private export, roster and state file
+outside any git checkout until cutover and final checks are complete, then delete them.
+The secrets are read from the environment only.
 
 ## The steps
 
@@ -37,11 +49,17 @@ Each step can also be run alone, and a step can be repeated after an interruptio
 4. `activate`.
 5. `import-spaces`: for each Space, create it with its policy, import its private records, then upload the
    blobs. **This is after activation on purpose**: the alpha server refuses to create a Space on a deactivated account.
-6. `verify`: every record identical to the export, every blob byte for byte, anonymous reads of a private
+6. `verify` (as owner): every record identical to the export, every blob byte for byte, anonymous reads of a private
    blob refused, the policy as expected, the identity pointing at the destination.
 
-`run` never switches the old account off. Do that yourself, after reading `verify`'s result:
-`node migrate.mjs deactivate-source ...` (it refuses before a clean `verify`).
+After import, restore access according to the Space policy. For memberspace,
+restore the existing member DIDs and their original read/write permissions
+on the destination as the owner with `com.atproto.memberspace.putMembers`. Obtain a fresh
+Space credential as an admitted member through a destination-allowlisted app and use it
+to verify the profile, listing and each image/video on the destination. After both the
+owner's `verify` and the admitted member's checks pass, run
+`node migrate.mjs deactivate-source ...` yourself. The command checks for a clean owner
+`verify`. You are responsible for confirming the admitted member's checks before running it.
 
 ## Options worth knowing
 
@@ -54,13 +72,14 @@ Each step can also be run alone, and a step can be repeated after an interruptio
 
 ## Downtime
 
-Between `switch-identity` and the end of `import-spaces` the account is served by the new home but its
-private Space is empty or incomplete, so a viewer sees no profile for a few seconds. Run steps 3 to 5 straight
-after each other.
+Run identity switch, activation and import close together to limit the time the
+destination Space is empty or incomplete. Existing members regain access after
+their permissions are restored and they obtain a fresh destination credential.
+Confirm access as an admitted member before deactivating the source.
 
 ## Test
 
 `node --test` here runs the unit tests. The end-to-end lab, `bash demo/migration-run.sh` from the repository
-root (Linux or WSL, Docker), starts two homes and a private PLC in a network with no outbound access, moves a
+root (Linux or WSL with Docker Compose and OpenSSL), starts two homes and a private PLC in a network with no outbound access, moves a
 fictional member with a photo and a video, proves that the Space cannot be created before activation, and checks
 everything above. It never touches the public PLC.
