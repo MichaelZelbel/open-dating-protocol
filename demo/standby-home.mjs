@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
+import { forward, markHostDestroyed } from './standby-proxy.mjs'
 
 // Isolated lab: home A is a member's primary home, home B her standby, home C an
 // alternative standby. Every identity is fictional and lives in a private PLC directory.
@@ -123,36 +124,6 @@ async function listen(server, port, host) {
   listeners.push(server)
   await new Promise((resolve, reject) => server.once('error', reject).listen(port, host, resolve))
 }
-// After home A is destroyed its name answers at once, like a refused connection. Without
-// this the lab's four-thread DNS pool fills with lookups of the vanished container name.
-const deadHosts = new Set()
-async function forward(request, response, target, port) {
-  try {
-    if (deadHosts.has(target)) throw new Error('connection refused (home destroyed)')
-    const headers = new Headers(request.headers)
-    for (const name of ['host', 'connection', 'transfer-encoding', 'content-length', 'accept-encoding'])
-      headers.delete(name)
-    let body
-    if (!['GET', 'HEAD'].includes(request.method)) {
-      const parts = []
-      for await (const part of request) parts.push(part)
-      body = Buffer.concat(parts)
-    }
-    const upstream = await fetch(`http://${target}:${port}${request.url}`, {
-      method: request.method, headers, body, redirect: 'manual',
-      signal: AbortSignal.timeout(20_000),
-    })
-    const outputHeaders = new Headers(upstream.headers)
-    for (const name of ['connection', 'transfer-encoding', 'content-length', 'content-encoding'])
-      outputHeaders.delete(name)
-    response.writeHead(upstream.status, Object.fromEntries(outputHeaders))
-    response.end(Buffer.from(await upstream.arrayBuffer()))
-  } catch (error) {
-    if (!response.headersSent) response.writeHead(502, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ error: 'LabProxyError', message: error.cause?.message ?? error.message }))
-  }
-}
-
 async function startRouting() {
   const tls = { key: fs.readFileSync('/demo-tls/key.pem'), cert: fs.readFileSync('/demo-tls/cert.pem') }
   await listen(https.createServer(tls, (request, response) => {
@@ -444,6 +415,8 @@ try {
   installSources()
   await waitFor('http://plc:3000/_health')
   await Promise.all(homes.map(home => waitFor(`${home.pds}/xrpc/_health`)))
+  const { headers } = await json(`http://127.0.0.1:${homeA.pdsPort}/xrpc/_health`)
+  assert.equal(headers.get('keep-alive'), 'timeout=5', 'Home A proxy must advertise its own keep-alive timeout')
   await Promise.all(homes.map(startAuthority))
   await startStandby(homeB)
   await startStandby(homeC)
@@ -565,7 +538,7 @@ try {
   step('7. Home A is destroyed for good')
   fs.writeFileSync('/ctl/destroy-pds-a', 'now')
   await until('the launcher to destroy home A', () => fs.existsSync('/ctl/pds-a-destroyed'), 60_000)
-  deadHosts.add('pds-a')
+  markHostDestroyed(homeA.upstream)
   homeA.authorityProcess.kill()
   await assert.rejects(() => fetch(`${homeA.pds}/xrpc/_health`, { signal: AbortSignal.timeout(3000) }).then(async r => { if (!r.ok) throw new Error(`status ${r.status}`) }))
   pass('home A and its data are gone; its health check no longer answers')
@@ -581,8 +554,11 @@ try {
   const took = await operator(homeB, 'run', river.did)
   console.log(took.stdout.trim().split('\n').slice(0, 6).join('\n'))
   assert.equal(took.status, 0, took.stderr)
-  const planAsh = await operator(homeC, 'run', ash.did)
+  const planAsh = await operator(homeC, 'plan', ash.did)
   assert.equal(planAsh.status, 0, planAsh.stderr)
+  console.log(planAsh.stdout.trim())
+  const tookAsh = await operator(homeC, 'run', ash.did)
+  assert.equal(tookAsh.status, 0, tookAsh.stderr)
   pass('takeover ran on B for River and on C for Ash')
 
   step('9. After the takeover')
