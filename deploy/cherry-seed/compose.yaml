@@ -289,7 +289,6 @@ services:
       PDS_ADMIN_PASSWORD: ${CS_PDS_ADMIN_PASSWORD:-}
     volumes:
       - ./home.mjs:/code/home.mjs:ro
-      - ../../demo/proxy-headers.mjs:/code/proxy-headers.mjs:ro
       - ./feed-client.mjs:/code/feed-client.mjs:ro
       - ../authority-service:/code/authority-service:ro
       - ../../fixtures/demo-profiles.json:/code/demo-profiles.json:ro

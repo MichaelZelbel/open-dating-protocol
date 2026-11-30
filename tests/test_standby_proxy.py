@@ -7,6 +7,86 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class StandbyProxyTests(unittest.TestCase):
+    def test_admission_write_stall_outlives_proxy_socket(self):
+        subprocess.run(['node', '--input-type=module', '-e', r"""
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { connect } from 'node:net'
+import { forward } from './demo/standby-proxy.mjs'
+
+const host = '127.0.0.1'
+const invitePath = '/xrpc/com.atproto.server.createInviteCode'
+const upstreamRequests = []
+const upstream = createServer(async (req, res) => {
+  for await (const chunk of req) { /* drain the request */ }
+  upstreamRequests.push(req.url)
+  res.writeHead(200, { Connection: 'keep-alive', 'Keep-Alive': 'timeout=90' })
+  res.end(req.url === invitePath ? 'invite-created' : 'upstream-ready')
+})
+await once(upstream.listen(0, host), 'listening')
+const upstreamOrigin = `http://${host}:${upstream.address().port}`
+
+// Scale the listener's idle budget down while keeping the incompatible upstream hint.
+const proxy = createServer({ keepAliveTimeout: 1000, keepAliveTimeoutBuffer: 0 },
+  (req, res) => forward(req, res, host, upstream.address().port))
+let client
+try {
+  await once(proxy.listen(0, host), 'listening')
+  const port = proxy.address().port
+  const accepted = once(proxy, 'connection')
+  client = connect(port, host)
+  await once(client, 'connect')
+  const [peer] = await accepted
+  assert.equal(peer.remotePort, client.localPort)
+  const timedOut = once(peer, 'timeout')
+  const closed = once(client, 'end')
+
+  const payload = '{"useCount":1}'
+  const wire = `POST ${invitePath} HTTP/1.1\r\nHost: ${host}\r\nConnection: keep-alive\r\n`
+    + `Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`
+  client.write(wire)
+  let warmup = ''
+  while (!warmup.includes('invite-created')) {
+    const [chunk] = await once(client, 'data')
+    warmup += chunk.toString('latin1')
+  }
+  assert.match(warmup, /^HTTP\/1\.1 200 /)
+  const hint = warmup.match(/^Keep-Alive: timeout=(\d+)/im)
+  assert.ok(hint, warmup)
+  const advertisedSeconds = Number(hint[1])
+
+  // A client with a two-second write budget reuses only sockets advertised to
+  // survive that window. Cork the reused POST to make the write stall deterministic.
+  const reuse = advertisedSeconds > 2
+  if (reuse) {
+    client.cork()
+    client.write(wire)
+  }
+  await timedOut
+  await closed
+  console.log(`proxy idle timeout closed peer ${peer.remotePort} (advertised ${advertisedSeconds}s, admission reuse=${reuse})`)
+  assert.deepEqual(upstreamRequests, [invitePath])
+  const health = await fetch(`${upstreamOrigin}/health`)
+  assert.equal(health.status, 200)
+  assert.equal(await health.text(), 'upstream-ready')
+  console.log('upstream stayed available after the proxy closed the socket')
+  assert.ok(!reuse, 'proxy closed the reused admission connection before its stalled POST reached upstream')
+
+  const invite = await fetch(`http://${host}:${port}${invitePath}`, { method: 'POST', body: payload })
+  assert.equal(invite.status, 200)
+  assert.equal(await invite.text(), 'invite-created')
+  assert.deepEqual(upstreamRequests, [invitePath, '/health', invitePath])
+  console.log('admission on a fresh proxy socket reached the same upstream')
+} finally {
+  client?.destroy()
+  proxy.close()
+  proxy.closeAllConnections()
+  upstream.close()
+  upstream.closeAllConnections()
+}
+"""], cwd=ROOT, check=True, timeout=15)
+
     def test_chunked_invite_post_filters_connection_headers(self):
         subprocess.run(['node', '--input-type=module', '-e', r"""
 import assert from 'node:assert/strict'
