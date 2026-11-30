@@ -88,8 +88,6 @@ test('Kong and functions activate together only for standalone local-home config
     }
   }
 })
-
-
 function assertProxyHeadersMount(home) {
   const [, entrypoint] = home.entrypoint
   const source = target => home.volumes.find(volume => volume.target === target)
@@ -97,13 +95,25 @@ function assertProxyHeadersMount(home) {
   assert.ok(entry?.type === 'bind' && entry.read_only, entrypoint)
   assert.equal(entry.source, fileURLToPath(new URL('./home.mjs', import.meta.url)))
 
-  const imports = fs.readFileSync(entry.source, 'utf8')
-  const specifier = /import \{[^}]*\bproxyRequestHeaders\b[^}]*\} from ['"](\.\.?\/[^'"]+)['"]/.exec(imports)?.[1]
-  assert.ok(specifier, 'home must import the shared proxy header module')
-  const target = path.posix.resolve(path.posix.dirname(entrypoint), specifier)
-  const helper = source(target)
-  assert.ok(helper?.type === 'bind' && helper.read_only, target)
-  assert.equal(helper.source, fileURLToPath(new URL('../../demo/proxy-headers.mjs', import.meta.url)))
+  const specifiers = JSON.parse(execFileSync(process.execPath, [
+    '--experimental-vm-modules', '--input-type=module', '-e', `
+      import { readFileSync } from 'node:fs'
+      import { SourceTextModule } from 'node:vm'
+      const entry = new SourceTextModule(readFileSync(process.argv[1], 'utf8'))
+      console.log(JSON.stringify(entry.dependencySpecifiers))
+    `, entry.source,
+  ], { encoding: 'utf8', timeout: 10_000, stdio: 'pipe' }))
+
+  const relativeImports = specifiers.filter(name => name.startsWith('./') || name.startsWith('../'))
+  const sources = relativeImports.map(specifier => {
+    const target = path.posix.resolve(path.posix.dirname(entrypoint), specifier)
+    const mount = source(target)
+    assert.ok(mount?.type === 'bind' && mount.read_only, target)
+    assert.ok(fs.statSync(mount.source).isFile(), mount.source)
+    return mount.source
+  })
+  assert.ok(sources.includes(fileURLToPath(new URL('../../demo/proxy-headers.mjs', import.meta.url))),
+    'home must import the tracked shared proxy module')
 }
 
 test('standalone home mounts the proxy header import at its resolved path', () => {

@@ -1,4 +1,4 @@
-import { proxyRequestHeaders, proxyResponseHeaders } from './proxy-headers.mjs'
+import { proxyRequestHeaders, writeProxyResponse } from './proxy-headers.mjs'
 
 export async function forward(request, response, target, port) {
   try {
@@ -13,8 +13,7 @@ export async function forward(request, response, target, port) {
       method: request.method, headers, body, redirect: 'manual',
       signal: AbortSignal.timeout(10_000),
     })
-    response.writeHead(upstream.status, proxyResponseHeaders(upstream.headers))
-    response.end(Buffer.from(await upstream.arrayBuffer()))
+    await writeProxyResponse(upstream, response)
   } catch (error) {
     if (!response.headersSent) response.writeHead(502, { 'content-type': 'application/json' })
     response.end(JSON.stringify({ error: 'DemoProxyError', message: error.cause?.message ?? error.message }))

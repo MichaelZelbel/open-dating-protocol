@@ -1,7 +1,7 @@
 function withoutConnectionHeaders(input) {
   const headers = new Headers(input)
   for (const option of (headers.get('connection') ?? '').split(',')) {
-    const name = option.trim()
+    const name = option.replace(/^[ \t]+|[ \t]+$/g, '')
     if (/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)) headers.delete(name)
   }
   headers.delete('connection')
@@ -15,10 +15,12 @@ export function proxyRequestHeaders(requestHeaders) {
   return headers
 }
 
-export function proxyResponseHeaders(upstreamHeaders, { stripKeepAlive = true } = {}) {
-  const headers = withoutConnectionHeaders(upstreamHeaders)
-  for (const name of ['transfer-encoding', 'content-length', 'content-encoding'])
+export async function writeProxyResponse(upstream, response) {
+  // A failed body read must still let the caller send a 502.
+  const body = Buffer.from(await upstream.arrayBuffer())
+  const headers = withoutConnectionHeaders(upstream.headers)
+  for (const name of ['keep-alive', 'transfer-encoding', 'content-length', 'content-encoding'])
     headers.delete(name)
-  if (stripKeepAlive) headers.delete('keep-alive')
-  return Object.fromEntries(headers)
+  response.writeHead(upstream.status, Object.fromEntries(headers))
+  response.end(body)
 }

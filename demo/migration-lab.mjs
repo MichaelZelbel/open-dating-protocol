@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { proxyRequestHeaders, proxyResponseHeaders } from './proxy-headers.mjs'
+import { proxyRequestHeaders, writeProxyResponse } from './proxy-headers.mjs'
 
 // Isolated lab for tools/account-migration. Home A is the home a fictional member leaves, home B the one
 // she moves to. Every name is fictional and lives in a private PLC directory; the public one is never used.
@@ -79,8 +79,7 @@ function startRouting() {
       const upstream = await fetch(`http://pds-${target.id}:3000${request.url}`, {
         method: request.method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(30_000),
       })
-      response.writeHead(upstream.status, proxyResponseHeaders(upstream.headers, { stripKeepAlive: false }))
-      response.end(Buffer.from(await upstream.arrayBuffer()))
+      await writeProxyResponse(upstream, response)
     } catch (error) {
       if (!response.headersSent) response.writeHead(502, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ error: 'LabProxyError', message: error.message }))

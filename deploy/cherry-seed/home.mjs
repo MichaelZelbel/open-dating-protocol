@@ -21,7 +21,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { registerFeedClient } from './feed-client.mjs'
-import { proxyRequestHeaders, proxyResponseHeaders } from './proxy-headers.mjs'
+import { proxyRequestHeaders, writeProxyResponse } from './proxy-headers.mjs'
 
 const pdsPackage = fs.realpathSync('/app/services/pds/node_modules/@atproto/pds')
 const requirePds = createRequire(path.join(pdsPackage, 'package.json'))
@@ -97,8 +97,7 @@ async function forward(request, response, target, port) {
       method: request.method, headers, body: parts.length ? Buffer.concat(parts) : undefined, redirect: 'manual',
       signal: AbortSignal.timeout(20_000),
     })
-    response.writeHead(upstream.status, proxyResponseHeaders(upstream.headers, { stripKeepAlive: false }))
-    response.end(Buffer.from(await upstream.arrayBuffer()))
+    await writeProxyResponse(upstream, response)
   } catch (error) {
     if (!response.headersSent) response.writeHead(502, { 'content-type': 'application/json' })
     response.end(JSON.stringify({ error: 'HomeProxyError', message: error.cause?.message ?? error.message }))

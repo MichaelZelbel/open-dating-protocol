@@ -1,4 +1,4 @@
-import { proxyRequestHeaders, proxyResponseHeaders } from './proxy-headers.mjs'
+import { proxyRequestHeaders, writeProxyResponse } from './proxy-headers.mjs'
 
 // After home A is destroyed its name answers at once, like a refused connection. Without
 // this the lab's four-thread DNS pool fills with lookups of the vanished container name.
@@ -21,8 +21,7 @@ export async function forward(request, response, target, port) {
       method: request.method, headers, body, redirect: 'manual',
       signal: AbortSignal.timeout(20_000),
     })
-    response.writeHead(upstream.status, proxyResponseHeaders(upstream.headers))
-    response.end(Buffer.from(await upstream.arrayBuffer()))
+    await writeProxyResponse(upstream, response)
   } catch (error) {
     if (!response.headersSent) response.writeHead(502, { 'content-type': 'application/json' })
     response.end(JSON.stringify({ error: 'LabProxyError', message: error.cause?.message ?? error.message }))

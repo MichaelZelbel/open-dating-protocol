@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class StandbyProxyTests(unittest.TestCase):
     def test_chunked_invite_post_filters_connection_headers(self):
-        subprocess.run(['node', '--input-type=module', '-e', """
+        subprocess.run(['node', '--input-type=module', '-e', r"""
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer, request } from 'node:http'
@@ -23,7 +23,7 @@ const upstream = createServer(async (req, res) => {
   for await (const part of req) parts.push(part)
   res.writeHead(200, {
     'Keep-Alive': 'timeout=90', 'Content-Type': 'application/json',
-    Connection: 'keep-alive, X-Response-Hop, invalid option', 'X-Response-Hop': 'private', 'X-Response-Control': 'preserved',
+    Connection: ' X-ReSpOnSe-Hop\t, \xA0X-Response-Control, invalid option', 'X-Response-Hop': 'private', 'X-Response-Control': 'preserved',
   })
   res.end(JSON.stringify({
     method: req.method,
@@ -42,7 +42,7 @@ try {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json', 'Transfer-Encoding': 'chunked',
-      Connection: 'keep-alive, X-Request-Hop, invalid option', 'X-Request-Hop': 'private', 'X-Request-Control': 'preserved',
+      Connection: 'keep-alive, X-ReQuEsT-Hop\t, \xA0X-Request-Control, invalid option', 'X-Request-Hop': 'private', 'X-Request-Control': 'preserved',
     },
   })
   const received = once(req, 'response')
