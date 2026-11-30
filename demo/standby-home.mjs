@@ -541,24 +541,6 @@ try {
   markHostDestroyed(homeA.upstream)
   homeA.authorityProcess.kill()
   await assert.rejects(() => fetch(`${homeA.pds}/xrpc/_health`, { signal: AbortSignal.timeout(3000) }).then(async r => { if (!r.ok) throw new Error(`status ${r.status}`) }))
-  for (const origin of [homeA.pds, `http://127.0.0.1:${homeA.pdsPort}`]) {
-    // Give a timed-out ingress one fresh probe, including when its body stalls.
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
-      const signal = AbortSignal.timeout(3000)
-      try {
-        const response = await fetch(`${origin}/xrpc/_health`, { signal })
-        assert.equal(response.status, 502, origin)
-        assert.deepEqual(await response.json(), {
-          error: 'LabProxyError', message: 'connection refused (home destroyed)',
-        }, origin)
-        console.log(`  ${origin} returned the expected destroyed-home 502`)
-        break
-      } catch (error) {
-        if (attempt === 2 || !signal.aborted || !['TimeoutError', 'AbortError'].includes(error.name)) throw error
-        console.log(`  ${origin} health probe timed out; retrying once`)
-      }
-    }
-  }
   pass('home A and its data are gone; its health check no longer answers')
 
   step('8. Takeover on standby B (operator command)')

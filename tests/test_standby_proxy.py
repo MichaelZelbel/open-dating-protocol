@@ -1,5 +1,7 @@
+import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 
@@ -7,6 +9,92 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class StandbyProxyTests(unittest.TestCase):
+    def test_destroyed_home_first_response_on_both_ingresses(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as tls:
+            key = Path(tls) / 'key.pem'
+            cert = Path(tls) / 'cert.pem'
+            subprocess.run(
+                ['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                 '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+                 '-keyout', key, '-out', cert],
+                check=True, capture_output=True, timeout=10,
+            )
+            subprocess.run(['node', '--input-type=module', '-e', r"""
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
+import { forward, markHostDestroyed } from './demo/standby-proxy.mjs'
+
+const host = '127.0.0.1'
+const healthPath = '/xrpc/_health'
+const expectedBody = { error: 'LabProxyError', message: 'connection refused (home destroyed)' }
+const [key, cert] = process.argv.slice(1).map(file => readFileSync(file))
+const servers = []
+
+async function listen(server, scheme = 'http') {
+  servers.push(server)
+  await once(server.listen(0, host), 'listening')
+  return `${scheme}://${host}:${server.address().port}`
+}
+
+async function checkOutage(origin) {
+  const signal = AbortSignal.timeout(3000)
+  const response = await fetch(origin + healthPath, { signal, redirect: 'error' })
+  assert.equal(response.status, 502, `${origin} status`)
+  assert.deepEqual(await response.json(), expectedBody, `${origin} body`)
+}
+
+try {
+  const upstream = createServer((req, res) => res.writeHead(200).end())
+  await listen(upstream)
+  const port = upstream.address().port
+  await new Promise(resolve => upstream.close(resolve))
+  markHostDestroyed(host)
+
+  for (const [scheme, configure] of [
+    ['https', handler => createHttpsServer({ key, cert }, handler)],
+    ['http', createServer],
+  ]) {
+    let requests = 0
+    const origin = await listen(configure((req, res) => {
+      requests += 1
+      return forward(req, res, host, port)
+    }), scheme)
+    await checkOutage(origin)
+    assert.equal(requests, 1, origin)
+    console.log(`${scheme} ingress returned the exact destroyed-home 502 on its first request`)
+  }
+
+  await Promise.all([
+    ['timeout before headers', () => {}, { name: 'TimeoutError' }],
+    ['timeout during body read', res => {
+      res.writeHead(502, { 'Content-Type': 'application/json' })
+      res.write('{"error":')
+    }, { name: 'TimeoutError' }],
+    ['wrong status', res => res.writeHead(503).end(JSON.stringify(expectedBody)), /status/],
+    ['wrong body', res => res.writeHead(502).end('{}'), /body/],
+  ].map(async ([label, respond, error]) => {
+    let requests = 0
+    const origin = await listen(createServer((req, res) => {
+      requests += 1
+      respond(res)
+    }))
+    await assert.rejects(checkOutage(origin), error, label)
+    assert.equal(requests, 1, label)
+    console.log(`${label} rejected on the first request`)
+  }))
+} finally {
+  for (const server of servers) {
+    server.close()
+    server.closeAllConnections()
+  }
+}
+""", key, cert], cwd=ROOT, check=True, timeout=12, env={
+                **os.environ, 'NODE_EXTRA_CA_CERTS': str(cert),
+            })
+
     def test_admission_write_stall_outlives_proxy_socket(self):
         subprocess.run(['node', '--input-type=module', '-e', r"""
 import assert from 'node:assert/strict'
