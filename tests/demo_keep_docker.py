@@ -23,6 +23,7 @@ SLUGS = ('cherry-seed', 'city-walks', 'world-hangouts')
 RUN = ['bash', str(ROOT / 'demo/run.sh')]
 CANCEL_BEFORE_READY = 'cancel-before-ready'
 BEFORE_READY_WAITING = 'before-ready.waiting'
+WARM_RETRY = 'Retrying the function-cache warm-up on another loopback port.'
 
 
 def docker(*args):
@@ -132,6 +133,17 @@ def intercept_docker():
     args = sys.argv[1:]
     waves = os.environ['DEMO_TEST_WAVES'].split(',')
     failure = os.environ.get('DEMO_TEST_FAILURE', '')
+    if (os.environ.get('DEMO_TEST_WARM_BIND') == '1' and failure == CANCEL_BEFORE_READY
+            and args[:1] == ['run'] and '127.0.0.1::9000' in args):
+        marker = Path(os.environ['DEMO_TEST_GATE']) / 'warm-bind-injected'
+        if not marker.exists():
+            with socket.socket() as listener:
+                listener.bind(('127.0.0.1', 0))
+                listener.listen()
+                port = listener.getsockname()[1]
+                marker.write_text(str(port))
+                args[args.index('127.0.0.1::9000')] = f'127.0.0.1:{port}:9000'
+                raise SystemExit(subprocess.run([os.environ['DEMO_REAL_DOCKER'], *args], timeout=60).returncode)
     if failure == CANCEL_BEFORE_READY and args[:1] == ['compose'] and args[-1:] == ['scenario']:
         gate = Path(os.environ['DEMO_TEST_GATE'])
         (gate / BEFORE_READY_WAITING).touch()
@@ -197,7 +209,8 @@ def intercept_docker():
     os.execv(os.environ['DEMO_REAL_DOCKER'], ['docker', *args])
 
 
-def start_runs(scratch, plans, overlap, runs, *, default=False, second_checkout=None, launcher_logs=None):
+def start_runs(scratch, plans, overlap, runs, *, default=False, second_checkout=None, launcher_logs=None,
+               warm_bind=False):
     tmp = scratch / 'tmp'
     tmp.mkdir()
     bin_dir = scratch / 'bin'
@@ -208,6 +221,7 @@ def start_runs(scratch, plans, overlap, runs, *, default=False, second_checkout=
         env = {**os.environ, 'XDG_STATE_HOME': str(scratch / name), 'TMPDIR': str(tmp),
                'DEMO_TEST_GATE': str(scratch), 'DEMO_TEST_PREFIX': scratch.name, 'DEMO_TEST_RUN': name,
                'DEMO_TEST_WAVES': waves, 'DEMO_TEST_FAILURE': failure,
+               'DEMO_TEST_WARM_BIND': str(int(warm_bind)),
                'DEMO_TEST_OVERLAP': str(int(overlap)),
                'DEMO_REAL_DOCKER': shutil.which('docker'), 'DEMO_REAL_FLOCK': shutil.which('flock'),
                'PATH': f'{bin_dir}:{os.environ["PATH"]}',
@@ -379,12 +393,12 @@ def run_negative(scratch):
             cleanup_runs(attempt, scratch, runs)
 
 
-def run_cancellation(scratch, launcher_logs):
+def run_cancellation(scratch, launcher_logs, *, warm_bind=False):
     runs = []
     plans = [('cancel', '', 'cancel'), ('write-fails', '', 'cancel-write-fails'),
              ('before-ready', '', CANCEL_BEFORE_READY)]
     try:
-        start_runs(scratch, plans, False, runs, launcher_logs=launcher_logs)
+        start_runs(scratch, plans, False, runs, launcher_logs=launcher_logs, warm_bind=warm_bind)
         # Each wrapper has its own release deadline. A sibling's teardown must
         # never delay signaling or releasing a launcher whose wrappers are parked.
         with ThreadPoolExecutor(max_workers=len(plans)) as workers:
@@ -418,6 +432,12 @@ def run_cancellation_case(proc, env, log):
     while not all(path.exists() for path in waiting):
         assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
         time.sleep(0.1)
+    if before_ready and env.get('DEMO_TEST_WARM_BIND') == '1':
+        port = (scratch / 'warm-bind-injected').read_text()
+        output = log.read_text()
+        assert f'127.0.0.1:{port}: bind: address already in use' in output, output
+        assert WARM_RETRY in output, output
+        print(f'{name}: recovered from the injected warm-up bind conflict on 127.0.0.1:{port}.', flush=True)
     assert (handshake / 'homes-ready').is_file() != before_ready
     assert not (handshake / 'instances-ready').exists()
     if failure != 'cancel':
@@ -529,9 +549,13 @@ def main():
     cases.add_argument('--default', action='store_true', help='check the default scripted journey and exit cleanup')
     cases.add_argument('--cancellation', action='store_true', help='check scenario cancellation and failed marker writes')
     cases.add_argument('--tcp-readiness', action='store_true', help='check socket health and the separate PLC TCP readiness gate')
+    parser.add_argument('--warm-bind', action='store_true',
+                        help='inject a warm-up publication collision during --cancellation on rootless Docker')
     parser.add_argument('--logs', type=Path, help='directory in which to retain launcher logs')
     parser.add_argument('--second-checkout', type=Path, help='checkout to use for the second overlapping launch')
     options = parser.parse_args()
+    if options.warm_bind and not options.cancellation:
+        parser.error('--warm-bind requires --cancellation')
     scratch = Path(tempfile.mkdtemp(prefix='odp-keep-test-'))
     launcher_logs = []
     try:
@@ -541,7 +565,7 @@ def main():
             elif options.default:
                 run_default(scratch)
             elif options.cancellation:
-                run_cancellation(scratch, launcher_logs)
+                run_cancellation(scratch, launcher_logs, warm_bind=options.warm_bind)
             elif options.tcp_readiness:
                 check_tcp_readiness(scratch)
             else:
