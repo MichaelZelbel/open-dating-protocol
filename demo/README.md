@@ -92,4 +92,6 @@ during publication or `--negative` to check when startup gives up. The fault tes
 journey and its exit cleanup or `--tcp-readiness` to verify the socket health probe and the separate TCP startup gate for PLC.
 Pass `--second-checkout /path/to/checkout` to verify overlap from two clean checkouts
 at the same commit. Use `--cancellation` to check that interrupting startup cleans up
-even when the cancellation marker cannot be written.
+even when the cancellation marker cannot be written. On rootless Docker, add `--warm-bind` to
+force the before-ready launch's first function-cache publication to encounter an occupied loopback
+port and verify that it still reaches the cancellation handshake.

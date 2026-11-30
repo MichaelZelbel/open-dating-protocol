@@ -432,14 +432,33 @@ done < <(instance_compose "${instances[0]}" config --images | sort -u)
 # The functions download their modules the first time they run. Do it once, here, on an ordinary network; the
 # instances' functions then run from this cache on networks without any route out.
 functions_image="$(instance_compose "${instances[0]}" config --images | grep edge-runtime)"
-docker run --detach --name "$project-warm" --label "com.docker.compose.project=$project" --publish 127.0.0.1::9000 \
-  --env VERIFY_JWT=false --env SUPABASE_URL=http://warm.invalid --env SUPABASE_ANON_KEY=x --env SUPABASE_SERVICE_ROLE_KEY=x \
-  --volume "$seed/functions-main:/home/deno/functions/main:ro" \
-  --volume "$repo/apps/cherry-seed/supabase/functions/odp-bind:/home/deno/functions/odp-bind:ro" \
-  --volume "$repo/apps/cherry-seed/supabase/functions/odp-managed:/home/deno/functions/odp-managed:ro" \
-  --volume "$repo/apps/cherry-seed/supabase/functions/_shared:/home/deno/functions/_shared:ro" \
-  --volume "$ODP_DEMO_DENO_CACHE:/root/.cache/deno" \
-  "$functions_image" start --main-service /home/deno/functions/main >/dev/null
+# RootlessKit can reject a port allocated by the daemon if the host already uses it.
+# Remove the failed container before asking Docker for another dynamic loopback port.
+warm_bind_error='^docker: Error response from daemon: .*RootlessKit PortManager\.AddPort\(\): listen tcp4 127\.0\.0\.1:[0-9]+: bind: address already in use$'
+for warm_attempt in 1 2 3; do
+  if warm_error="$(docker run --detach --name "$project-warm" --label "com.docker.compose.project=$project" --publish 127.0.0.1::9000 \
+      --env VERIFY_JWT=false --env SUPABASE_URL=http://warm.invalid --env SUPABASE_ANON_KEY=x --env SUPABASE_SERVICE_ROLE_KEY=x \
+      --volume "$seed/functions-main:/home/deno/functions/main:ro" \
+      --volume "$repo/apps/cherry-seed/supabase/functions/odp-bind:/home/deno/functions/odp-bind:ro" \
+      --volume "$repo/apps/cherry-seed/supabase/functions/odp-managed:/home/deno/functions/odp-managed:ro" \
+      --volume "$repo/apps/cherry-seed/supabase/functions/_shared:/home/deno/functions/_shared:ro" \
+      --volume "$ODP_DEMO_DENO_CACHE:/root/.cache/deno" \
+      "$functions_image" start --main-service /home/deno/functions/main 2>&1 >/dev/null)"; then
+    break
+  else
+    warm_status=$?
+  fi
+  printf '%s\n' "$warm_error" >&2
+  # Some Docker clients append a usage hint after the daemon error.
+  [[ "${warm_error%%$'\n'*}" =~ $warm_bind_error ]] || exit "$warm_status"
+  if [[ "$warm_attempt" == 3 ]]; then
+    echo 'Could not publish the function-cache warm-up port after three attempts.' >&2
+    exit 1
+  fi
+  check_docker_engine
+  docker rm --force --volumes "$project-warm" >/dev/null
+  echo 'Retrying the function-cache warm-up on another loopback port.' >&2
+done
 warm_port="$(docker port "$project-warm" 9000/tcp | sed -n 's/.*://p' | head -1)"
 for function_name in odp-bind odp-managed; do
   warmed=false
@@ -450,7 +469,7 @@ for function_name in odp-bind odp-managed; do
   done
   [[ "$warmed" == true ]] || { echo "The function $function_name did not load." >&2; exit 1; }
 done
-docker rm --force "$project-warm" >/dev/null
+docker rm --force --volumes "$project-warm" >/dev/null
 
 # Services come up one wave at a time. `up` creates every container of a wave at once and starts each when what it
 # depends on is healthy, so a container waiting for a slow dependency sits created for seconds; anything else that
