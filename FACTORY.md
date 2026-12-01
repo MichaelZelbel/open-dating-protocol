@@ -13,3 +13,10 @@ Ordinary checks: `python harness/ci.py`.
 
 Record this application's tested source SHA, candidate, run IDs, coverage,
 fresh-environment evidence and open integration limits here after testing.
+
+Holdout agents on Codex: this factory's manager runs on Codex, which cannot run the workflow's inline
+`holdout-verifier` and `holdout-writer` agents, so it runs `godspeed-forge holdout verify` and
+`godspeed-forge holdout write` (`--scenarios <the holdout input> --brief-file <dispatch text>`, see
+`factory/WORKFLOW_POLICY.md` of the Forge), never `claude`. The scenarios are read only by the Codex process
+that command starts. If it exits with 3 (Codex has reported its usage limit), report the scenarios as not
+run, never as passed, and never fall back to Claude.
