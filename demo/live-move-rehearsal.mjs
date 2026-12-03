@@ -126,58 +126,19 @@ if (mode === 'replay') {
   const server = await startRouting()
   await until('the alpha home', async () => (await fetch(xrpc('_health'))).ok)
   say(`The alpha home answers at ${pds}: ${JSON.stringify(await json(xrpc('_health')))}`)
-  const repos = (await json(xrpc('com.atproto.sync.listRepos', { limit: '100' }))).repos
-  const managed = fs.existsSync(`${work}/secrets/managed-secrets.json`) ? JSON.parse(fs.readFileSync(`${work}/secrets/managed-secrets.json`, 'utf8')) : {}
+  // The same command the live move uses, on this home's restored configuration and the credentials the operator holds.
   const extra = fs.existsSync(`${work}/secrets/extra-secrets.json`) ? JSON.parse(fs.readFileSync(`${work}/secrets/extra-secrets.json`, 'utf8')) : {}
-  const homeKey = await Secp256k1Keypair.import(Buffer.from(pdsEnv.PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX, 'hex'))
-  const spaceConfig = JSON.parse(fs.readFileSync(`${work}/config/space.json`, 'utf8'))
-  fs.mkdirSync(`${work}/plan/credentials`, { recursive: true, mode: 0o700 })
-  const accounts = []
-  const notMoved = []
-  const before = {}
-  for (const repo of repos) {
-    if (!repo.did.startsWith('did:plc:')) { say(`${repo.did}: a did:web example account (moved by deploy/authority-service/examples.mjs, see below)`); continue }
-    const data = await json(`${PLC}/${repo.did}/data`)
-    before[repo.did] = data
-    if (!repo.active) { say(`${repo.did}: deactivated on this home (${repo.status}); it is not moved`); notMoved.push({ did: repo.did, why: `deactivated here (${repo.status})` }); continue }
-    const handle = data.alsoKnownAs[0].replace('at://', '')
-    let name, password, recoveryKeyHex, recoveryKeyType, note = ''
-    if (repo.did === spaceConfig.authorityDid) {
-      name = 'authority'; password = authorityEnv.ODP_SPACE_AUTHORITY_PASSWORD; recoveryKeyType = 'k256'
-      recoveryKeyHex = authorityEnv.ODP_SPACE_AUTHORITY_RECOVERY_KEY ?? extra.bAuthorityRecoveryKey
-    } else if (managed[repo.did]) {
-      name = handle.split('.')[0]; password = managed[repo.did].password; recoveryKeyHex = managed[repo.did].recoveryKeyHex; recoveryKeyType = 'p256'
-    } else {
-      // An account whose own recovery key nobody holds. Its password is reset on the LAB copy only, and the move is signed
-      // with the old home's own rotation key, which is the only key of this identity that we hold.
-      name = handle.split('.')[0]; recoveryKeyHex = pdsEnv.PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX; recoveryKeyType = 'k256'
-      password = randomBytes(24).toString('base64url'); note = ' (signed with the old home key; password reset on the lab copy)'
-      await json(xrpc('com.atproto.admin.updateAccountPassword'), { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Basic ${Buffer.from(`admin:${pdsEnv.PDS_ADMIN_PASSWORD}`).toString('base64')}` }, body: JSON.stringify({ did: repo.did, password }) })
-    }
-    assert.ok(recoveryKeyHex, `no recovery key for ${repo.did}`)
-    const signer = await (recoveryKeyType === 'p256' ? P256Keypair : Secp256k1Keypair).import(Buffer.from(recoveryKeyHex, 'hex'))
-    const keep = data.rotationKeys.filter(key => key !== signer.did() && key !== homeKey.did())
-    // The Spaces this account owns, as the home itself lists them.
-    const token = await login(repo.did, password)
-    let spaces = []
-    try {
-      const listed = await json(xrpc('com.atproto.space.listSpaces', { repo: repo.did, limit: '100' }), authed(token))
-      spaces = (listed.spaces ?? []).map(item => (typeof item === 'string' ? item : item.uri ?? item.space)).filter(Boolean)
-      say(`${name}: listSpaces answered ${JSON.stringify(listed).slice(0, 300)}`)
-    } catch (error) { say(`${name}: listSpaces failed (${error.message})`) }
-    spaces = spaces.map(uri => uri.replace(/^at:\/\/([^/]+)\/space\/(.+)$/, 'at:space/$1/$2')).filter(uri => uri.startsWith(`at:space/${repo.did}/`))
-    if (!spaces.length) spaces = [`at:space/${repo.did}/com.opendatingprotocol.datingSpace/${repo.did === spaceConfig.authorityDid ? 'main' : 'profile'}`]
-    fs.writeFileSync(`${work}/plan/credentials/${name}.json`, JSON.stringify({ sourcePassword: password, destPassword: password, recoveryKeyHex }), { mode: 0o600 })
-    accounts.push({ name, did: repo.did, handle, spaces, keepRotationKeys: keep, recoveryKeyType, allowEmptySpace: repo.did === spaceConfig.authorityDid || name.startsWith('c-') })
-    say(`${name} (${repo.did}): ${spaces.length} Space(s), rotation keys ${data.rotationKeys.length}, signing with key ...${signer.did().slice(-8)}, keeping ${keep.length}${note}`)
-  }
-  fs.writeFileSync(`${work}/plan/before-plc.json`, JSON.stringify(before))
-  fs.writeFileSync(`${work}/plan/plan.json`, JSON.stringify({
-    source: pds, dest: pds, plcUrl: PLC, exportRoot: `${work}/exports`, credentialsDir: `${work}/plan/credentials`,
-    options: { sourceAlpha: true, convertAlphaContent: true, acceptStateLoss: true, readmitMembers: false, keepAllowedApps: true, serviceAuthTtl: 3000 },
-    accounts,
-  }, null, 1), { mode: 0o600 })
-  fs.writeFileSync(`${work}/plan/not-moved.json`, JSON.stringify(notMoved))
+  if (extra.bAuthorityRecoveryKey) fs.writeFileSync(`${work}/secrets/authority-recovery.json`, JSON.stringify({ privateKeyHex: extra.bAuthorityRecoveryKey }), { mode: 0o600 })
+  const prepareArgs = [`${toolCopy()}/move-home.mjs`, 'prepare', '--home-url', pds, '--plc-url', PLC, '--config-dir', `${work}/config`,
+    '--export-root', `${work}/exports`, '--out', `${work}/plan`,
+    ...(fs.existsSync(`${work}/secrets/managed-secrets.json`) ? ['--managed', `${work}/secrets/managed-secrets.json`] : []),
+    ...(fs.existsSync(`${work}/secrets/authority-recovery.json`) ? ['--authority-recovery-key-file', `${work}/secrets/authority-recovery.json`] : []),
+    // The lab copy has one account nobody holds a recovery key for; the live runbook leaves such an account out.
+    '--sign-unmanaged-with-home-key', '--allow-empty', 'c-29eff0849b2d4d95']
+  const prepared = await run('node', prepareArgs)
+  say(prepared.output.trimEnd().split('\n').map(line => `    | ${line}`).join('\n'))
+  assert.equal(prepared.code, 0, 'prepare failed')
+  ok('prepare: the plan and credential files written from the home configuration')
   assert.equal((await moveHome('preflight')).code, 0, 'preflight failed')
   ok('preflight: every account has a key we hold and a working login')
   assert.equal((await moveHome('export')).code, 0, 'export failed')
@@ -188,7 +149,7 @@ if (mode === 'replay') {
   await until('the beta home', async () => (await fetch(xrpc('_health'))).ok)
   say(`The beta home answers at ${pds}: ${JSON.stringify(await json(xrpc('_health')))}`)
   const plan = JSON.parse(fs.readFileSync(`${work}/plan/plan.json`, 'utf8'))
-  const before = JSON.parse(fs.readFileSync(`${work}/plan/before-plc.json`, 'utf8'))
+  const before = JSON.parse(fs.readFileSync(`${work}/plan/plc-before.json`, 'utf8'))
   const adminEnv = { ODP_MOVE_DEST_ADMIN_PASSWORD: pdsEnv.PDS_ADMIN_PASSWORD }
   assert.equal((await moveHome('import', adminEnv)).code, 0, 'import failed')
   ok('import: every account created, switched, activated, filled and verified on the beta')
@@ -286,7 +247,7 @@ if (mode === 'replay') {
 } else if (mode === 'rollback') {
   const server = await startRouting()
   const plan = JSON.parse(fs.readFileSync(`${work}/plan/plan.json`, 'utf8'))
-  const before = JSON.parse(fs.readFileSync(`${work}/plan/before-plc.json`, 'utf8'))
+  const before = JSON.parse(fs.readFileSync(`${work}/plan/plc-before.json`, 'utf8'))
   assert.equal((await moveHome('rollback')).code, 0, 'rollback failed')
   for (const account of plan.accounts) {
     const data = await json(`${PLC}/${account.did}/data`)
