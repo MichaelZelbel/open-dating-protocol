@@ -426,6 +426,9 @@ def update(path,values):
     path.chmod(0o600)
 update(root/'pds.env',{
     'PDS_BLOB_UPLOAD_LIMIT':'16777216',
+    # The beta PDS prepares every account for Spaces in the background (an encryption key published to the
+    # account's DID document). Say so explicitly, so a later image cannot change it unnoticed.
+    'PDS_SPACES_MIGRATION':'enabled',
     'PDS_EMAIL_SMTP_URL':os.environ['ODP_SMTP_URL'],
     'PDS_EMAIL_FROM_ADDRESS':os.environ['ODP_EMAIL_FROM'],
     'PDS_CONTACT_EMAIL_ADDRESS':os.environ['ODP_CONTACT_EMAIL'],

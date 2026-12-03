@@ -21,7 +21,7 @@ Install a persistent Open Dating Protocol PDS on a Linux server with Docker.
 Usage: sudo bash deploy/self-host/install.sh --hostname pds.example.org --contact admin@example.org [--port 31338]
        sudo bash deploy/self-host/install.sh --resume
 
-The PDS uses the pinned Spaces alpha image and binds to localhost.
+The PDS uses the pinned Spaces public beta image and binds to localhost.
 It does not change DNS, Caddy, or ports 80/443.
 Use --resume after a failed first start; it reuses the existing secrets.
 EOF
@@ -103,7 +103,7 @@ then
   exit 1
 fi
 
-echo 'Building the patched Spaces alpha PDS image.'
+echo 'Building the patched Spaces beta PDS image.'
 IMAGE="$(bash "$SOURCE/../pds-patched/build.sh")"
 initializing='true'
 install -d -m 0755 "$BASE"
@@ -130,6 +130,9 @@ PDS_PORT=3000
 PDS_DATA_DIRECTORY=/pds
 PDS_BLOBSTORE_DISK_LOCATION=/pds/blocks
 PDS_BLOB_UPLOAD_LIMIT=16777216
+# The beta PDS prepares every account for Spaces in the background (an encryption key published to the
+# account's DID document). enabled runs it, disabled pauses it, complete stops it once every account is done.
+PDS_SPACES_MIGRATION=enabled
 PDS_JWT_SECRET=$(openssl rand -hex 32)
 PDS_ADMIN_PASSWORD=$(openssl rand -hex 32)
 PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX=$(openssl rand -hex 32)
@@ -145,6 +148,7 @@ configured='true'
 fi
 
 install -m 0755 "$SOURCE/health.sh" "$BASE/health.sh"
+install -m 0755 "$SOURCE/spaces-migration-status.py" "$BASE/spaces-migration-status.py"
 install -m 0755 "$SOURCE/backup.sh" "$BASE/backup.sh"
 install -m 0755 "$SOURCE/verify-backup.sh" "$BASE/verify-backup.sh"
 install -m 0755 "$SOURCE/tls-ask.py" "$BASE/tls-ask.py"
