@@ -125,7 +125,7 @@ class DraftRecordTests(unittest.TestCase):
             self.profile.validate(item["profile"])
             listing = {
                 "$type": "com.opendatingprotocol.listing",
-                "profile": "at://did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/space/com.opendatingprotocol.datingSpace/demo/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/com.opendatingprotocol.profile/self",
+                "profile": "at:space/did:plc:bbbbbbbbbbbbbbbbbbbbbbbb/com.opendatingprotocol.datingSpace/demo/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/com.opendatingprotocol.profile/self",
                 **item["listing"],
             }
             self.listing.validate(listing)

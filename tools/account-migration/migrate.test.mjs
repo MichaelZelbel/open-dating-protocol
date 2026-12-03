@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildConfig, destinationPolicy, hostDid, parseSpaceUri, plan, rotationKeyList, sameRecords, spaceKey, spaceUri } from './lib.mjs'
+import { alphaToBeta, betaToAlpha, buildConfig, destinationPolicy, hostDid, parseSpaceUri, plan, refuseAlphaAddressesInContent, rotationKeyList, sameRecords, spaceKey, spaceUri } from './lib.mjs'
 
 const did = 'did:plc:abcdefghijklmnopqrstuvwx'
 const base = { did, source: 'https://pds.old.test', dest: 'https://pds.new.test', exportDir: '/tmp/odp-export-test' }
@@ -27,6 +27,36 @@ test('Space addresses must belong to the account', () => {
   assert.throws(() => parseSpaceUri('at://nope', did), /Not a Space/)
 })
 
+// The alpha-form converter: the only test that writes an alpha address, because the tool must read them.
+test('an alpha-form address read from an alpha home is converted to the beta form, and back for an alpha source', () => {
+  const alphaSpace = `at://${did}/space/com.opendatingprotocol.datingSpace/profile`
+  const betaSpace = `at:space/${did}/com.opendatingprotocol.datingSpace/profile`
+  assert.equal(alphaToBeta(alphaSpace), betaSpace)
+  assert.equal(alphaToBeta(`${alphaSpace}/${did}/com.opendatingprotocol.profile/self`), `${betaSpace}/${did}/com.opendatingprotocol.profile/self`)
+  assert.equal(betaToAlpha(betaSpace), alphaSpace)
+  assert.equal(betaToAlpha(alphaToBeta(alphaSpace)), alphaSpace)
+  assert.equal(alphaToBeta(betaSpace), betaSpace, 'a beta address is left as it is')
+  assert.equal(alphaToBeta('at://alice.example.com/app.bsky.feed.post/3k'), 'at://alice.example.com/app.bsky.feed.post/3k', 'an address that is not a Space is left as it is')
+  assert.equal(alphaToBeta(undefined), undefined)
+  assert.deepEqual(parseSpaceUri(alphaSpace, did), { uri: betaSpace, type: 'com.opendatingprotocol.datingSpace', skey: 'profile' })
+  assert.throws(() => parseSpaceUri(`at://did:plc:zzzzzzzzzzzzzzzzzzzzzzzz/space/com.opendatingprotocol.datingSpace/profile`, did), /Not a Space/)
+  const config = buildConfig({ ...base, space: [alphaSpace], sourceAlpha: true }, {})
+  assert.equal(config.spaces[0].uri, betaSpace)
+  assert.equal(config.sourceAlpha, true)
+  assert.equal(buildConfig(base, {}).sourceAlpha, false)
+})
+
+test('an alpha-form address inside a record is refused unless it is accepted', () => {
+  const alphaSpace = `at://${did}/space/com.opendatingprotocol.datingSpace/profile`
+  const betaSpace = `at:space/${did}/com.opendatingprotocol.datingSpace/profile`
+  const records = { 'com.opendatingprotocol.listing': [{ uri: betaSpace + '/' + did + '/x/1', value: { profile: alphaSpace } }] }
+  const space = { uri: betaSpace }
+  assert.throws(() => refuseAlphaAddressesInContent(records, { sourceAlpha: true }, space), /alpha address inside their content/)
+  refuseAlphaAddressesInContent(records, { sourceAlpha: true, acceptAlphaContent: true }, space)
+  refuseAlphaAddressesInContent(records, { sourceAlpha: false }, space)
+  refuseAlphaAddressesInContent({ c: [{ uri: 'u', value: { profile: betaSpace } }] }, { sourceAlpha: true }, space)
+})
+
 test('Space folders are keyed by the Space address, not by position', () => {
   assert.equal(spaceKey(spaceUri(did, 'a')), spaceKey(spaceUri(did, 'a')))
   assert.notEqual(spaceKey(spaceUri(did, 'a')), spaceKey(spaceUri(did, 'b')))
@@ -44,7 +74,7 @@ test('the configuration refuses insecure addresses and reads secrets only from t
   const config = buildConfig(base, { ODP_MIGRATE_SOURCE_PASSWORD: 'secret-value' })
   assert.equal(config.sourcePassword, 'secret-value')
   assert.equal(config.plcUrl, 'https://plc.directory')
-  assert.equal(config.spaces[0].uri, `at://${did}/space/com.opendatingprotocol.datingSpace/profile`)
+  assert.equal(config.spaces[0].uri, `at:space/${did}/com.opendatingprotocol.datingSpace/profile`)
   assert.ok(!plan(config).includes('secret-value'))
 })
 

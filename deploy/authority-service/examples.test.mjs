@@ -1,5 +1,5 @@
 // Drives the fictional-example loader against a fake PDS that enforces the
-// constraints the real Spaces alpha enforces: a did:web account needs a service
+// constraints the real Spaces PDS enforces: a did:web account needs a service
 // JWT its own published document can verify, activation re-resolves that
 // document, a record may not reference an unknown blob, a member bearer token
 // may not read another member's repo, and a Space credential read of a record
@@ -21,7 +21,7 @@ const AUTHORITY='did:plc:zzzzzzzzzzzzzzzzzzzzzzzz'
 const AUTHORITY_HANDLE=`authority.${HOST}`
 const AUTHORITY_PASSWORD='authority-password-that-is-long-enough'
 const ADMIN='admin-password-that-is-long-enough'
-const SPACE=`at://${AUTHORITY}/space/com.opendatingprotocol.datingSpace/main`
+const SPACE=`at:space/${AUTHORITY}/com.opendatingprotocol.datingSpace/main`
 // One unrelated real member of the same Space. Nothing here may touch it.
 const REAL_MEMBER='did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'
 const REAL_RECORD=`${REAL_MEMBER}|${examples.PROFILE}|self`
@@ -64,7 +64,7 @@ function fakePds(dir){
   }
   const isAdmin=request=>request.headers.authorization===
     `Basic ${Buffer.from(`admin:${ADMIN}`).toString('base64')}`
-  // The alpha lets a member read its own repo with a bearer token, and any
+  // The PDS lets a member read its own repo with a bearer token, and any
   // member repo only with a Space credential. Never another member by bearer.
   // A credential read of a single record also has to ask for the MAC the host
   // answers that record with: the live PDS refused a getRecord that did not.

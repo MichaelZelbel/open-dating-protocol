@@ -90,7 +90,7 @@ const token = await signUp(first, person)
 const session = await ownerSession(first, token)
 const space = session.spaceUri
 assert.equal(session.pdsUrl, home.pds)
-assert.equal(space, `at://${session.did}/space/${SPACE}/profile`)
+assert.equal(space, `at:space/${session.did}/${SPACE}/profile`)
 const policy = { $type: 'com.atproto.memberspace.policy', publicRead: true, publicWrite: false, allowedApps: apps.map(clientId) }
 const profile = {
   $type: PROFILE, kind: 'single', displayName: person.name, about: 'Starts here.',

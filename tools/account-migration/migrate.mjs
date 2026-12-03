@@ -22,7 +22,11 @@ Options
   --handle HANDLE            the handle on the destination (create-account)
   --email ADDRESS            the account's email (create-account)
   --plc-url URL              identity directory, default https://plc.directory. Test runs MUST pass a private one
-  --space AT-URI             a Space to move (repeat). Default: the dating Space "profile"
+  --space AT-URI             a Space to move (repeat), in the beta form at:space/DID/TYPE/KEY. Default: the dating Space "profile"
+  --source-alpha             the source home still runs the Spaces alpha: ask it for Spaces in the alpha form and read its
+                             answers (and an export made from it) as beta addresses. Refuses a record that holds an alpha
+                             address inside its content
+  --accept-alpha-content     with --source-alpha: migrate such records as they are (their content is not rewritten)
   --collection NSID          a record collection to verify (repeat). Default: profile and listing
   --allowed-app URL|none     the apps the destination Space admits (repeat). Needed when the Space policy names apps
   --recovery-key-type k256|p256   curve of the recovery key (default k256)
@@ -46,7 +50,7 @@ const { values, positionals } = parseArgs({
     handle: { type: 'string' }, email: { type: 'string' }, 'plc-url': { type: 'string' },
     space: { type: 'string', multiple: true }, collection: { type: 'string', multiple: true },
     'allowed-app': { type: 'string', multiple: true }, 'recovery-key-type': { type: 'string' },
-    'state-file': { type: 'string' }, 'allow-insecure': { type: 'boolean' }, 'accept-state-loss': { type: 'boolean' }, 'keep-rotation-key': { type: 'string', multiple: true }, help: { type: 'boolean' },
+    'state-file': { type: 'string' }, 'source-alpha': { type: 'boolean' }, 'accept-alpha-content': { type: 'boolean' }, 'allow-insecure': { type: 'boolean' }, 'accept-state-loss': { type: 'boolean' }, 'keep-rotation-key': { type: 'string', multiple: true }, help: { type: 'boolean' },
   },
 })
 const command = positionals[0]
@@ -57,7 +61,7 @@ try {
     did: values.did, source: values.source, dest: values.dest, exportDir: values['export-dir'], handle: values.handle,
     email: values.email, plcUrl: values['plc-url'], space: values.space, collection: values.collection,
     allowedApp: values['allowed-app'], recoveryKeyType: values['recovery-key-type'], stateFile: values['state-file'],
-    allowInsecure: values['allow-insecure'], acceptStateLoss: values['accept-state-loss'], keepRotationKey: values['keep-rotation-key'],
+    allowInsecure: values['allow-insecure'], sourceAlpha: values['source-alpha'], acceptAlphaContent: values['accept-alpha-content'], acceptStateLoss: values['accept-state-loss'], keepRotationKey: values['keep-rotation-key'],
   })
   if (command === 'plan') console.log(plan(config))
   else if (command === 'run') await runAll(config)

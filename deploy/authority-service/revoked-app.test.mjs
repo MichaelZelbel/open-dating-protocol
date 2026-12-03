@@ -33,7 +33,7 @@ async function startService(dir, partnersFile, db) {
   const child = spawn('node', [path.join(dir, 'server.mjs')], {
     cwd: dir, stdio: ['ignore', 'ignore', 'pipe'],
     env: {
-      PATH: process.env.PATH, ODP_ADMISSION_PORT: String(port), ODP_PDS_URL: 'http://127.0.0.1:9', ODP_SPACE_URI: 'at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/space/x/main',
+      PATH: process.env.PATH, ODP_ADMISSION_PORT: String(port), ODP_PDS_URL: 'http://127.0.0.1:9', ODP_SPACE_URI: 'at:space/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/x/main',
       ODP_SPACE_AUTHORITY_DID: 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa', ODP_SPACE_AUTHORITY_PASSWORD: 'p', PDS_ADMIN_PASSWORD: 'p',
       ODP_ADMISSION_DB: db, ODP_HOME_APP_ID: 'alpha',
       ...(partnersFile ? { ODP_PARTNERS_FILE: partnersFile } : {

@@ -2,7 +2,7 @@
 
 A **standby home** is a second Open Dating Protocol home that keeps a live copy of a member's dating profile and can take the account over if the member's primary home disappears. The member never does or chooses anything for Open Dating: the dating app that manages the member's account does every step on the member's behalf with keys it already holds.
 
-Status: built and proven in the isolated lab only (private PLC, fictional accounts, see [the proof](#what-was-proven-in-the-lab)). Spaces is alpha; see [What is likely to change](#what-is-likely-to-change).
+Status: built and proven in the isolated lab only (private PLC, fictional accounts, see [the proof](#what-was-proven-in-the-lab)). Spaces is now a public beta and the standby lab passes on the beta image (3 December 2026); some behaviours listed below were first measured on the alpha, see [What is likely to change](#what-is-likely-to-change).
 
 ## The idea in one paragraph
 
@@ -85,7 +85,7 @@ All calls are JSON over HTTPS to `https://{standby accounts origin}/v1/standby`.
 
    ```json
    {"did": "...", "rotationKey": "did:key:z... (new, belongs to this enrollment)", "standbyClientId": "https://.../v1/standby/client-metadata.json",
-    "standbyPds": "https://...", "expiresAt": 1700000000000, "space": "at://did/space/com.opendatingprotocol.datingSpace/profile"}
+    "standbyPds": "https://...", "expiresAt": 1700000000000, "space": "at:space/did/com.opendatingprotocol.datingSpace/profile"}
    ```
 
    A pending enrollment expires after 24 hours.
@@ -187,7 +187,7 @@ Every other app finds the profile by resolving the DID: the PLC entry now names 
 
 ## What was proven in the lab
 
-`bash demo/standby-run.sh` (Linux or WSL, Docker): a private PLC, three Spaces alpha PDSs (home A primary, home B standby, home C second standby), the real accounts service on each, the standby service on B and C, three fictional members and three test apps. It opens no public ports and writes nothing to the public PLC directory. It checks, in this order:
+`bash demo/standby-run.sh` (Linux or WSL, Docker): a private PLC, three Spaces PDSs (home A primary, home B standby, home C second standby), the real accounts service on each, the standby service on B and C, three fictional members and three test apps. It opens no public ports and writes nothing to the public PLC directory. It checks, in this order:
 
 1. Three fictional members, each with a profile, listing, photo and a 30 KB MP4, join home A through the real admission flow.
 2. **Enrollment.** The app enrols River with home B: the standby key lands on River's PLC entry at rank 3 of 3, below her own key; the first copy holds both records and both blobs and its digest equals the digest the app computes from River's own records; the intimate record is stored sealed and the file on the standby disk holds no readable tag; the video on the standby disk is byte-identical to the original.
@@ -212,7 +212,7 @@ Every other app finds the profile by resolving the DID: the PLC entry now names 
 
 ## What is likely to change
 
-The Spaces alpha (beta 1 December 2026) may change any of these, and the lab must be re-run against the beta before the feature is used for real members:
+These behaviours were first measured on the Spaces alpha. The standby lab has since passed on the beta (live since 1 December 2026), but it has not been shown which of them the beta still has, so re-check each against the beta before the feature is used for real members:
 
 * `getLatestCommit` and record reads require a MAC (`Accept-Signature`); the credential and attestation format may change.
 * The alpha refuses `createSpace`, blob use and record writes on a deactivated account, and collects blobs no record references. Takeover is ordered around both.

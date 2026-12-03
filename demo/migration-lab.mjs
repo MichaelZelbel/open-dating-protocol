@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url'
 
 // Isolated lab for tools/account-migration. Home A is the home a fictional member leaves, home B the one
 // she moves to. Every name is fictional and lives in a private PLC directory; the public one is never used.
-const pdsPackage = fs.realpathSync('/app/services/pds/node_modules/@atproto/pds')
+const pdsPackage = fs.realpathSync('/app/node_modules/@atproto/pds')
 const requirePds = createRequire(path.join(pdsPackage, 'package.json'))
 const loadSdk = name => import(pathToFileURL(requirePds.resolve(name)).href)
 const { P256Keypair } = await loadSdk('@atproto/crypto')
@@ -113,8 +113,12 @@ try {
   linkSdk(tool, ['crypto', 'space'])
   await startRouting()
   for (const home of Object.values(homes)) await until(`${home.id} to start`, async () => (await fetch(xrpc(home, '_health'))).ok)
-  assert.equal((await call(xrpc(homes.a, 'com.atproto.server.describeServer'))).spacesAlpha, true)
-  assert.equal((await call(xrpc(homes.b, 'com.atproto.server.describeServer'))).spacesAlpha, true)
+  // The beta PDS does not advertise Spaces in describeServer; its Spaces methods answer a bad call by name.
+  for (const home of Object.values(homes)) {
+    const spaces = await fetch(xrpc(home, 'com.atproto.space.getRepo'))
+    assert.equal(spaces.status, 400)
+    assert.match(await spaces.text(), /Invalid com\.atproto\.space\.getRepo params/)
+  }
 
   step('1. A fictional member, River, lives on home A with her own recovery key')
   const recovery = await P256Keypair.create({ exportable: true })
@@ -123,7 +127,7 @@ try {
     body: { handle: `river.${homes.a.hostname}`, email: 'river@example.test', password, inviteCode: await invite(homes.a), recoveryKey: recovery.did() },
   })
   const did = created.did
-  const space = `at://${did}/space/${SPACE_TYPE}/profile`
+  const space = `at:space/${did}/${SPACE_TYPE}/profile`
   const asRiver = created.accessJwt
   await call(xrpc(homes.a, 'com.atproto.space.createSpace'), { token: asRiver, body: { spaceType: SPACE_TYPE, skey: 'profile', policy: policyFor(homes.a) } })
   const upload = async (mime, bytes) => (await call(xrpc(homes.a, 'com.atproto.repo.uploadBlob'), { token: asRiver, headers: { 'content-type': mime }, body: bytes })).blob
@@ -199,7 +203,7 @@ try {
   assert.notEqual(noApps.status, 0)
   assert.match(noApps.stderr, /--allowed-app/)
   pass('a Space policy that names apps is not copied unless the operator says which apps the new home admits')
-  const wrongSpace = await migrate('import-spaces', [...apps, '--space', `at://${did}/space/${SPACE_TYPE}/other`])
+  const wrongSpace = await migrate('import-spaces', [...apps, '--space', `at:space/${did}/${SPACE_TYPE}/other`])
   assert.notEqual(wrongSpace.status, 0)
   assert.match(wrongSpace.stderr, /not in the export/)
   pass('a Space that was not exported cannot be imported from the folder of another Space')

@@ -49,6 +49,7 @@ PY
 install -m 0755 "$SOURCE/deploy/self-host/backup.sh" "$PDS/backup.sh"
 install -m 0755 "$SOURCE/deploy/self-host/verify-backup.sh" "$PDS/verify-backup.sh"
 install -m 0755 "$SOURCE/deploy/self-host/health.sh" "$PDS/health.sh"
+install -m 0755 "$SOURCE/deploy/self-host/spaces-migration-status.py" "$PDS/spaces-migration-status.py"
 install -m 0755 "$SOURCE/deploy/self-host/tls-ask.py" "$PDS/tls-ask.py"
 systemctl cat odp-pds-tls-ask.service >/dev/null 2>&1 || {
   echo 'The TLS permission unit is absent; run deploy/self-host/install.sh --resume first.' >&2; exit 1;

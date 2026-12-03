@@ -18,7 +18,7 @@ pds.opendatingprotocol.com, *.pds.opendatingprotocol.com {
     header Cache-Control no-store
     file_server
   }
-  # Spaces alpha may serve private Space blobs through the public sync endpoint.
+  # An upstream issue lets the public sync endpoint serve private Space blobs.
   # Dating clients use the authenticated com.atproto.space.getBlob endpoint.
   @odp_public_blob path /xrpc/com.atproto.sync.getBlob
   handle @odp_public_blob {

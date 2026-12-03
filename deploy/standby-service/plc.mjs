@@ -1,5 +1,5 @@
 import { Secp256k1Keypair } from '@atproto/crypto'
-import plcLib from '@did-plc/lib'
+import * as plcLib from '@did-plc/lib'
 import { HttpError, jfetch } from './common.mjs'
 
 const { Client, assureValidSig, createUpdateOp } = plcLib

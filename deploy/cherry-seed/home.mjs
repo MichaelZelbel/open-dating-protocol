@@ -22,7 +22,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { registerFeedClient } from './feed-client.mjs'
 
-const pdsPackage = fs.realpathSync('/app/services/pds/node_modules/@atproto/pds')
+const pdsPackage = fs.realpathSync('/app/node_modules/@atproto/pds')
 const requirePds = createRequire(path.join(pdsPackage, 'package.json'))
 const { P256Keypair } = await import(pathToFileURL(requirePds.resolve('@atproto/crypto')).href)
 
@@ -160,7 +160,7 @@ async function accountFor(name, password) {
   }
 }
 
-const spaceUri = (session, skey) => `at://${session.did}/space/${SPACE_TYPE}/${skey}`
+const spaceUri = (session, skey) => `at:space/${session.did}/${SPACE_TYPE}/${skey}`
 async function ensureSpace(session, skey, policy) {
   const space = spaceUri(session, skey)
   try {
@@ -174,7 +174,10 @@ async function ensureSpace(session, skey, policy) {
 }
 
 async function startAuthority() {
-  assert.equal((await rpc('com.atproto.server.describeServer')).spacesAlpha, true)
+  // The beta PDS does not advertise Spaces in describeServer; its Spaces methods answer a bad call by name.
+  const spaces = await fetch(xrpc('com.atproto.space.getRepo'))
+  assert.equal(spaces.status, 400)
+  assert.match(await spaces.text(), /Invalid com\.atproto\.space\.getRepo params/)
   const authority = await accountFor('authority', env('CS_SPACE_PASSWORD'))
   const space = await ensureSpace(authority, 'main', { $type: 'com.atproto.memberspace.policy' })
   const source = '/tmp/authority-service'

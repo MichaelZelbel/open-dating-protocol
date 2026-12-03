@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 
-const pdsFile = execFileSync('find', ['/app/services/pds/node_modules/.pnpm', '-path', '*@atproto/pds/dist/client-attestation-verifier.js'], { encoding: 'utf8' }).trim()
+const pdsFile = execFileSync('find', ['/app/node_modules/.pnpm', '-path', '*@atproto/pds/dist/client-attestation-verifier.js'], { encoding: 'utf8' }).trim()
 const requireFromPds = createRequire(pdsFile)
 const load = (name) => import(pathToFileURL(requireFromPds.resolve(name)).href)
 const { ClientAttestationVerifier } = await import(pathToFileURL(pdsFile).href)

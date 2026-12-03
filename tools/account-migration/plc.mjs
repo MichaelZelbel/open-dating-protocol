@@ -27,7 +27,7 @@ export function pdsEndpoint(document) {
 
 /** Sign and submit one update operation with `signer`. `edit` gets the current data and returns the new data. */
 export async function updatePlc(plcUrl, did, signer, edit) {
-  const { default: plcLib } = await import('@did-plc/lib')
+  const plcLib = await import('@did-plc/lib')
   const client = new plcLib.Client(plcUrl)
   const last = await client.getLastOp(did)
   const operation = await plcLib.createUpdateOp(last, signer, edit)

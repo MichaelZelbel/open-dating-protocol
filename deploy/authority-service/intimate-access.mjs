@@ -3,7 +3,7 @@ import { verifySignature } from '@atproto/crypto'
 
 export const intimateAccessMethod = 'com.atproto.managedspace.checkAccess'
 const plcDid = /^did:plc:[a-z2-7]{24}$/
-const spacePattern = /^at:\/\/(did:plc:[a-z2-7]{24})\/space\/com\.opendatingprotocol\.intimateSpace\/intimate-[0-9a-f]{32}$/
+const spacePattern = /^at:space\/(did:plc:[a-z2-7]{24})\/com\.opendatingprotocol\.intimateSpace\/intimate-[0-9a-f]{32}$/
 const signedToken = /^Bearer ([\w-]+)\.([\w-]+)\.([\w-]+)$/i
 const denied = Object.freeze({ read: false, write: false })
 
@@ -38,7 +38,7 @@ function payload(part) {
   return JSON.parse(Buffer.from(part, 'base64url').toString('utf8'))
 }
 
-// The alpha PDS creates a fresh Service Auth JWT for each call. Accept the
+// The PDS creates a fresh Service Auth JWT for each call. Accept the
 // algorithms used by the AT signing keys without accepting arbitrary issuers.
 export async function verifyIntimateAccessToken(auth, ownerDid, manager, signingKey, now = Math.floor(Date.now() / 1000)) {
   const failure = () => new IntimateAccessError(401, 'Space service authentication failed')

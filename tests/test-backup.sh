@@ -83,7 +83,7 @@ for index in range(1, 11):
     document = root / 'did' / handle
     document.mkdir(parents=True, exist_ok=True)
     (document / 'did.json').write_text(json.dumps({'id': f'did:web:{handle}'}) + '\n')
-state = {'version': 1, 'host': host, 'spaceUri': f'at://did:web:authority.{host}/space',
+state = {'version': 1, 'host': host, 'spaceUri': f'at:space/did:web:authority.{host}/com.opendatingprotocol.datingSpace/main',
          'fixtureDigest': 'cd' * 32, 'accounts': accounts}
 (root / 'state.json').write_text(json.dumps(state) + '\n')
 os.chmod(root / 'state.json', 0o600)

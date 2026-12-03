@@ -1,6 +1,6 @@
 # Open Dating Protocol: draft 0.4
 
-Open Dating Protocol defines records that a dating app can read from an adult's AT Protocol account. Cherishly is the first client, but the record types are not Cherishly's database. The Lexicons in `lexicons/com/opendatingprotocol/` are published under the ODP authority DID. The November 2026 Spaces alpha PDS cannot dynamically validate third-party schemas on write; clients validate locally and the PDS accepts their custom records with `validate:false`. Beta compatibility remains unverified.
+Open Dating Protocol defines records that a dating app can read from an adult's AT Protocol account. Cherishly is the first client, but the record types are not Cherishly's database. The Lexicons in `lexicons/com/opendatingprotocol/` are published under the ODP authority DID. The protocol runs on the AT Protocol Spaces public beta (since 1 December 2026), and every Space and Space-record address in this document is in the beta form `at:space/...`. The Spaces PDS used here cannot dynamically validate third-party schemas on write; clients validate locally and the PDS accepts their custom records with `validate:false`. Spaces is a beta with no announced date for leaving it, and a Space's data is protected by access control on the hosts that serve it, not by end-to-end encryption.
 
 ## What is portable
 
@@ -9,11 +9,11 @@ In a dating Space, an account writes one `com.opendatingprotocol.profile` record
 The published Space type is `com.opendatingprotocol.datingSpace` in [`../lexicons/com/opendatingprotocol/datingSpace.json`](../lexicons/com/opendatingprotocol/datingSpace.json). A Space record URI includes the authority, Space type and key, author, collection, and record key. It is not the public-repository form `at://authorDid/collection/key`. For example, a profile URI has this shape:
 
 ```text
-at://{authorityDid}/space/com.opendatingprotocol.datingSpace/{spaceKey}/{authorDid}/com.opendatingprotocol.profile/self
+at:space/{authorityDid}/com.opendatingprotocol.datingSpace/{spaceKey}/{authorDid}/com.opendatingprotocol.profile/self
 ```
 
 The account that owns a profile is also the authority for that profile's Space. Use
-`at://{authorDid}/space/com.opendatingprotocol.datingSpace/profile` as the Space URI and
+`at:space/{authorDid}/com.opendatingprotocol.datingSpace/profile` as the Space URI and
 `self` as the profile record key. Current users can keep their existing AT DID and member
 keys. The legacy shared Space remains an enrollment and demo surface through migration.
 
@@ -78,7 +78,7 @@ The fields above have shared meanings. Term arrays contain objects with a `value
 
 After publication, a shared field may be added only as **optional**. Existing field names, types, constraints, and meanings stay stable. A client that edits a record it did not create must read the latest record and preserve fields it does not understand, including optional fields added later. It must not rebuild the record from only the fields in its own form. Unknown fields can be carried through, but adding arbitrary private fields directly to a shared record is discouraged because names can collide later.
 
-An app's own fields belong in a separate record type under its own domain namespace, linked to the shared profile or listing URI. Such records do not require changing Open Dating Protocol. A new required field, renamed field, changed type or meaning, or incompatible access model requires a new Lexicon NSID and a migration plan. The current `com.opendatingprotocol.*` Lexicons are published for the alpha deployment; changes must preserve compatibility.
+An app's own fields belong in a separate record type under its own domain namespace, linked to the shared profile or listing URI. Such records do not require changing Open Dating Protocol. A new required field, renamed field, changed type or meaning, or incompatible access model requires a new Lexicon NSID and a migration plan. The current `com.opendatingprotocol.*` Lexicons are published for the Spaces public beta deployment; changes must preserve compatibility.
 
 The included JSON Schemas are design aids for the examples and Cherishly mapping. Their `additionalProperties: true` accepts future data during testing; it is not the extension policy and does not make another client understand an unknown field. The Lexicons define the intended network record shapes and their string limits count UTF-8 bytes; JSON Schema string limits do not.
 

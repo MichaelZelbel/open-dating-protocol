@@ -27,6 +27,13 @@ case "$state:$health" in
        curl --silent --fail --max-time 3 "http://127.0.0.1:${port}/xrpc/_health" >/dev/null; then
       space_reply="$(curl --silent --max-time 3 "http://127.0.0.1:${port}/xrpc/com.atproto.space.getRepo" 2>/dev/null || true)"
       if [[ "$space_reply" == *'Invalid com.atproto.space.getRepo params'* ]]; then
+        # The beta PDS reports its background Spaces migration in the health answer; a failing count is unhealthy.
+        # Restarting does not repair it, so this only reports (the PDS retries on its own).
+        migration="$(curl --silent --max-time 3 "http://127.0.0.1:${port}/xrpc/_health" 2>/dev/null || true)"
+        status_tool="$(dirname -- "${BASH_SOURCE[0]}")/spaces-migration-status.py"
+        if [[ -f "$status_tool" ]]; then
+          printf '%s' "$migration" | python3 "$status_tool" || exit 1
+        fi
         # The main destination is offsite-backup.env; extra ones are offsite-backup.d/NAME.env.
         for config in /etc/open-dating-protocol/offsite-backup.env /etc/open-dating-protocol/offsite-backup.d/*.env; do
           [[ -f "$config" ]] || continue

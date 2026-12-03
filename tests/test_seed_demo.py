@@ -21,7 +21,7 @@ class SeedSafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             with patch.object(seed_demo, "LOCAL_CONFIG", Path(temp) / "lab" / "space-config.json"):
                 path = seed_demo.write_local_config(
-                    "http://127.0.0.1:31337", "at://did:plc:test/space/com.opendatingprotocol.datingSpace/demo",
+                    "http://127.0.0.1:31337", "at:space/did:plc:test/com.opendatingprotocol.datingSpace/demo",
                     "did:plc:test", accounts,
                 )
                 data = json.loads(path.read_text(encoding="utf-8"))
@@ -33,7 +33,7 @@ class SeedSafetyTests(unittest.TestCase):
                                                  data["authorityDid"], accounts)
 
     def test_two_account_exercise_deletes_its_temporary_record(self):
-        space = "at://did:plc:authority/space/com.opendatingprotocol.datingSpace/demo"
+        space = "at:space/did:plc:authority/com.opendatingprotocol.datingSpace/demo"
         member_did = "did:plc:member"
         profile_uri = seed_demo.record_uri(space, member_did, seed_demo.PROFILE, "self")
         records = {profile_uri: {"$type": seed_demo.PROFILE, "displayName": "Test"}}
@@ -164,7 +164,7 @@ class SeedSafetyTests(unittest.TestCase):
                 return {"value": {"$type": "com.opendatingprotocol.profile", "displayName": "Edited"}}
 
         with self.assertRaisesRegex(seed_demo.SeedError, "Refusing to overwrite"):
-            seed_demo.put_if_absent(FakePDS(), "at://example/space/demo", "did:plc:demo", "token",
+            seed_demo.put_if_absent(FakePDS(), "at:space/example/demo", "did:plc:demo", "token",
                                     seed_demo.PROFILE, "self", {"displayName": "Fixture"})
 
 

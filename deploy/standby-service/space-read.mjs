@@ -4,7 +4,7 @@ import { CLIENT_ATTESTATION_TYP, COMMIT_MAC_PROFILE, createSpaceSigHeaders, enca
 import { HttpError, jfetch } from './common.mjs'
 
 export const DATING_SPACE = 'com.opendatingprotocol.datingSpace'
-export const ownerSpace = did => `at://${did}/space/${DATING_SPACE}/profile`
+export const ownerSpace = did => `at:space/${did}/${DATING_SPACE}/profile`
 export const clientMetadataUrl = origin => `${origin}/v1/standby/client-metadata.json`
 // A host may return fewer than `limit` items per page, so the page ceiling is generous; the item caps do the real bounding.
 const MAX_PAGES = 200

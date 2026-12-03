@@ -1,5 +1,5 @@
 x-pds: &pds
-  image: odp-pds-lab:a51ac0e6e2eb
+  image: odp-pds-lab:4766ef1ef622
   environment: &pds-environment
     PDS_PORT: "3000"
     PDS_DEV_MODE: "true"
@@ -69,7 +69,7 @@ services:
       - *cert
 
   scenario:
-    image: odp-pds-lab:a51ac0e6e2eb
+    image: odp-pds-lab:4766ef1ef622
     entrypoint: [node, /code/demo/two-homes.mjs]
     environment:
       NODE_EXTRA_CA_CERTS: /demo-tls/ca.pem

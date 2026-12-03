@@ -1,6 +1,6 @@
 # Host an AT Protocol account server
 
-This guide installs a **standard Personal Data Server (PDS)**. It does not install a dating app or the Spaces alpha. A PDS can join the existing AT Protocol network now. A Spaces-capable PDS can also host a space and basic access rules, but the dating profile format and client work are still drafts.
+This guide installs a **standard Personal Data Server (PDS)**. It does not install a dating app. A PDS can join the existing AT Protocol network now. A Spaces-capable PDS can also host a space and basic access rules, but the dating profile format and client work are still drafts.
 
 ## What the server needs
 
@@ -44,10 +44,10 @@ This gives a user a choice of AT Protocol host. It does **not** yet let Cherishl
 
 The intended pilot is two PDS hosts operated independently, each with its own domain, administrator, backups, and account users. One may be offered under a neutral Open Dating Protocol brand; the other should have a separate operator. Cherishly should accept accounts from both and from other compatible PDS hosts.
 
-The first pilot host is live at `pds.opendatingprotocol.com` on the Spaces alpha image, with no real accounts. A second independently operated host has not been installed. Installing two copies of the PDS alone does not make a working dating app. The pilot must prove account portability, access to the same profile from two clients, and what happens when one host goes away before any resilience claim is made.
+The first pilot host is live at `pds.opendatingprotocol.com` on the Spaces public beta image. A second independently operated host has not been installed. Installing two copies of the PDS alone does not make a working dating app. The pilot must prove account portability, access to the same profile from two clients, and what happens when one host goes away before any resilience claim is made.
 
 If the dating space or an app's search depends on one operator, that operator needs a recovery plan. Two PDS hosts alone do not remove every possible single point of failure.
 
 ## Spaces timing
 
-The [AT Protocol announcement of 13 November 2026](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta) says Spaces moves from alpha to public beta on 1 December 2026. It says the stock PDS should gain Spaces support through an update and explicitly warns against deploying the alpha PDS with production data. Do not point real dating profiles at the alpha.
+Spaces moved from alpha to public beta on 1 December 2026 ([announcement](https://atproto.com/blog/the-spaces-public-beta-is-now-live)). The stock PDS (`ghcr.io/bluesky-social/pds`, the `0.4.x` distribution with `@atproto/pds` 0.6.x) now carries Spaces support, and the homes of this protocol run it. Spaces is a beta: Bluesky has announced no date for leaving it, and a Space's data is protected by access control, not end-to-end encryption. The [earlier notice of 13 November 2026](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta) warned against keeping production data on the alpha PDS, which will not migrate smoothly and is being shut down; never point real dating profiles at it.

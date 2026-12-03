@@ -13,7 +13,7 @@ import { pathToFileURL } from 'node:url'
 
 // Isolated lab: home A is a member's primary home, home B her standby, home C an
 // alternative standby. Every identity is fictional and lives in a private PLC directory.
-const pdsPackage = fs.realpathSync('/app/services/pds/node_modules/@atproto/pds')
+const pdsPackage = fs.realpathSync('/app/node_modules/@atproto/pds')
 const requirePds = createRequire(path.join(pdsPackage, 'package.json'))
 const loadSdk = name => import(pathToFileURL(requirePds.resolve(name)).href)
 const { P256Keypair } = await loadSdk('@atproto/crypto')
@@ -213,8 +213,10 @@ async function newSpace(home, session, skey, policy) {
   })).space
 }
 async function startAuthority(home) {
-  const descriptor = await rpc(home, 'com.atproto.server.describeServer')
-  assert.equal(descriptor.spacesAlpha, true)
+  // The beta PDS does not advertise Spaces in describeServer; its Spaces methods answer a bad call by name.
+  const spaces = await fetch(xrpc(home.pds, 'com.atproto.space.getRepo'))
+  assert.equal(spaces.status, 400)
+  assert.match(await spaces.text(), /Invalid com\.atproto\.space\.getRepo params/)
   const { code } = await rpc(home, 'com.atproto.server.createInviteCode', {
     headers: { authorization: `Basic ${Buffer.from(`admin:${home.admin}`).toString('base64')}` },
     body: { useCount: 1 },
@@ -346,7 +348,7 @@ async function createMember(member) {
   member.recovery = member.session.recovery
   await admissionRequest(member, '/v1/admit', { delegationToken: await delegation(home, member.session) })
   member.space = await newSpace(home, member.session, 'profile', policy(home, apps))
-  assert.equal(member.space, `at://${member.session.did}/space/${SPACE}/profile`)
+  assert.equal(member.space, `at:space/${member.session.did}/${SPACE}/profile`)
   const photo = await uploadBlob(home, member.session, 'image/png', png)
   const video = await uploadBlob(home, member.session, 'video/mp4', mp4)
   member.profile = {

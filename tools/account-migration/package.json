@@ -6,9 +6,9 @@
   "description": "Moves an Open Dating Protocol account, with the same DID, from one Spaces PDS to another.",
   "engines": { "node": ">=22" },
   "dependencies": {
-    "@atproto/crypto": "0.0.0-spaces-alpha-20261113224550",
-    "@atproto/space": "0.0.0-spaces-alpha-20261113224550",
-    "@did-plc/lib": "0.0.4"
+    "@atproto/crypto": "0.5.9",
+    "@atproto/space": "0.1.0",
+    "@did-plc/lib": "1.0.0"
   },
   "scripts": { "test": "node --test" }
 }

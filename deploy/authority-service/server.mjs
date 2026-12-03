@@ -30,7 +30,7 @@ const config = {
 for (const name of ['space', 'authorityDid', 'authorityPassword', 'adminPassword']) {
   if (!config[name]) throw new Error(`Missing ${name}`)
 }
-if (!config.space.startsWith(`at://${config.authorityDid}/space/`)) throw new Error('Space authority mismatch')
+if (!config.space.startsWith(`at:space/${config.authorityDid}/`)) throw new Error('Space authority mismatch')
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(config.pds)) throw new Error('PDS admin endpoint must be loopback')
 if(config.plcUrl!=='https://plc.directory' &&
     !(process.env.ODP_ALLOW_LOCAL_PLC==='true' && /^http:\/\/127\.0\.0\.1:\d+$/.test(config.plcUrl))){

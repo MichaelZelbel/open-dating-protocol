@@ -32,7 +32,7 @@ def example_state(count=10, **overrides):
             'initialPrivateKeyHex': 'ab' * 32,
             **overrides,
         })
-    return {'version': 1, 'host': HOST, 'spaceUri': f'at://authority.{HOST}/space',
+    return {'version': 1, 'host': HOST, 'spaceUri': f'at:space/did:web:authority.{HOST}/com.opendatingprotocol.datingSpace/main',
             'fixtureDigest': 'cd' * 32, 'accounts': accounts}
 
 

@@ -63,6 +63,15 @@ def call(base, method, nsid, body=None, bearer=None, admin=None, params=None):
         raise SetupError(f"{nsid}: HTTP {exc.code} {detail.get('error', 'error')}: {detail.get('message', '')}") from None
 
 
+def has_spaces(base):
+    # The beta PDS does not advertise Spaces in describeServer; its Spaces methods answer a bad call by name.
+    try:
+        call(base, "GET", "com.atproto.space.getRepo")
+    except SetupError as exc:
+        return "HTTP 400" in str(exc) and "Invalid com.atproto.space.getRepo params" in str(exc)
+    return False
+
+
 def write_json_atomic(path, obj):
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -93,7 +102,7 @@ def setup(base, pds_env, authority_env, config_path):
     if len(password) < 32 or not recovery_did.startswith("did:key:") or not pds.get("PDS_ADMIN_PASSWORD"):
         raise SetupError("Authority password, recovery DID, or PDS admin key is absent")
     server = call(base, "GET", "com.atproto.server.describeServer")
-    if server.get("did") != f"did:web:{hostname}" or not server.get("spacesAlpha"):
+    if server.get("did") != f"did:web:{hostname}" or not has_spaces(base):
         raise SetupError("The loopback endpoint is not the configured Spaces PDS")
     try:
         account = call(base, "POST", "com.atproto.server.createSession", {
@@ -115,7 +124,7 @@ def setup(base, pds_env, authority_env, config_path):
     did = account["did"]
     if account.get("handle") != account_handle or not did.startswith("did:plc:"):
         raise SetupError("Authority identity differs from the expected handle")
-    space = f"at://{did}/space/{SPACE_TYPE}/main"
+    space = f"at:space/{did}/{SPACE_TYPE}/main"
     try:
         existing = call(base, "GET", "com.atproto.space.getSpace", bearer=account["accessJwt"],
                         params={"space": space})
