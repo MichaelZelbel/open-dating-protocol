@@ -92,7 +92,12 @@ for (const account of plan.accounts) {
       await importSpaces(config)
       failed += (await verify(config)).length
     } else if (command === 'readmit') await readmitMembers(accountConfig(account))
-    else if (command === 'rollback') await rollbackIdentity(accountConfig(account))
+    else if (command === 'rollback') {
+      const config = accountConfig(account)
+      // An account whose identity was never switched has nothing to put back.
+      if (!fs.existsSync(path.join(config.exportDir, 'plc-before.json'))) log(account.name)('identity never switched; nothing to roll back')
+      else await rollbackIdentity(config)
+    }
     else throw new Error(`Unknown command: ${command}`)
   } catch (error) {
     failed += 1

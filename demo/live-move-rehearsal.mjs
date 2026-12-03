@@ -294,4 +294,23 @@ if (mode === 'replay') {
   }
   ok('rollback: every identity says again exactly what it said before the move')
   server.close()
+} else if (mode === 'alpha-again') {
+  // After the rollback the alpha runs again on its untouched data directory: every account logs in and reads what it held.
+  const server = await startRouting()
+  await until('the alpha home', async () => (await fetch(xrpc('_health'))).ok)
+  const plan = JSON.parse(fs.readFileSync(`${work}/plan/plan.json`, 'utf8'))
+  for (const account of plan.accounts) {
+    const credentials = JSON.parse(fs.readFileSync(`${work}/plan/credentials/${account.name}.json`, 'utf8'))
+    const token = await login(account.did, credentials.sourcePassword)
+    for (const uri of account.spaces) {
+      const alphaUri = uri.replace(/^at:space\/([^/]+)\/(.+)$/, 'at://$1/space/$2')
+      const exportedDir = fs.readdirSync(`${work}/exports/${account.name}/spaces`)[0]
+      const records = JSON.parse(fs.readFileSync(`${work}/exports/${account.name}/spaces/${exportedDir}/records.json`, 'utf8'))
+      const count = Object.values(records).flat().length
+      const listed = (await json(xrpc('com.atproto.space.listRecords', { space: alphaUri, repo: account.did, limit: '100' }), authed(token))).records
+      assert.equal(listed.length, count, `${account.name}: the alpha still holds its ${count} record(s)`)
+    }
+    ok(`${account.name}: logs in on the alpha again and finds its Space as it was`)
+  }
+  server.close()
 } else throw new Error(`Unknown LM_MODE ${mode}`)

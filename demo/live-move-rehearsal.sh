@@ -105,8 +105,8 @@ scenario() { # mode upstream
 [[ "$(docker network inspect --format '{{.Internal}}' "${project}_default")" == true ]] || { echo 'The lab needs an internal network.' >&2; exit 1; }
 scenario replay
 "${compose[@]}" up --detach pds-alpha
-scenario prepare pds-alpha
 start_moving="$(date +%s)"
+scenario prepare pds-alpha
 # The alpha is switched off here, as on the live host: its data directory is kept, untouched, for the rollback.
 "${compose[@]}" stop pds-alpha >/dev/null
 stopped_alpha="$(date +%s)"
@@ -115,5 +115,9 @@ scenario import pds-beta
 end_moving="$(date +%s)"
 echo "== the home was unavailable from the alpha stop to the last check: $((end_moving - stopped_alpha)) s (export before it took $((stopped_alpha - start_moving)) s)"
 scenario rollback pds-beta
+# The rollback of the whole move: the beta is switched off and the alpha starts again on its untouched data directory.
+"${compose[@]}" stop pds-beta >/dev/null
+"${compose[@]}" up --detach pds-alpha
+scenario alpha-again pds-alpha
 status=ok
 echo "== $home rehearsal passed"
