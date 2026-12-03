@@ -1,0 +1,69 @@
+# Probe, not a lab: does a PDS data directory written by the Spaces alpha image stay usable when the beta image is
+# started on the same directory? The answer decides how the live homes move (docs/ACCOUNT-MIGRATION.md).
+services:
+  pg:
+    image: postgres@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
+    environment:
+      POSTGRES_USER: plc
+      POSTGRES_PASSWORD: ${ODP_SWAP_PG:?Run demo/alpha-swap-run.sh}
+      POSTGRES_DB: plc
+    healthcheck:
+      test: [CMD, pg_isready, -U, plc, -d, plc]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
+  plc:
+    image: odp-plc-lab:29f1a70
+    depends_on:
+      pg:
+        condition: service_healthy
+    environment:
+      DB_CREDS_JSON: '{"username":"plc","password":"${ODP_SWAP_PG}","host":"pg","port":"5432","database":"plc"}'
+      DB_MIGRATE_CREDS_JSON: '{"username":"plc","password":"${ODP_SWAP_PG}","host":"pg","port":"5432","database":"plc"}'
+      ENABLE_MIGRATIONS: "true"
+      OTEL_SDK_DISABLED: "true"
+      PORT: "3000"
+
+  # The same service and the same data volume, started first from the alpha image and then from the beta image.
+  pds:
+    image: ${ODP_SWAP_IMAGE:?Run demo/alpha-swap-run.sh}
+    environment:
+      PDS_PORT: "3000"
+      LOG_ENABLED: "true"
+      LOG_LEVEL: info
+      PDS_DEV_MODE: "true"
+      PDS_DISABLE_SSRF_PROTECTION: "true"
+      PDS_DID_PLC_URL: http://plc:3000
+      PDS_INVITE_REQUIRED: "true"
+      PDS_CRAWLERS: ""
+      PDS_DATA_DIRECTORY: /app/data
+      PDS_BLOBSTORE_DISK_LOCATION: /app/data/blocks
+      PDS_HOSTNAME: pds.odp.test
+      PDS_JWT_SECRET: ${ODP_SWAP_JWT:?Run demo/alpha-swap-run.sh}
+      PDS_ADMIN_PASSWORD: ${ODP_SWAP_ADMIN:?Run demo/alpha-swap-run.sh}
+      PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: ${ODP_SWAP_ROT:?Run demo/alpha-swap-run.sh}
+      PDS_SPACES_MIGRATION: ${ODP_SWAP_MIGRATION:-enabled}
+      PDS_SPACES_MIGRATION_JITTER_WINDOW_MS: "0"
+    volumes:
+      - pds-data:/app/data
+
+  scenario:
+    image: ghcr.io/bluesky-social/pds@sha256:56a265473c54e76aa69902f73a6ec6eb44d90b49a40526a725bcf69ec3e22f93
+    entrypoint: [node, /code/demo/alpha-swap.mjs]
+    environment:
+      ODP_SWAP_ADMIN: ${ODP_SWAP_ADMIN}
+      ODP_SWAP_PASSWORD: ${ODP_SWAP_PASSWORD:?Run demo/alpha-swap-run.sh}
+      ODP_SWAP_PHASE: ${ODP_SWAP_PHASE:?Run demo/alpha-swap-run.sh}
+      ODP_SWAP_STATE: /state/state.json
+    volumes:
+      - ..:/code:ro
+      - state:/state
+
+networks:
+  default:
+    internal: true
+
+volumes:
+  pds-data:
+  state:

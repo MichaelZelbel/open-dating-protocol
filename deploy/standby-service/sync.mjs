@@ -85,6 +85,9 @@ async function syncLocked(ctx, did, { force, allowPending, activate }) {
         repoRev = latest.rev
       }
     } catch { /* the public repository is optional */ }
+    // The Space's archive lets a takeover import the Space in one step; the records above stay the fallback.
+    let spaceStar = null
+    try { spaceStar = (await reader.archive(MAX_RECORD_BYTES * 4)).bytes } catch { /* optional */ }
     const digest = contentDigest(records)
     const manifest = {
       did, space: ownerSpace(did), rev, repoRev, syncedAt: now, digest,
@@ -94,7 +97,7 @@ async function syncLocked(ctx, did, { force, allowPending, activate }) {
     // process). Check again immediately before replacing the copy.
     const current = store.get(did)
     if (!current || !(current.status === 'active' || (allowPending && current.status === 'pending'))) return { skipped: 'enrollment changed during the sync' }
-    writeCopy(dir, { records, blobs, repoCar, manifest })
+    writeCopy(dir, { records, blobs, repoCar, spaceStar, manifest })
     store.update(did, {
       last_rev: rev, last_repo_rev: repoRev, last_synced_at: now, last_checked_at: now, record_count: records.length,
       blob_count: manifestBlobs.length, byte_count: total, digest, fail_count: 0, last_error: null, primary_down_since: null,

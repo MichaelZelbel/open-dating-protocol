@@ -19,7 +19,7 @@ const loadSdk = name => import(pathToFileURL(requirePds.resolve(name)).href)
 const { P256Keypair } = await loadSdk('@atproto/crypto')
 const { jsonToLex } = await loadSdk('@atproto/lex-json')
 const {
-  CLIENT_ATTESTATION_TYP, createSpaceSigHeaders, encapsulate, formatMacRequest, RECORD_MAC_PROFILE, spaceHostAud, verifyRecord,
+  CLIENT_ATTESTATION_TYP, COMMIT_MAC_PROFILE, createSpaceSigHeaders, encapsulate, formatMacRequest, RECORD_MAC_PROFILE, spaceHostAud, verifyRecord,
 } = await loadSdk('@atproto/space')
 const PROFILE = 'com.opendatingprotocol.profile'
 const LISTING = 'com.opendatingprotocol.listing'
@@ -478,6 +478,7 @@ try {
   assert(!sealedPeek.includes('fictional-tag-one'))
   const blobFiles = fs.readdirSync(path.join(copyDir(homeB, river.did), 'blobs'))
   assert.equal(blobFiles.length, 2)
+  assert(fs.existsSync(path.join(copyDir(homeB, river.did), 'space.star')), 'the standby also keeps the Space archive (taken with a commit MAC request)')
   assert(fs.readFileSync(path.join(copyDir(homeB, river.did), 'blobs', river.profile.videos[0].video.ref.$link)).equals(mp4))
   pass('the standby disk holds the exact video bytes and no readable intimate data')
 
@@ -583,9 +584,15 @@ try {
   const took = await operator(homeB, 'run', river.did)
   console.log(took.stdout.trim().split('\n').slice(0, 6).join('\n'))
   assert.equal(took.status, 0, took.stderr)
+  assert.match(took.stdout, /Space archive imported/)
+  assert.match(took.stdout, /"imported": true/)
+  // Ash's standby has no archive (as if the host had refused to give one): her takeover must still restore every record.
+  fs.rmSync(path.join(copyDir(homeC, ash.did), 'space.star'), { force: true })
   const planAsh = await operator(homeC, 'run', ash.did)
   assert.equal(planAsh.status, 0, planAsh.stderr)
-  pass('takeover ran on B for River and on C for Ash')
+  assert.match(planAsh.stdout, /"imported": false/)
+  assert.match(planAsh.stdout, /"records": 2/)
+  pass('takeover ran on B for River (the Space archive imported in one step) and on C for Ash (no archive: every record written one by one)')
 
   step('9. After the takeover')
   const afterKeys = await rotationKeys(river.did)
@@ -638,6 +645,41 @@ try {
   for (const app of apps) assert.equal((await readFromCurrentHome(app, ash)).home, homeC)
   assert.equal(ashResult.sealed.intimate.toString(), intimate)
   pass('Ash, who had switched to C, is served by home C after the same takeover')
+
+  step('10. The reader protocol on the beta (docs/STANDBY-HOME.md, open points 1, 3 and 4)')
+  const { data: ashDoc } = await json(`http://plc:3000/${ash.did}`)
+  const ashKem = `did:key:${ashDoc.verificationMethod.find(item => item.id.endsWith('#atproto_kem')).publicKeyMultibase}`
+  const ashReader = await P256Keypair.create()
+  const ashGrant = await rpc(homeC, 'com.atproto.space.authorizeSpaceSync', { body: {
+    space: ash.space, credentialKey: ashReader.did(), clientAttestation: attestation(worldHangouts, byHomeApp(homeC, worldHangouts), ash.did),
+  } })
+  const ashHeaders = async () => (await createSpaceSigHeaders({ authorization: `Atproto-Space-Credential ${ashGrant.credential}`, audience: ash.did, keypair: ashReader })).headers
+  const readerCall = async (method, query, mac) => {
+    const extra = {}
+    if (mac) extra['accept-signature'] = formatMacRequest(mac, (await encapsulate(ashKem)).keyShare)
+    const response = await fetch(xrpc(homeC.pds, method, { space: ash.space, repo: ash.did, ...query }), { headers: { ...(await ashHeaders()), ...extra }, signal: AbortSignal.timeout(20_000) })
+    return { status: response.status, bytes: Buffer.from(await response.arrayBuffer()), type: response.headers.get('content-type') }
+  }
+  for (const [method, query, mac] of [
+    ['com.atproto.space.getRecord', { collection: PROFILE, rkey: 'self' }, RECORD_MAC_PROFILE],
+    ['com.atproto.space.getLatestCommit', {}, COMMIT_MAC_PROFILE],
+    ['com.atproto.space.getRepo', {}, COMMIT_MAC_PROFILE],
+  ]) {
+    const without = await readerCall(method, query)
+    assert.equal(without.status, 400)
+    assert.match(without.bytes.toString('utf8'), /InvalidSpaceMac/)
+    assert.equal((await readerCall(method, query, mac)).status, 200)
+  }
+  assert.equal((await readerCall('com.atproto.space.listRecords', { collection: PROFILE })).status, 200)
+  const archive = await readerCall('com.atproto.space.getRepo', {}, COMMIT_MAC_PROFILE)
+  assert.equal(archive.type, 'application/vnd.dasl.star')
+  pass('record reads, getLatestCommit and getRepo each need a MAC request (InvalidSpaceMac without one) and answer with one; listRecords needs only the credential; a reader can fetch the Space archive')
+  const outside = await fetch(xrpc(homeC.pds, 'com.atproto.space.authorizeSpaceSync'), {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ space: ash.space, credentialKey: ashReader.did(), clientAttestation: attestation(worldHangouts, `${homeC.accounts}/v1/elsewhere/${worldHangouts.id}/client-metadata.json`, ash.did) }),
+  })
+  assert.equal(outside.status, 400)
+  pass('authorizeSpaceSync is decided by the Space policy, not by the address path: the standby (client address /v1/standby/..., outside /v1/apps/) is admitted, a client address that is not in the policy is refused')
 
   console.log(`\n${checks.length} checks passed.`)
 } finally {

@@ -34,7 +34,7 @@ cleanup() {
 }
 
 export ODP_DEMO_PG_PASSWORD="$(openssl rand -hex 24)"
-for home in A B; do
+for home in A B ALPHA; do
   export "ODP_DEMO_JWT_$home=$(openssl rand -hex 32)" "ODP_DEMO_ADMIN_$home=$(openssl rand -hex 32)" "ODP_DEMO_PLC_$home=$(openssl rand -hex 32)"
 done
 trap cleanup EXIT
@@ -42,7 +42,7 @@ trap cleanup EXIT
 # The lab PDSs trust just this short-lived certificate; local-address requests are
 # confined to this internal network. Only this lab ever runs with a private PLC.
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=pds-a.odp.test \
-  -addext 'subjectAltName=DNS:pds-a.odp.test,DNS:pds-b.odp.test' \
+  -addext 'subjectAltName=DNS:pds-a.odp.test,DNS:pds-b.odp.test,DNS:pds-alpha.odp.test' \
   -keyout "$ODP_DEMO_TLS_DIR/key.pem" -out "$ODP_DEMO_TLS_DIR/cert.pem" >/dev/null 2>&1
 chmod 755 "$ODP_DEMO_TLS_DIR"
 chmod 644 "$ODP_DEMO_TLS_DIR/cert.pem"
@@ -57,7 +57,7 @@ while IFS= read -r image; do
   fi
 done <<< "$images"
 
-"${compose[@]}" up --detach pg plc pds-a pds-b
+"${compose[@]}" up --detach pg plc pds-a pds-b pds-alpha
 [[ "$(docker network inspect --format '{{.Internal}}' "${project}_default")" == true ]] || {
   echo 'The lab requires an internal network without outbound access.' >&2
   exit 1

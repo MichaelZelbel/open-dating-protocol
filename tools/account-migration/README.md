@@ -50,12 +50,22 @@ Each step can also be run alone, and a step can be repeated after an interruptio
 - `--space AT-URI` (repeat) for Spaces other than the dating profile Space, in the beta form
   `at:space/DID/TYPE/KEY`; `--collection NSID` (repeat) for other record collections to verify.
 - `--source-alpha`: the source home still runs the Spaces alpha. The alpha writes a Space address with the
-  word `space` after the authority; the tool then asks that home in its own form and reads every answer
-  (and an export made from an alpha home) as a beta address. It converts only the addresses of Spaces and of
-  records in them (the `uri` fields); a record's own content is copied and verified byte for byte, so a
-  listing that holds an alpha-form address inside its `profile` field would keep it. The export therefore
-  refuses such a record; fix it at the source, or pass `--accept-alpha-content` to migrate it unchanged and
-  have the app that owns the record rewrite the value afterwards.
+  word `space` after the authority; the tool then asks that home in its own form and reads every answer as a
+  beta address. **The beta cannot read the alpha's Space archives** (the Space reference in them is in the old
+  form), so from an alpha source the tool does not use `getRepo`, `exportSpaceMeta` or `importRepo`: it reads
+  every record with `listRecords` and the blobs with `getBlob`, and on the destination creates the Space,
+  uploads the blobs, then writes the records one by one with `putRecord` (`validate: false`). `verify` then
+  compares every record and blob with the export as usual. The alpha's member list cannot be moved (the tool
+  stops and asks for `--accept-state-loss`, then the readers have to be admitted again on the new home); writers
+  other than the owner cannot be listed with the owner's login on the alpha, so only the member list is checked.
+  A record whose content holds an alpha-form address (a listing's `profile` field points at its profile that
+  way) is never migrated silently: the export stops and names the choice.
+  - `--convert-alpha-content` rewrites every record value that is **exactly** an alpha-form Space address or
+    Space-record address to the beta form, and nothing else (keys, other text, numbers and blob references stay
+    as they are). Text that only contains an address is not rewritten, and still stops the export. Use this when
+    the records point at Spaces the move keeps.
+  - `--accept-alpha-content` migrates such records as they are. The addresses inside stay in the alpha form and
+    the app that owns the records has to rewrite them afterwards.
 - `--plc-url`: the identity directory. It defaults to the public one. Any test must pass a private one.
 - `--recovery-key-type k256|p256`.
 

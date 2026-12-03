@@ -68,6 +68,20 @@ services:
       - pds-b-data:/app/data
       - *cert
 
+  # The Spaces alpha image, used only as the home a member leaves in the alpha-to-beta scenario.
+  pds-alpha:
+    <<: *pds
+    image: ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741
+    environment:
+      <<: *pds-environment
+      PDS_HOSTNAME: pds-alpha.odp.test
+      PDS_JWT_SECRET: ${ODP_DEMO_JWT_ALPHA:?Run demo/migration-run.sh}
+      PDS_ADMIN_PASSWORD: ${ODP_DEMO_ADMIN_ALPHA:?Run demo/migration-run.sh}
+      PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX: ${ODP_DEMO_PLC_ALPHA:?Run demo/migration-run.sh}
+    volumes:
+      - pds-alpha-data:/app/data
+      - *cert
+
   scenario:
     image: ghcr.io/bluesky-social/pds@sha256:56a265473c54e76aa69902f73a6ec6eb44d90b49a40526a725bcf69ec3e22f93
     entrypoint: [node, /code/demo/migration-lab.mjs]
@@ -75,9 +89,10 @@ services:
       NODE_EXTRA_CA_CERTS: /demo-tls/cert.pem
       ODP_DEMO_ADMIN_A: ${ODP_DEMO_ADMIN_A:?Run demo/migration-run.sh}
       ODP_DEMO_ADMIN_B: ${ODP_DEMO_ADMIN_B:?Run demo/migration-run.sh}
+      ODP_DEMO_ADMIN_ALPHA: ${ODP_DEMO_ADMIN_ALPHA:?Run demo/migration-run.sh}
     networks:
       default:
-        aliases: [pds-a.odp.test, pds-b.odp.test]
+        aliases: [pds-a.odp.test, pds-b.odp.test, pds-alpha.odp.test]
     volumes:
       - ..:/code:ro
       - *cert
@@ -94,3 +109,4 @@ volumes:
   plc-data:
   pds-a-data:
   pds-b-data:
+  pds-alpha-data:
