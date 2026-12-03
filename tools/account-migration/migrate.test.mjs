@@ -106,3 +106,18 @@ test('--convert-alpha-content rewrites only a value that is exactly an alpha-for
   // What cannot be converted still stops the export.
   assert.throws(() => refuseAlphaAddressesInContent({ c: [{ rkey: 'x', value: converted }] }, { sourceAlpha: true }, { uri: 'u' }), /alpha address inside their content/)
 })
+
+test('--keep-allowed-apps copies the policy app list unchanged and excludes --allowed-app', () => {
+  const policy = { $type: 'com.atproto.memberspace.policy', publicRead: true, allowedApps: ['https://accounts.example/v1/apps/x/client-metadata.json'] }
+  assert.deepEqual(destinationPolicy(policy, undefined, true), policy)
+  assert.throws(() => destinationPolicy(policy, undefined, false), /--allowed-app/)
+  assert.equal(buildConfig({ ...base, keepAllowedApps: true }, {}).keepAllowedApps, true)
+  assert.throws(() => buildConfig({ ...base, keepAllowedApps: true, allowedApp: ['none'] }, {}), /exclude each other/)
+})
+
+test('the live-move options are read from the flags', () => {
+  const config = buildConfig({ ...base, readmitMembers: true, serviceAuthTtl: '3000' }, {})
+  assert.equal(config.readmitMembers, true)
+  assert.equal(config.serviceAuthTtl, 3000)
+  assert.equal(buildConfig(base, {}).serviceAuthTtl, undefined)
+})

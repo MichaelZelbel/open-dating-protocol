@@ -68,8 +68,10 @@ export function parseSpaceUri(input, did) {
  * address is different on the new home. The operator must say what replaces it; a policy that names
  * apps is never copied unchanged by accident.
  */
-export function destinationPolicy(sourcePolicy, allowedApps) {
+export function destinationPolicy(sourcePolicy, allowedApps, keepAllowedApps = false) {
   const policy = { ...sourcePolicy }
+  // The new home answers at the address of the old one (a move onto the same hostname), so the apps' addresses stay valid.
+  if (keepAllowedApps) return policy
   const had = Array.isArray(sourcePolicy?.allowedApps) && sourcePolicy.allowedApps.length > 0
   if (allowedApps === undefined) {
     if (had) throw new Error('The Space policy names allowed apps. Say which apps the new home admits with --allowed-app (repeat it), or --allowed-app none.')
@@ -161,6 +163,7 @@ export function buildConfig(options, env = process.env) {
   const spaces = (options.space?.length ? options.space : [spaceUri(did, 'profile')]).map(uri => parseSpaceUri(uri, did))
   let allowedApps
   if (options.allowedApp?.length) allowedApps = options.allowedApp.length === 1 && options.allowedApp[0] === 'none' ? [] : options.allowedApp
+  if (options.keepAllowedApps && allowedApps !== undefined) throw new Error('--keep-allowed-apps and --allowed-app exclude each other')
   return {
     did,
     source: origin(options.source, '--source'),
@@ -178,6 +181,9 @@ export function buildConfig(options, env = process.env) {
     acceptAlphaContent: Boolean(options.acceptAlphaContent),
     convertAlphaContent: Boolean(options.convertAlphaContent),
     keepRotationKeys: options.keepRotationKey ?? [],
+    keepAllowedApps: Boolean(options.keepAllowedApps),
+    readmitMembers: Boolean(options.readmitMembers),
+    serviceAuthTtl: options.serviceAuthTtl ? Number(options.serviceAuthTtl) : undefined,
     recoveryKeyType: options.recoveryKeyType ?? 'k256',
     sourceIdentifier: env.ODP_MIGRATE_SOURCE_IDENTIFIER || did,
     sourcePassword: env.ODP_MIGRATE_SOURCE_PASSWORD,
@@ -242,8 +248,9 @@ async function refuseUnmovableAlphaMembers(config, space, token) {
   const members = []
   for await (const page of pages(config.source, 'com.atproto.memberspace.listMembers', { space: sourceSpace(config, space) }, token)) members.push(...page.members)
   if (members.length && !config.acceptStateLoss) {
-    throw new Error(`${space.uri} has ${members.length} member(s) (a member list). This tool cannot move it, and the readers it admits would lose access. Re-admit them on the new home yourself and pass --accept-state-loss to continue.`)
+    throw new Error(`${space.uri} has ${members.length} member(s) (a member list). This tool cannot move it, and the readers it admits would lose access. Re-admit them on the new home yourself (--readmit-members does it from the list the export keeps) and pass --accept-state-loss to continue.`)
   }
+  return members
 }
 
 /**
@@ -268,12 +275,26 @@ export async function exportAccount(config) {
   const car = await xrpcGet(config.source, 'com.atproto.sync.getRepo', { did: config.did }, { token, raw: true, timeout: 120000 })
   write(path.join(config.exportDir, 'repo.car'), car.bytes)
   log(`exported the public repository (${car.bytes.length} bytes)`)
+  // The account's own handle and email, so the destination account is created exactly like it.
+  const session_ = await xrpcGet(config.source, 'com.atproto.server.getSession', undefined, { token })
+  if (session_.did !== config.did) throw new Error('The login belongs to another account than --did')
+  write(path.join(config.exportDir, 'account.json'), JSON.stringify({ did: session_.did, handle: session_.handle, email: session_.email }))
+  if (config.serviceAuthTtl) {
+    // A destination on the same address as the source cannot be asked while the source is switched off, so
+    // the permission to create the account there is asked for now, while the source still answers.
+    const exp = Math.floor(Date.now() / 1000) + config.serviceAuthTtl
+    const auth = await xrpcGet(config.source, 'com.atproto.server.getServiceAuth', { aud: hostDid(config.dest), lxm: 'com.atproto.server.createAccount', exp: String(exp) }, { token })
+    write(path.join(config.exportDir, 'service-auth.json'), JSON.stringify({ aud: hostDid(config.dest), lxm: 'com.atproto.server.createAccount', exp, token: auth.token }))
+    log(`saved a permission to create the account on ${hostDid(config.dest)}, valid until ${new Date(exp * 1000).toISOString()}`)
+  }
   const manifest = { did: config.did, source: config.source, spaces: [] }
   for (const space of config.spaces) {
     const dir = spaceDir(config, space)
     if (config.sourceAlpha) {
       // No archive: the beta cannot import the alpha's, so the records themselves are read and written (see importSpaces).
-      await refuseUnmovableAlphaMembers(config, space, token)
+      const members = await refuseUnmovableAlphaMembers(config, space, token)
+      // Kept so the readers can be admitted again on the new home (--readmit-members at import-spaces).
+      write(path.join(dir, 'members.json'), JSON.stringify(members, null, 1))
     } else {
       const star = await xrpcGet(config.source, 'com.atproto.space.getRepo', { space: sourceSpace(config, space), repo: config.did }, { token, raw: true, timeout: 120000 })
       write(path.join(dir, 'space.star'), star.bytes)
@@ -323,16 +344,31 @@ export async function exportAccount(config) {
 }
 
 /** 2. Create the same-DID account on the destination (it starts deactivated) and load the public repo. */
+/** The permission saved by export (--service-auth-ttl), when it is still valid for this destination. */
+function savedServiceAuth(config) {
+  const file = path.join(config.exportDir, 'service-auth.json')
+  if (!fs.existsSync(file)) return undefined
+  const saved = readJson(file)
+  if (saved.aud !== hostDid(config.dest) || saved.lxm !== 'com.atproto.server.createAccount') throw new Error('The saved permission is for another destination; export again')
+  if (saved.exp * 1000 < Date.now() + 5000) throw new Error('The saved permission to create the account has expired; it must be asked for again while the source is running (export with --service-auth-ttl)')
+  return saved.token
+}
+
 export async function createAccount(config) {
   const { log } = config
-  const token = await session(config.source, config.sourceIdentifier, need(config.sourcePassword, 'ODP_MIGRATE_SOURCE_PASSWORD'))
   const state = loadState(config)
   let destToken
+  const known = fs.existsSync(path.join(config.exportDir, 'account.json')) ? readJson(path.join(config.exportDir, 'account.json')) : {}
   if (!state['create-account']) {
-    const auth = await xrpcGet(config.source, 'com.atproto.server.getServiceAuth', { aud: hostDid(config.dest), lxm: 'com.atproto.server.createAccount' }, { token })
+    let serviceToken = savedServiceAuth(config)
+    if (!serviceToken) {
+      const token = await session(config.source, config.sourceIdentifier, need(config.sourcePassword, 'ODP_MIGRATE_SOURCE_PASSWORD'))
+      serviceToken = (await xrpcGet(config.source, 'com.atproto.server.getServiceAuth', { aud: hostDid(config.dest), lxm: 'com.atproto.server.createAccount' }, { token })).token
+    }
+    const auth = { token: serviceToken }
     try {
       const created = await xrpcPost(config.dest, 'com.atproto.server.createAccount', {
-        did: config.did, handle: need(config.handle, '--handle'), email: need(config.email, '--email'),
+        did: config.did, handle: need(config.handle ?? known.handle, '--handle'), email: need(config.email ?? known.email, '--email'),
         password: need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'), inviteCode: need(config.inviteCode, 'ODP_MIGRATE_INVITE_CODE'),
       }, { token: auth.token })
       destToken = created.accessJwt
@@ -375,6 +411,11 @@ export async function switchIdentity(config) {
     const recoveryDid = signer.did()
     await updatePlc(config.plcUrl, config.did, signer, data => {
       if (!data.rotationKeys.includes(recoveryDid)) throw new Error('The recovery key is not a rotation key of this identity')
+      // What the identity said before this change, so rollback-identity can put it back (only written once, never overwritten by a repeat).
+      const beforeFile = path.join(config.exportDir, 'plc-before.json')
+      if (!fs.existsSync(beforeFile)) {
+        write(beforeFile, JSON.stringify({ did: config.did, at: new Date().toISOString(), rotationKeys: data.rotationKeys, verificationMethods: data.verificationMethods, alsoKnownAs: data.alsoKnownAs, services: data.services }, null, 1))
+      }
       const names = recommended.alsoKnownAs ?? []
       if (!names.length || names.some(name => !/^at:\/\/[a-z0-9.-]+$/i.test(name) || /\.invalid$/i.test(name))) {
         throw new Error(`The destination recommends no usable handle (${JSON.stringify(names)}); fix the handle on the destination first`)
@@ -407,12 +448,53 @@ export async function switchIdentity(config) {
   markDone(config, 'switch-identity', {})
 }
 
+/**
+ * Put the identity back as it was before switch-identity, signed with the same recovery key. Only for a move that is
+ * called off after the identity changed: the old home must still hold the data and signing keys it had.
+ */
+export async function rollbackIdentity(config) {
+  const before = readJson(path.join(config.exportDir, 'plc-before.json'))
+  if (before.did !== config.did) throw new Error('plc-before.json belongs to another account')
+  const signer = await signerFromHex(need(config.recoveryKeyHex, 'ODP_MIGRATE_RECOVERY_KEY'), config.recoveryKeyType)
+  const recoveryDid = signer.did()
+  await updatePlc(config.plcUrl, config.did, signer, data => {
+    if (!data.rotationKeys.includes(recoveryDid)) throw new Error('The recovery key is not a rotation key of this identity')
+    return { ...data, rotationKeys: before.rotationKeys, verificationMethods: before.verificationMethods, alsoKnownAs: before.alsoKnownAs, services: before.services }
+  })
+  const after = await plcDocument(config.plcUrl, config.did)
+  const restored = after.verificationMethod?.find(item => item.id.endsWith('#atproto'))?.publicKeyMultibase === before.verificationMethods.atproto.replace(/^did:key:/, '')
+  if (!restored) throw new Error('The identity does not show the old signing key after the rollback')
+  config.log(`identity restored to what it said before the move (${(after.alsoKnownAs ?? []).join(' ')}, ${pdsEndpoint(after)})`)
+  markDone(config, 'rollback-identity', {})
+}
+
 /** 4. Activate. The destination refuses to create a Space on a deactivated account, so this comes before the Spaces. */
 export async function activate(config) {
   const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
   await request(xrpc(config.dest, 'com.atproto.server.activateAccount'), { method: 'POST', token: destToken })
   config.log('activated the account on the destination')
   markDone(config, 'activate', {})
+}
+
+/** Admit the members the export kept (members.json, from an alpha source) on the destination Space, again. Repeating it changes nothing. */
+async function readmitSpaceMembers(config, space, destToken) {
+  const file = path.join(exportedSpaceDir(config, space), 'members.json')
+  if (!fs.existsSync(file)) return 0
+  const members = readJson(file)
+  if (members.length) {
+    await xrpcPost(config.dest, 'com.atproto.memberspace.putMembers', {
+      space: space.uri, members: members.map(member => ({ $type: 'com.atproto.memberspace.defs#member', did: member.did, read: member.read, write: member.write })),
+    }, { token: destToken })
+    config.log(`admitted ${members.length} member(s) of ${space.uri} again`)
+  }
+  return members.length
+}
+
+/** Run after every account has moved: the members are accounts of the destination too, which may not exist while an earlier account moves. */
+export async function readmitMembers(config) {
+  const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
+  for (const space of config.spaces) await readmitSpaceMembers(config, space, destToken)
+  markDone(config, 'readmit-members', {})
 }
 
 /** 5. Create each Space with its policy, import its private data, then upload the blobs (after the import, or garbage collection can remove them). */
@@ -424,7 +506,7 @@ export async function importSpaces(config) {
     const exported = readJson(path.join(dir, 'policy.json'))
     // An export made earlier (or by an older tool) has not been through the export-time check.
     refuseAlphaAddressesInContent(readRecords(path.join(dir, 'records.json')), { ...config, sourceAlpha: true }, space)
-    const policy = destinationPolicy(exported.policy, config.allowedApps)
+    const policy = destinationPolicy(exported.policy, config.allowedApps, config.keepAllowedApps)
     try {
       await xrpcPost(config.dest, 'com.atproto.space.createSpace', { spaceType: space.type, skey: space.skey, policy }, { token: destToken })
       log(`created ${space.uri}`)
@@ -432,6 +514,7 @@ export async function importSpaces(config) {
       if (!(error instanceof HttpError) || !/exist|already/i.test(error.message)) throw error
       log(`${space.uri} already exists on the destination`)
     }
+    if (config.readmitMembers) await readmitSpaceMembers(config, space, destToken)
     const uploadBlobs = async () => {
       for (const blob of readJson(path.join(dir, 'blobs.json'))) {
         const uploaded = await request(xrpc(config.dest, 'com.atproto.repo.uploadBlob'), {
@@ -507,7 +590,7 @@ export async function verify(config) {
     }
     const exported = readJson(path.join(dir, 'policy.json')).policy
     const now = (await xrpcGet(config.dest, 'com.atproto.space.getSpace', { space: space.uri }, { token: destToken })).policy
-    const expected = destinationPolicy(exported, config.allowedApps)
+    const expected = destinationPolicy(exported, config.allowedApps, config.keepAllowedApps)
     check(sameRecords(now, expected), `${space.uri} has the expected policy`)
   }
   markDone(config, 'verify', { problems: problems.length })
@@ -525,6 +608,8 @@ export async function deactivateSource(config) {
 }
 
 export const STEP_FUNCTIONS = {
+  'readmit-members': readmitMembers,
+  'rollback-identity': rollbackIdentity,
   export: exportAccount,
   'create-account': createAccount,
   'switch-identity': switchIdentity,
