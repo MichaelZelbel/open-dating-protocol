@@ -405,8 +405,12 @@ export async function switchIdentity(config) {
   const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
   const recommended = await xrpcGet(config.dest, 'com.atproto.identity.getRecommendedDidCredentials', undefined, { token: destToken })
   const current = await plcDocument(config.plcUrl, config.did)
-  if (new URL(pdsEndpoint(current)).origin === config.dest) {
-    log('the identity already points at the destination')
+  // On the same hostname (a move from the alpha to the beta in place) the address never changes, so the keys decide.
+  const keyOf = (document, method) => document.verificationMethod?.find(item => item.id.endsWith(`#${method}`))?.publicKeyMultibase
+  const alreadyThere = new URL(pdsEndpoint(current)).origin === config.dest &&
+    ['atproto', 'atproto_kem'].every(method => !recommended.verificationMethods[method] || keyOf(current, method) === recommended.verificationMethods[method].replace(/^did:key:/, ''))
+  if (alreadyThere) {
+    log('the identity already points at the destination and holds its keys')
   } else {
     const recoveryDid = signer.did()
     await updatePlc(config.plcUrl, config.did, signer, data => {
