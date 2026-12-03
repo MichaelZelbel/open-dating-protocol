@@ -1,0 +1,87 @@
+# Rehearsal of the live move (docs/LIVE-MOVE-TO-BETA.md) on COPIES of a real home's backup. Started only by
+# demo/live-move-rehearsal.sh, which sets every variable. The network has no outbound access; the real hostname
+# of the home is an alias of the "scenario" container in it, so nothing here can reach a live home or plc.directory.
+x-env-files: &lab-env
+  PDS_DEV_MODE: "true"
+  PDS_DISABLE_SSRF_PROTECTION: "true"
+  PDS_DID_PLC_URL: http://plc:3000
+  PDS_CRAWLERS: ""
+  NODE_EXTRA_CA_CERTS: /lab-tls/cert.pem
+
+x-cert: &cert
+  type: bind
+  source: ${LM_TLS_DIR:?Run demo/live-move-rehearsal.sh}/cert.pem
+  target: /lab-tls/cert.pem
+  read_only: true
+
+services:
+  pg:
+    image: postgres@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
+    environment:
+      POSTGRES_USER: plc
+      POSTGRES_PASSWORD: ${LM_PG_PASSWORD:?Run demo/live-move-rehearsal.sh}
+      POSTGRES_DB: plc
+    healthcheck:
+      test: [CMD, pg_isready, -U, plc, -d, plc]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
+  plc:
+    image: odp-plc-lab:29f1a70
+    depends_on:
+      pg:
+        condition: service_healthy
+    environment:
+      DB_CREDS_JSON: '{"username":"plc","password":"${LM_PG_PASSWORD}","host":"pg","port":"5432","database":"plc"}'
+      DB_MIGRATE_CREDS_JSON: '{"username":"plc","password":"${LM_PG_PASSWORD}","host":"pg","port":"5432","database":"plc"}'
+      ENABLE_MIGRATIONS: "true"
+      OTEL_SDK_DISABLED: "true"
+      PORT: "3000"
+
+  # The home as it runs today: the Spaces alpha on the restored copy of its data directory.
+  pds-alpha:
+    image: ${LM_ALPHA_IMAGE:?Run demo/live-move-rehearsal.sh}
+    user: "1000:1000"
+    env_file: [${LM_WORK:?Run demo/live-move-rehearsal.sh}/alpha.env]
+    environment: *lab-env
+    volumes:
+      - type: bind
+        source: ${LM_WORK}/alpha-data
+        target: /pds
+      - *cert
+
+  # The fresh beta home that takes its place on the same hostname (same compose settings as deploy/self-host/compose.yaml).
+  pds-beta:
+    image: ${LM_BETA_IMAGE:?Run demo/live-move-rehearsal.sh}
+    user: "1000:1000"
+    env_file: [${LM_WORK}/beta.env]
+    environment: *lab-env
+    volumes:
+      - type: bind
+        source: ${LM_WORK}/beta-data
+        target: /pds
+      - *cert
+
+  scenario:
+    image: ${LM_BETA_IMAGE}
+    entrypoint: [node, /code/demo/live-move-rehearsal.mjs]
+    user: "0:0"
+    environment:
+      NODE_EXTRA_CA_CERTS: /lab-tls/cert.pem
+      LM_MODE: ${LM_MODE:-}
+      LM_HOME: ${LM_HOME:-}
+      LM_UPSTREAM: ${LM_UPSTREAM:-}
+    # The home's real hostnames are added as aliases of this container by the override file the script writes.
+    volumes:
+      - ..:/code:ro
+      - ${LM_WORK}:/work
+      - *cert
+      - type: bind
+        source: ${LM_TLS_DIR}/key.pem
+        target: /lab-tls/key.pem
+        read_only: true
+
+networks:
+  default:
+    internal: true
