@@ -39,10 +39,21 @@ export const spaceUri = (did, skey, type = DATING_SPACE_TYPE) => `at:space/${did
 // after that); the beta writes at:space/{authority}/{type}/{skey}[/...]. The live homes may be moved from
 // the alpha to the beta with this tool, so what it reads from an alpha home (an old export, a live answer)
 // is converted on the way in, and what it sends to an alpha source (--source-alpha) is converted back.
-// Only the addresses of Spaces and of records in them are converted. A record's own content is never
-// touched: it is copied byte for byte and verified as it is.
+// Only the addresses of Spaces and of records in them are converted. A record's own content is touched
+// only when the operator asks for it (--convert-alpha-content), and then only a string value that is
+// exactly such an address.
 export const alphaToBeta = value => typeof value === 'string' ? value.replace(/^at:\/\/([^/]+)\/space\/(.+)$/, 'at:space/$1/$2') : value
 export const betaToAlpha = value => typeof value === 'string' ? value.replace(/^at:space\/([^/]+)\/(.+)$/, 'at://$1/space/$2') : value
+// Exactly one whole string that is an alpha-form Space address, or the address of a record in a Space
+// (what a listing's profile field holds). Text that merely contains such an address is not one.
+const ALPHA_ADDRESS = /^at:\/\/did:[a-z]+:[A-Za-z0-9._%:-]+\/space\/[A-Za-z0-9.-]+\/[A-Za-z0-9._:~-]+(?:\/did:[a-z]+:[A-Za-z0-9._%:-]+\/[A-Za-z0-9.-]+\/[A-Za-z0-9._:~-]+)?$/
+/** Rewrites every string value that is exactly an alpha-form address to the beta form, nothing else (keys, text, numbers, blob references stay as they are). */
+export function convertAlphaContent(value) {
+  if (typeof value === 'string') return ALPHA_ADDRESS.test(value) ? alphaToBeta(value) : value
+  if (Array.isArray(value)) return value.map(convertAlphaContent)
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, convertAlphaContent(item)]))
+  return value
+}
 // ---- end of the alpha-form converter -------------------------------------------------
 
 export function parseSpaceUri(input, did) {
@@ -165,6 +176,7 @@ export function buildConfig(options, env = process.env) {
     acceptStateLoss: Boolean(options.acceptStateLoss),
     sourceAlpha: Boolean(options.sourceAlpha),
     acceptAlphaContent: Boolean(options.acceptAlphaContent),
+    convertAlphaContent: Boolean(options.convertAlphaContent),
     keepRotationKeys: options.keepRotationKey ?? [],
     recoveryKeyType: options.recoveryKeyType ?? 'k256',
     sourceIdentifier: env.ODP_MIGRATE_SOURCE_IDENTIFIER || did,
@@ -222,6 +234,19 @@ async function refuseUnmovableSpaceState(bytes, config, space) {
 }
 
 /**
+ * The beta tool library cannot read the alpha's archives (their Space reference is in the old form), so for an
+ * alpha source the member list comes from the home's own answer. Writers other than the owner cannot be listed
+ * with the owner's login on the alpha, so only the member list is checked.
+ */
+async function refuseUnmovableAlphaMembers(config, space, token) {
+  const members = []
+  for await (const page of pages(config.source, 'com.atproto.memberspace.listMembers', { space: sourceSpace(config, space) }, token)) members.push(...page.members)
+  if (members.length && !config.acceptStateLoss) {
+    throw new Error(`${space.uri} has ${members.length} member(s) (a member list). This tool cannot move it, and the readers it admits would lose access. Re-admit them on the new home yourself and pass --accept-state-loss to continue.`)
+  }
+}
+
+/**
  * Only each record's own address is converted. A record whose content points at a Space in the alpha form
  * (a listing's profile field, for example) would arrive on the beta with an address that no longer resolves,
  * and changing the content would change the record, so stop rather than migrate it silently.
@@ -231,7 +256,7 @@ export function refuseAlphaAddressesInContent(records, config, space) {
   const alphaInside = /at:\/\/did:[a-z]+:[^/\s"]+\/space\//
   const found = Object.values(records).flat().filter(record => alphaInside.test(JSON.stringify(record.value ?? record)))
   if (found.length) {
-    throw new Error(`${found.length} record(s) in ${space.uri} hold a Spaces alpha address inside their content, which this tool does not rewrite. Fix them at the source, or pass --accept-alpha-content to migrate them as they are and repair the addresses afterwards.`)
+    throw new Error(`${found.length} record(s) in ${space.uri} hold a Spaces alpha address inside their content that this tool will not rewrite (it rewrites only a value that is exactly an address, and only with --convert-alpha-content). Pass --convert-alpha-content to rewrite the exact-address values, or --accept-alpha-content to migrate them as they are and repair the addresses afterwards.`)
   }
 }
 
@@ -246,11 +271,16 @@ export async function exportAccount(config) {
   const manifest = { did: config.did, source: config.source, spaces: [] }
   for (const space of config.spaces) {
     const dir = spaceDir(config, space)
-    const star = await xrpcGet(config.source, 'com.atproto.space.getRepo', { space: sourceSpace(config, space), repo: config.did }, { token, raw: true, timeout: 120000 })
-    write(path.join(dir, 'space.star'), star.bytes)
-    const meta = await xrpcGet(config.source, 'com.atproto.space.exportSpaceMeta', { space: sourceSpace(config, space) }, { token, raw: true })
-    write(path.join(dir, 'meta.star'), meta.bytes)
-    await refuseUnmovableSpaceState(meta.bytes, config, space)
+    if (config.sourceAlpha) {
+      // No archive: the beta cannot import the alpha's, so the records themselves are read and written (see importSpaces).
+      await refuseUnmovableAlphaMembers(config, space, token)
+    } else {
+      const star = await xrpcGet(config.source, 'com.atproto.space.getRepo', { space: sourceSpace(config, space), repo: config.did }, { token, raw: true, timeout: 120000 })
+      write(path.join(dir, 'space.star'), star.bytes)
+      const meta = await xrpcGet(config.source, 'com.atproto.space.exportSpaceMeta', { space: sourceSpace(config, space) }, { token, raw: true })
+      write(path.join(dir, 'meta.star'), meta.bytes)
+      await refuseUnmovableSpaceState(meta.bytes, config, space)
+    }
     const info = withBetaUri(await xrpcGet(config.source, 'com.atproto.space.getSpace', { space: sourceSpace(config, space) }, { token }))
     write(path.join(dir, 'policy.json'), JSON.stringify(info))
     const blobs = []
@@ -265,17 +295,28 @@ export async function exportAccount(config) {
     }
     write(path.join(dir, 'blobs.json'), JSON.stringify(blobs, null, 1))
     const records = {}
-    for (const collection of config.collections) {
-      records[collection] = []
-      for await (const page of pages(config.source, 'com.atproto.space.listRecords', { space: sourceSpace(config, space), repo: config.did, collection }, token)) {
-        records[collection].push(...page.records.map(withBetaUri))
+    for (const collection of config.collections) records[collection] = []
+    if (config.sourceAlpha) {
+      // Without an archive, every record of the Space is read, whatever its collection (--collection only adds names that must be present).
+      for await (const page of pages(config.source, 'com.atproto.space.listRecords', { space: sourceSpace(config, space), repo: config.did }, token)) {
+        for (const record of page.records) {
+          if (typeof record.collection !== 'string' || !/^[A-Za-z0-9.-]+$/.test(record.collection)) throw new Error('The source listed a record with an invalid collection name; refusing to continue')
+          const value = config.convertAlphaContent ? convertAlphaContent(record.value) : record.value
+          ;(records[record.collection] ??= []).push({ ...withBetaUri(record), value })
+        }
+      }
+    } else {
+      for (const collection of config.collections) {
+        for await (const page of pages(config.source, 'com.atproto.space.listRecords', { space: sourceSpace(config, space), repo: config.did, collection }, token)) {
+          records[collection].push(...page.records.map(withBetaUri))
+        }
       }
     }
     refuseAlphaAddressesInContent(records, config, space)
     write(path.join(dir, 'records.json'), JSON.stringify(records, null, 1))
     const counts = Object.entries(records).map(([name, list]) => `${list.length} ${name.split('.').pop()}`).join(', ')
     log(`exported ${space.uri}: ${counts}, ${blobs.length} blob(s)`)
-    manifest.spaces.push({ ...space, dir: spaceKey(space.uri), blobs: blobs.length, records: Object.fromEntries(Object.entries(records).map(([name, list]) => [name, list.length])) })
+    manifest.spaces.push({ ...space, dir: spaceKey(space.uri), archive: config.sourceAlpha ? 'records' : 'star', blobs: blobs.length, records: Object.fromEntries(Object.entries(records).map(([name, list]) => [name, list.length])) })
   }
   write(path.join(config.exportDir, 'manifest.json'), JSON.stringify(manifest, null, 1))
   markDone(config, 'export', { spaces: manifest.spaces.length })
@@ -391,19 +432,38 @@ export async function importSpaces(config) {
       if (!(error instanceof HttpError) || !/exist|already/i.test(error.message)) throw error
       log(`${space.uri} already exists on the destination`)
     }
-    await request(xrpc(config.dest, 'com.atproto.space.importRepo'), {
-      method: 'POST', token: destToken, headers: { 'content-type': STAR },
-      body: fs.readFileSync(path.join(dir, 'space.star')), timeout: 120000,
-    })
-    log('imported the private records')
-    for (const blob of readJson(path.join(dir, 'blobs.json'))) {
-      const uploaded = await request(xrpc(config.dest, 'com.atproto.repo.uploadBlob'), {
-        method: 'POST', token: destToken, headers: { 'content-type': blob.mime },
-        body: fs.readFileSync(path.join(dir, 'blobs', blob.cid)), timeout: 120000,
-      })
-      if (uploaded.blob?.ref?.$link !== blob.cid) throw new Error(`Blob ${blob.cid} came back with a different identifier`)
+    const uploadBlobs = async () => {
+      for (const blob of readJson(path.join(dir, 'blobs.json'))) {
+        const uploaded = await request(xrpc(config.dest, 'com.atproto.repo.uploadBlob'), {
+          method: 'POST', token: destToken, headers: { 'content-type': blob.mime },
+          body: fs.readFileSync(path.join(dir, 'blobs', blob.cid)), timeout: 120000,
+        })
+        if (uploaded.blob?.ref?.$link !== blob.cid) throw new Error(`Blob ${blob.cid} came back with a different identifier`)
+      }
+      log(`uploaded ${readJson(path.join(dir, 'blobs.json')).length} blob(s), every identifier matches`)
     }
-    log(`uploaded ${readJson(path.join(dir, 'blobs.json')).length} blob(s), every identifier matches`)
+    if (fs.existsSync(path.join(dir, 'space.star')) && !config.sourceAlpha) {
+      // Beta to beta: the source's own archive goes in whole, then the blobs (the destination collects a blob nothing references).
+      await request(xrpc(config.dest, 'com.atproto.space.importRepo'), {
+        method: 'POST', token: destToken, headers: { 'content-type': STAR },
+        body: fs.readFileSync(path.join(dir, 'space.star')), timeout: 120000,
+      })
+      log('imported the private records')
+      await uploadBlobs()
+    } else {
+      // From the alpha: its archive cannot be imported, so every record is written one by one, each blob first.
+      await uploadBlobs()
+      let count = 0
+      for (const [collection, list] of Object.entries(readRecords(path.join(dir, 'records.json')))) {
+        for (const record of list) {
+          await xrpcPost(config.dest, 'com.atproto.space.putRecord', {
+            space: space.uri, repo: config.did, collection, rkey: rkeyOf(record), validate: false, record: record.value,
+          }, { token: destToken })
+          count += 1
+        }
+      }
+      log(`wrote ${count} private record(s) one by one (the alpha's archive cannot be imported)`)
+    }
   }
   markDone(config, 'import-spaces', {})
 }

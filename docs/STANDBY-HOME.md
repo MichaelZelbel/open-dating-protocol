@@ -2,7 +2,7 @@
 
 A **standby home** is a second Open Dating Protocol home that keeps a live copy of a member's dating profile and can take the account over if the member's primary home disappears. The member never does or chooses anything for Open Dating: the dating app that manages the member's account does every step on the member's behalf with keys it already holds.
 
-Status: built and proven in the isolated lab only (private PLC, fictional accounts, see [the proof](#what-was-proven-in-the-lab)). Spaces is now a public beta and the standby lab passes on the beta image (3 December 2026); some behaviours listed below were first measured on the alpha, see [What is likely to change](#what-is-likely-to-change).
+Status: built and proven in the isolated lab only (private PLC, fictional accounts, see [the proof](#what-was-proven-in-the-lab)). Spaces is a public beta and the standby lab passes on the beta image (`bash demo/standby-run.sh`, 29 checks, twice in a row on 3 December 2026, on the beta PDS image `ghcr.io/bluesky-social/pds@sha256:56a265473c54e76aa69902f73a6ec6eb44d90b49a40526a725bcf69ec3e22f93`, PDS 0.4.6000). The five open points about the beta are answered under [What the beta changed](#what-the-beta-changed).
 
 ## The idea in one paragraph
 
@@ -159,15 +159,15 @@ What `run` does (each step is saved and a failed run resumes where it stopped wi
 2. **Account.** It signs a service-auth JWT (`createAccount`, audience its own PDS) with the throwaway key, mints one invite with the PDS admin password and creates the account under the **same DID** with a random password. The account starts deactivated. The handle is the old first label under the standby's domain.
 3. **Public repository.** Imports the stored CAR.
 4. **Identity.** Asks the new PDS for its recommended credentials and signs a second PLC operation with the rotation key that sets the real signing and key-agreement keys, the standby as the PDS endpoint and the new handle. Existing `rotationKeys` keep their order, so the member's key keeps first rank; the new PDS's own rotation key is appended last, because the PDS refuses to activate without it.
-5. **Activation.** `activateAccount`. (The alpha PDS refuses Space writes on a deactivated account, so the Space is restored after this.)
-6. **Space.** Creates the member's `profile` Space with the old app list mapped to this home's app IDs (an app not registered here is reported in `skippedApps`), uploads each blob (CID checked) right before the records, writes the records.
+5. **Activation.** `activateAccount`. (A deactivated account cannot create a Space or write a record, on the beta as on the alpha, so the Space is restored after this.)
+6. **Space.** Creates the member's `profile` Space with the old app list mapped to this home's app IDs (an app not registered here is reported in `skippedApps`). If the standby kept the Space's archive (a STAR file, fetched at every sync with a commit MAC request), it imports the archive in one step with `com.atproto.space.importRepo`, the same call the account-migration lab proves for a same-identity move; if there is no archive, or the import is refused, it falls back to writing the records one by one. Either way it then uploads each blob (CID checked) and checks every record on the new home, writing any that differs or is missing and removing any record that is not in the copy (`restored.removed`). `restored.imported` in the result says which way it went.
 7. **Credentials for the app.** Seals `{did, handle, password, pds}` to the delivery key given at enrollment.
 
 `abort` works only before step 4 (it checks the PLC entry, not only its own notes, and refuses if the identity already points at the standby): it signs a PLC operation that restores the identity's original signing key (saved in step 1), deletes the half-made account and returns the enrollment to `active`. After step 4 the identity points at the standby and the only way is forward (`run` again). The member's recovery key can also undo any of these operations for 72 hours. `abort` is not exercised in the lab.
 
 The app then:
 
-* `GET /enrollments/{did}/takeover` returns `{did, handle, pds, completedAt, sealedCredentials, restored:{records,blobs,publicRepo}, skippedApps, sealedRecords, sealed:{name: sealedObject}}`. Open `sealedCredentials` with the delivery private key (`fetchTakeover`). Open the sealed records with the app's own key. The status stays `taken-over` until the app acknowledges.
+* `GET /enrollments/{did}/takeover` returns `{did, handle, pds, completedAt, sealedCredentials, restored:{records,blobs,imported,removed,publicRepo}, skippedApps, sealedRecords, sealed:{name: sealedObject}}`. Open `sealedCredentials` with the delivery private key (`fetchTakeover`). Open the sealed records with the app's own key. The status stays `taken-over` until the app acknowledges.
 * Signs in at the standby with the new password: full write access again, as the enrolling app.
 * **Republishes the member in the new home's directory** (`/v1/invites`, `/v1/admit`, `/v1/profile-directory` against the standby's accounts service, with the app's own eligibility adapter), and re-applies its own Space policy choices. The service restores the policy from `sharedAppIds` but does not know the member's directory choices.
 * Re-creates the intimate Space from the opened sealed record, if the app uses one.
@@ -199,7 +199,7 @@ Every other app finds the profile by resolving the DID: the PLC entry now names 
 8. **Takeover.** The standby reports `primary.unreachableSince`. The operator runs `plan`, then `run` on B for River, and on C for Ash.
 9. **Afterwards.** River's PLC entry names home B and the new handle; her key still ranks first and the only key added is the new home's own. All three test apps read her profile, listing, photo and video from home B, including the latest edit. The enrolling app receives its credentials sealed to its key, opens its sealed intimate record, signs in at home B, edits the profile, and all apps read the edit. The app republishes her in home B's directory and the other apps find her there, removes the dead home's key with the recovery key, and acknowledges, after which the standby deletes its working copy. Ash, who had switched to C, is served by home C.
 
-26 checks, in one run, about four minutes. Unit tests for the sealing, digest, key wrapping, CID check, address and size guards and the copy store run with `node --test deploy/standby-service/*.test.mjs`.
+29 checks, in one run, about four minutes. Unit tests for the sealing, digest, key wrapping, CID check, address and size guards and the copy store run with `node --test deploy/standby-service/*.test.mjs`.
 
 ## What is not proven
 
@@ -210,15 +210,15 @@ Every other app finds the profile by resolving the DID: the PLC entry now names 
 * **Large profiles.** Copies are held whole and replaced atomically; media is capped at 64 MiB per blob, and the whole public repository at 64 MiB.
 * **Standby-side backup of the standby.** The standby's data directory is itself unbacked-up working state; losing it loses only a copy.
 
-## What is likely to change
+## What the beta changed
 
-These behaviours were first measured on the Spaces alpha. The standby lab has since passed on the beta (live since 1 December 2026), but it has not been shown which of them the beta still has, so re-check each against the beta before the feature is used for real members:
+These five points were open while the standby lab had only run on the Spaces alpha. Each was measured on the beta on 3 December 2026 by the labs (`demo/standby-run.sh` step 10 and `demo/migration-run.sh` step 10; the beta PDS image is `ghcr.io/bluesky-social/pds@sha256:56a265473c54e76aa69902f73a6ec6eb44d90b49a40526a725bcf69ec3e22f93`, version 0.4.6000). Each lab step asserts the answer, so the lab fails if the beta changes it.
 
-* `getLatestCommit` and record reads require a MAC (`Accept-Signature`); the credential and attestation format may change.
-* The alpha refuses `createSpace`, blob use and record writes on a deactivated account, and collects blobs no record references. Takeover is ordered around both.
-* Whether `authorizeSpaceSync` accepts a client ID URL outside the standard `/v1/apps/{id}/` path.
-* Whether the beta can import a private Space repository for a same-DID move. Takeover re-creates records one by one, which is slower but needs no Space import.
-* The alpha does not validate third-party Lexicons; clients write with `validate:false`.
+1. **The MAC (`Accept-Signature`) and the credential format: stayed.** A record read (`getRecord`), `getLatestCommit` and `getRepo` answer `400 InvalidSpaceMac` without a MAC request (tag `atproto-space-record` or `atproto-space-commit`) and `200` with one; `listRecords`, `listBlobs` and `getBlob` need only the signed credential. The credential, the client attestation and the MAC code in `space-read.mjs` work unchanged on the beta.
+2. **A deactivated account and unreferenced blobs: mostly stayed, one change.** A deactivated account still cannot create a Space or write a record (`401 AccountDeactivated`), so the takeover still restores the Space after activation. Changed: it can now upload a blob. A blob that no record of the Space references is neither listed in the Space nor readable through it (checked right away and after 20 seconds; the lab does not wait for the PDS's own clean-up, so it is not shown when such a blob is deleted), so the takeover still uploads each blob right before the record that uses it.
+3. **`authorizeSpaceSync` with a client address outside `/v1/apps/{id}/`: accepted.** The standby's client address is `/v1/standby/client-metadata.json` and every sync in the lab runs through it. The Space policy decides, not the path: a client address that is not in the policy is refused (`400`).
+4. **`importRepo` for a same-identity move: works, and the takeover now uses it.** The account-migration lab moves an account with the same DID from one beta home to another with `com.atproto.space.importRepo`, and the standby lab does the same from the archive the standby kept: the takeover imports the archive, then checks every record. Writing the records one by one stays as the fallback and the lab runs it too (a copy without an archive). The archive is fetched with `getRepo` and a commit MAC request, and is stored only when the Space's revision is the same before and after the fetch and is never carried over from an earlier sync; the takeover also removes any record that is not in the copy, so an archive that did not match cannot leave extra records behind (the lab puts an old archive with an extra record back before a takeover and checks it is removed).
+5. **Validation of third-party record types: changed, but `validate:false` is harmless.** A record whose type the PDS has no definition for is stored when `validate` is left out (the answer says `validationStatus: "unknown"`) or is `false`, and refused with `validate: true` (`Unknown lexicon type`). A type the PDS does know is checked (a malformed `app.bsky.feed.post` is refused). The code keeps writing with `validate:false`; leaving it out would also work.
 
 ## Limits
 

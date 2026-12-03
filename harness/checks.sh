@@ -75,8 +75,9 @@ static() {
   python3 tests/check-space-lexicon.py
   for file in deploy/standby-service/*.mjs demo/standby-home.mjs; do node --check "$file"; done
   bash -n demo/standby-run.sh
-  for file in tools/account-migration/*.mjs demo/migration-lab.mjs; do node --check "$file"; done
+  for file in tools/account-migration/*.mjs demo/migration-lab.mjs demo/alpha-swap.mjs; do node --check "$file"; done
   bash -n demo/migration-run.sh
+  bash -n demo/alpha-swap-run.sh
   (cd deploy/authority-service && npm ci --omit=dev --ignore-scripts)
   node deploy/authority-service/examples.mjs --help | grep -q 'no public PLC write'
   # Cherry Seed (apps/cherry-seed/), once the owner's export has arrived

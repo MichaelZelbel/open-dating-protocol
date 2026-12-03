@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { alphaToBeta, betaToAlpha, buildConfig, destinationPolicy, hostDid, parseSpaceUri, plan, refuseAlphaAddressesInContent, rotationKeyList, sameRecords, spaceKey, spaceUri } from './lib.mjs'
+import { alphaToBeta, betaToAlpha, buildConfig, convertAlphaContent, destinationPolicy, hostDid, parseSpaceUri, plan, refuseAlphaAddressesInContent, rotationKeyList, sameRecords, spaceKey, spaceUri } from './lib.mjs'
 
 const did = 'did:plc:abcdefghijklmnopqrstuvwx'
 const base = { did, source: 'https://pds.old.test', dest: 'https://pds.new.test', exportDir: '/tmp/odp-export-test' }
@@ -87,4 +87,22 @@ test('the rotation list keeps the person own key first and refuses more than fiv
   assert.deepEqual(rotationKeyList('did:key:me', ['did:key:new'], ['did:key:standby']), ['did:key:me', 'did:key:new', 'did:key:standby'])
   assert.deepEqual(rotationKeyList('did:key:me', ['did:key:me', 'did:key:new']), ['did:key:me', 'did:key:new'])
   assert.throws(() => rotationKeyList('did:key:me', ['a', 'b', 'c'], ['d', 'e']), /at most 5/)
+})
+
+test('--convert-alpha-content rewrites only a value that is exactly an alpha-form Space or Space-record address', () => {
+  const space = `at://${did}/space/com.opendatingprotocol.datingSpace/profile`
+  const record = `${space}/${did}/com.opendatingprotocol.profile/self`
+  const converted = convertAlphaContent({
+    profile: record, space, headline: `see ${space} for more`, nested: { list: [record, 'plain', 7, null, { ref: { $link: 'bafkreiam2xcni2wofxi3wvsbmtr7nvzjy6vkyfzyxhtgyeh4rqbvbwbvte' } }] },
+    [record]: 'a key is never rewritten', public: `at://${did}/app.bsky.actor.profile/self`,
+  })
+  assert.equal(converted.profile, `at:space/${did}/com.opendatingprotocol.datingSpace/profile/${did}/com.opendatingprotocol.profile/self`)
+  assert.equal(converted.space, `at:space/${did}/com.opendatingprotocol.datingSpace/profile`)
+  assert.equal(converted.headline, `see ${space} for more`, 'text that merely contains an address is left alone')
+  assert.equal(converted.nested.list[0], converted.profile)
+  assert.deepEqual(converted.nested.list.slice(1), ['plain', 7, null, { ref: { $link: 'bafkreiam2xcni2wofxi3wvsbmtr7nvzjy6vkyfzyxhtgyeh4rqbvbwbvte' } }])
+  assert.equal(converted[record], 'a key is never rewritten')
+  assert.equal(converted.public, `at://${did}/app.bsky.actor.profile/self`, 'an address that is not a Space is left alone')
+  // What cannot be converted still stops the export.
+  assert.throws(() => refuseAlphaAddressesInContent({ c: [{ rkey: 'x', value: converted }] }, { sourceAlpha: true }, { uri: 'u' }), /alpha address inside their content/)
 })

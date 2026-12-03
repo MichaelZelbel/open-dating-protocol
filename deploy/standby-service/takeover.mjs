@@ -257,6 +257,22 @@ async function restore(ctx, { did, auth, dir, records, manifest, allowedApps, lo
     if (error.status !== 409 && error.status !== 400) throw error
     log(`createSpace: ${error.message}`)
   }
+  // The beta can take a Space in whole (importRepo) for a same-identity move, so the archive the standby kept goes in
+  // first. The records below are then only checked, and written one by one where one differs or is missing: that
+  // path is also the whole restore when there is no archive or the import is refused.
+  let imported = false
+  const archive = path.join(dir, 'space.star')
+  if (fs.existsSync(archive)) {
+    try {
+      await jfetch(xrpc(config.pds, 'com.atproto.space.importRepo'), {
+        headers: { ...auth, 'content-type': 'application/vnd.dasl.star' }, body: fs.readFileSync(archive), timeout: 120000,
+      })
+      imported = true
+      log('Space archive imported')
+    } catch (error) {
+      log(`Space archive not imported, restoring the records one by one: ${error.message}`)
+    }
+  }
   // Blobs go up right before the records that reference them: the alpha PDS collects a
   // blob that no record references.
   for (const item of manifest.blobs) {
@@ -272,10 +288,37 @@ async function restore(ctx, { did, auth, dir, records, manifest, allowedApps, lo
   const first = ['com.opendatingprotocol.profile']
   const sorted = [...records].sort((a, b) => Number(!first.includes(a.collection)) - Number(!first.includes(b.collection)))
   for (const record of sorted) {
+    if (imported) {
+      const query = new URLSearchParams({ space, repo: did, collection: record.collection, rkey: record.rkey })
+      const held = await jfetch(`${xrpc(config.pds, 'com.atproto.space.getRecord')}?${query}`, { headers: auth }).catch(() => null)
+      if (held && contentDigest([{ ...record, value: held.value }]) === contentDigest([record])) {
+        out.records += 1
+        continue
+      }
+      log(`${record.collection}/${record.rkey} differs after the archive import; writing it`)
+    }
     await jfetch(xrpc(config.pds, 'com.atproto.space.putRecord'), {
       headers: auth, body: { space, repo: did, collection: record.collection, rkey: record.rkey, validate: false, record: record.value },
     })
     out.records += 1
   }
+  // The new Space must hold exactly the copy's records. An archive that did not match them, or an import that took
+  // effect although its answer was lost, can leave extra records behind: list everything and remove what is not in the copy.
+  const expected = new Set(records.map(record => `${record.collection}/${record.rkey}`))
+  const extras = []
+  let cursor
+  do {
+    const query = new URLSearchParams({ space, repo: did, limit: '100', ...(cursor ? { cursor } : {}) })
+    const page = await jfetch(`${xrpc(config.pds, 'com.atproto.space.listRecords')}?${query}`, { headers: auth })
+    for (const item of page.records) if (!expected.has(`${item.collection}/${item.rkey}`)) extras.push(item)
+    if (page.cursor && page.cursor === cursor) throw new Error('The new home repeats a page cursor')
+    cursor = page.cursor
+  } while (cursor)
+  for (const item of extras) {
+    log(`${item.collection}/${item.rkey} is not in the standby copy; removing it`)
+    await jfetch(xrpc(config.pds, 'com.atproto.space.deleteRecord'), { headers: auth, body: { space, repo: did, collection: item.collection, rkey: item.rkey } })
+  }
+  out.removed = extras.length
+  out.imported = imported
   return out
 }

@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS removals (did_hash TEXT PRIMARY KEY, enrollment_remov
 
 
 // Replace a member's copy atomically: write into a fresh directory, then swap.
-export function writeCopy(dir, { records, blobs, repoCar, manifest }) {
+export function writeCopy(dir, { records, blobs, repoCar, spaceStar, manifest }) {
   const staging = `${dir}.staging`
   fs.rmSync(staging, { recursive: true, force: true })
   fs.mkdirSync(path.join(staging, 'blobs'), { recursive: true, mode: 0o700 })
@@ -53,6 +53,8 @@ export function writeCopy(dir, { records, blobs, repoCar, manifest }) {
   fs.writeFileSync(path.join(staging, 'records.json'), JSON.stringify(records), { mode: 0o600 })
   fs.writeFileSync(path.join(staging, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600 })
   if (repoCar) fs.writeFileSync(path.join(staging, 'repo.car'), repoCar, { mode: 0o600 })
+  // Never carried over from an earlier copy: an archive that does not match these records must not be restored later.
+  if (spaceStar) fs.writeFileSync(path.join(staging, 'space.star'), spaceStar, { mode: 0o600 })
   // Reuse blobs and sealed records already held; bytes never change for a given CID.
   for (const [cid, bytes] of blobs) {
     if (bytes) fs.writeFileSync(path.join(staging, 'blobs', cid), bytes, { mode: 0o600 })

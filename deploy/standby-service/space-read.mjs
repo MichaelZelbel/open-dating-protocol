@@ -94,5 +94,13 @@ export async function openReader({ pds, did, space, key, clientId, kem, guard = 
       }
     },
     blob: (cid, maxBytes) => get('com.atproto.space.getBlob', { cid }, true, maxBytes),
+    // The Space's own archive (a STAR file), which the new home can take in whole with importRepo. The beta wants a
+    // commit MAC request here too.
+    async archive(maxBytes) {
+      const mac = await encapsulate(kem)
+      return jfetch(xrpc(pds, 'com.atproto.space.getRepo', { space, repo: did }), {
+        headers: { ...(await headers()), 'accept-signature': formatMacRequest(COMMIT_MAC_PROFILE, mac.keyShare) }, raw: true, maxBytes, guard, timeout: 120000,
+      })
+    },
   }
 }
