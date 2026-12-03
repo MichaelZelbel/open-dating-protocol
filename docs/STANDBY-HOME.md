@@ -85,7 +85,7 @@ All calls are JSON over HTTPS to `https://{standby accounts origin}/v1/standby`.
 
    ```json
    {"did": "...", "rotationKey": "did:key:z... (new, belongs to this enrollment)", "standbyClientId": "https://.../v1/standby/client-metadata.json",
-    "standbyPds": "https://...", "expiresAt": 1700000000000, "space": "at://did/space/com.opendatingprotocol.datingSpace/profile"}
+    "standbyPds": "https://...", "expiresAt": 1700000000000, "space": "at:space/did/com.opendatingprotocol.datingSpace/profile"}
    ```
 
    A pending enrollment expires after 24 hours.

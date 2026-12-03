@@ -12,7 +12,7 @@ export class ProfileDirectoryError extends Error {
 
 export function ownerProfileSpace(did) {
   if (!didPattern.test(did)) throw new ProfileDirectoryError(400, 'An AT profile identity is required')
-  return `at://${did}/space/${profileType}/profile`
+  return `at:space/${did}/${profileType}/profile`
 }
 
 function httpsOrigin(value) {

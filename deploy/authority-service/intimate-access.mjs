@@ -3,7 +3,7 @@ import { verifySignature } from '@atproto/crypto'
 
 export const intimateAccessMethod = 'com.atproto.managedspace.checkAccess'
 const plcDid = /^did:plc:[a-z2-7]{24}$/
-const spacePattern = /^at:\/\/(did:plc:[a-z2-7]{24})\/space\/com\.opendatingprotocol\.intimateSpace\/intimate-[0-9a-f]{32}$/
+const spacePattern = /^at:space\/(did:plc:[a-z2-7]{24})\/com\.opendatingprotocol\.intimateSpace\/intimate-[0-9a-f]{32}$/
 const signedToken = /^Bearer ([\w-]+)\.([\w-]+)\.([\w-]+)$/i
 const denied = Object.freeze({ read: false, write: false })
 

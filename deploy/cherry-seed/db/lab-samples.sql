@@ -53,7 +53,7 @@ begin
   if p_listing_rkey is null or p_listing_rkey !~ '^[a-z2-7]{13}$' then
     raise exception 'A fictional sample needs the record key of its Space listing';
   end if;
-  if p_space_uri is null or p_space_uri !~ '^at://did:[a-z0-9]+:[^/]+/space/com\.opendatingprotocol\.datingSpace/[^/]+$' then
+  if p_space_uri is null or p_space_uri !~ '^at:space/did:[a-z0-9]+:[^/]+/com\.opendatingprotocol\.datingSpace/[^/]+$' then
     raise exception 'A fictional sample needs the canonical dating Space URI';
   end if;
   suffix := lpad(p_ordinal::text, 2, '0');

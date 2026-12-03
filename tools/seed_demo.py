@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seed ten fictional accounts into the disposable localhost Spaces alpha lab.
+"""Seed ten fictional accounts into the disposable localhost Spaces lab.
 
 This command accepts no URL. It refuses any container except our labeled, local-only,
 development-mode lab and refuses accounts it cannot authenticate as demo accounts.
@@ -34,7 +34,7 @@ PLC = "odp-spaces-alpha-safe-plc"
 PG = "odp-spaces-alpha-safe-pg"
 NETWORK = "odp-spaces-alpha-safe-net"
 VOLUME = "odp-spaces-alpha-safe-data"
-IMAGE = "ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741"
+IMAGE = "ghcr.io/bluesky-social/pds@sha256:56a265473c54e76aa69902f73a6ec6eb44d90b49a40526a725bcf69ec3e22f93"
 SPACE_TYPE = "com.opendatingprotocol.datingSpace"
 PROFILE = "com.opendatingprotocol.profile"
 LISTING = "com.opendatingprotocol.listing"
@@ -62,7 +62,7 @@ def inspect_lab(require_running=True):
         result = subprocess.run(["docker", "inspect", NAME, BRIDGE, PLC, PG], capture_output=True, text=True, check=True)
         network_result = subprocess.run(["docker", "network", "inspect", NETWORK], capture_output=True, text=True, check=True)
     except (OSError, subprocess.CalledProcessError) as exc:
-        raise SeedError("Start the disposable lab with bash install/spaces-alpha-lab.sh start") from exc
+        raise SeedError("Start the disposable lab with bash install/spaces-lab.sh start") from exc
     containers = {item["Name"].lstrip("/"): item for item in json.loads(result.stdout)}
     container = containers[NAME]
     bridge = containers[BRIDGE]
@@ -154,13 +154,21 @@ class PDS:
         except urllib.error.HTTPError as exc:
             raise ApiError(exc.code, exc.read().decode(errors="replace")) from None
 
+    def has_spaces(self):
+        # The beta PDS does not advertise Spaces in describeServer; its Spaces methods answer a bad call by name.
+        try:
+            self.call("GET", "com.atproto.space.getRepo")
+        except ApiError as exc:
+            return exc.status == 400 and "Invalid com.atproto.space.getRepo params" in str(exc.message)
+        return False
+
     def ready(self):
         for attempt in range(30):
             try:
                 self.call("GET", "_health")
                 server = self.call("GET", "com.atproto.server.describeServer")
-                if server.get("did") != "did:web:localhost" or not server.get("spacesAlpha"):
-                    raise SeedError("Refusing a PDS that is not the local Spaces alpha lab")
+                if server.get("did") != "did:web:localhost" or not self.has_spaces():
+                    raise SeedError("Refusing a PDS that is not the local Spaces lab")
                 if server.get("availableUserDomains") != [".test"]:
                     raise SeedError("Refusing a PDS that does not use test-only handles")
                 if server.get("blobUploadLimit", 0) < VIDEO_MAX_BYTES:
@@ -187,10 +195,11 @@ class PDS:
                 raise SeedError("Refusing a lab with too many accounts")
 
     def actor_accounts(self):
-        # The pinned alpha image has no admin account-list endpoint. Read its
+        # The pinned image has no admin account-list endpoint. Read its
         # local actor table so even a deactivated account blocks the seed.
         source = (
-            "const D=require('/app/services/pds/node_modules/.pnpm/better-sqlite3@12.9.0/node_modules/better-sqlite3');"
+            "const pds=require('fs').realpathSync('/app/node_modules/@atproto/pds');"
+            "const D=require(require.resolve('better-sqlite3',{paths:[pds]}));"
             "const db=new D('/pds/account.sqlite',{readonly:true});"
             "process.stdout.write(JSON.stringify(db.prepare('select did,handle from actor').all()));"
         )
@@ -247,7 +256,7 @@ def create_missing_accounts(pds, admin, fixtures, existing):
 
 
 def space_uri(authority):
-    return f"at://{authority}/space/{SPACE_TYPE}/demo"
+    return f"at:space/{authority}/{SPACE_TYPE}/demo"
 
 
 def ensure_space(pds, token, authority):
@@ -462,7 +471,7 @@ def record_in_list(pds, space, did, token, collection, rkey):
 
 
 def exercise_two_accounts(pds, space, accounts):
-    """Exercise real alpha CRUD through the isolated PDS using two demo sessions."""
+    """Exercise real Spaces CRUD through the isolated PDS using two demo sessions."""
     authority = accounts["01"]
     member = accounts["02"]
     member_did, member_token = member["did"], member["accessJwt"]

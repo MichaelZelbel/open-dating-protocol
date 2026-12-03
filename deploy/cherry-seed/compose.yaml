@@ -243,7 +243,7 @@ services:
 
   pds:
     profiles: [home]
-    image: &pds-image odp-pds-lab:a51ac0e6e2eb
+    image: &pds-image odp-pds-lab:4766ef1ef622
     depends_on:
       plc: { condition: service_started }
     environment:

@@ -21,7 +21,7 @@ const AUTHORITY='did:plc:zzzzzzzzzzzzzzzzzzzzzzzz'
 const AUTHORITY_HANDLE=`authority.${HOST}`
 const AUTHORITY_PASSWORD='authority-password-that-is-long-enough'
 const ADMIN='admin-password-that-is-long-enough'
-const SPACE=`at://${AUTHORITY}/space/com.opendatingprotocol.datingSpace/main`
+const SPACE=`at:space/${AUTHORITY}/com.opendatingprotocol.datingSpace/main`
 // One unrelated real member of the same Space. Nothing here may touch it.
 const REAL_MEMBER='did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'
 const REAL_RECORD=`${REAL_MEMBER}|${examples.PROFILE}|self`

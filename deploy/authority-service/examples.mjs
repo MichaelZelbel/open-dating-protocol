@@ -147,7 +147,7 @@ export function loadHome({configDir=DEFAULT_CONFIG_DIR,dataDir=DEFAULT_DATA_DIR,
   if(!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host||''))fail('Invalid PDS hostname in this home')
   if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(localPds||''))fail('The PDS endpoint of this home must be loopback')
   if(!authorityDid?.startsWith('did:')||
-     space!==`at://${authorityDid}/space/com.opendatingprotocol.datingSpace/main`)
+     space!==`at:space/${authorityDid}/com.opendatingprotocol.datingSpace/main`)
     fail('Invalid canonical dating Space configuration')
   if(!pdsEnv.PDS_ADMIN_PASSWORD||!authorityEnv.ODP_SPACE_AUTHORITY_PASSWORD)
     fail('The PDS admin key or Space authority password is absent')

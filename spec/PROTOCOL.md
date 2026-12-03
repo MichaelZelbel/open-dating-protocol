@@ -9,11 +9,11 @@ In a dating Space, an account writes one `com.opendatingprotocol.profile` record
 The published Space type is `com.opendatingprotocol.datingSpace` in [`../lexicons/com/opendatingprotocol/datingSpace.json`](../lexicons/com/opendatingprotocol/datingSpace.json). A Space record URI includes the authority, Space type and key, author, collection, and record key. It is not the public-repository form `at://authorDid/collection/key`. For example, a profile URI has this shape:
 
 ```text
-at://{authorityDid}/space/com.opendatingprotocol.datingSpace/{spaceKey}/{authorDid}/com.opendatingprotocol.profile/self
+at:space/{authorityDid}/com.opendatingprotocol.datingSpace/{spaceKey}/{authorDid}/com.opendatingprotocol.profile/self
 ```
 
 The account that owns a profile is also the authority for that profile's Space. Use
-`at://{authorDid}/space/com.opendatingprotocol.datingSpace/profile` as the Space URI and
+`at:space/{authorDid}/com.opendatingprotocol.datingSpace/profile` as the Space URI and
 `self` as the profile record key. Current users can keep their existing AT DID and member
 keys. The legacy shared Space remains an enrollment and demo surface through migration.
 

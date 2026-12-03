@@ -4,7 +4,7 @@
 # instance's functions reach the home by its names and the home reaches an instance's gateway, and the instances never
 # see each other. Only `home-edge` is also on `edge`, to publish the home on 127.0.0.1 for a browser.
 x-pg-image: &pg-image postgres@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
-x-pds-image: &pds-image odp-pds-lab:a51ac0e6e2eb
+x-pds-image: &pds-image odp-pds-lab:4766ef1ef622
 
 services:
   pg:

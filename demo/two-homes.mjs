@@ -15,7 +15,7 @@ import { partnerEntry, readInstance, renderEnv } from '../deploy/cherry-seed/lib
 
 // Use the same SDK as the pinned PDS image without installing anything into
 // the isolated network. The image also provides Node's built-in SQLite.
-const pdsPackage = fs.realpathSync('/app/services/pds/node_modules/@atproto/pds')
+const pdsPackage = fs.realpathSync('/app/node_modules/@atproto/pds')
 const requirePds = createRequire(path.join(pdsPackage, 'package.json'))
 const loadSdk = name => import(pathToFileURL(requirePds.resolve(name)).href)
 const { P256Keypair } = await loadSdk('@atproto/crypto')
@@ -175,8 +175,10 @@ async function newSpace(home, session, skey, policy) {
   return ready.space
 }
 async function startAuthority(home) {
-  const descriptor = await rpc(home, 'com.atproto.server.describeServer')
-  assert.equal(descriptor.spacesAlpha, true)
+  // The beta PDS does not advertise Spaces in describeServer; its Spaces methods answer a bad call by name.
+  const spaces = await fetch(xrpc(home.pds, 'com.atproto.space.getRepo'))
+  assert.equal(spaces.status, 400)
+  assert.match(await spaces.text(), /Invalid com\.atproto\.space\.getRepo params/)
   const { code } = await rpc(home, 'com.atproto.server.createInviteCode', {
     headers: { authorization: `Basic ${Buffer.from(`admin:${home.admin}`).toString('base64')}` },
     body: { useCount: 1 },
@@ -263,7 +265,7 @@ async function createOwner(owner) {
   owner.session = await ownerSession(owner.app, owner.token)
   owner.space = owner.session.spaceUri
   assert.equal(owner.session.pdsUrl, owner.home.pds)
-  assert.equal(owner.space, `at://${owner.session.did}/space/${SPACE}/profile`)
+  assert.equal(owner.space, `at:space/${owner.session.did}/${SPACE}/profile`)
   const response = await fetch(xrpc(owner.home.pds, 'com.atproto.repo.uploadBlob'), {
     method: 'POST', headers: {
       authorization: `Bearer ${owner.session.accessJwt}`, 'content-type': 'image/png',

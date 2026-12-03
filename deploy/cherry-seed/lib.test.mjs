@@ -60,7 +60,7 @@ test('home settings exist only with a home, and the tokens fit what the function
   assert.deepEqual([jwk.kty, jwk.crv, typeof jwk.d, typeof jwk.kid], ['EC', 'P-256', 'string', 'string'])
   assert.equal(JSON.parse(values.CS_APP_PUBLIC_JWK).d, undefined)
   assert.notEqual(token(), token())
-  const settings = sharedHomeSettings(values, { slug: values.CS_SLUG, port: '9443', spaceUri: 'at://did:plc:abcdefghijklmnopqrstuvwx/space/com.opendatingprotocol.datingSpace/main' })
+  const settings = sharedHomeSettings(values, { slug: values.CS_SLUG, port: '9443', spaceUri: 'at:space/did:plc:abcdefghijklmnopqrstuvwx/com.opendatingprotocol.datingSpace/main' })
   const home = JSON.parse(settings.CS_HOMES).homes[0]
   assert.equal(home.pdsUrl, 'https://pds.cherry-seed.localhost:9443')
   assert.equal(home.accountsUrl, 'https://accounts.cherry-seed.localhost:9443')
@@ -71,7 +71,7 @@ test('home settings exist only with a home, and the tokens fit what the function
 
 test('apps sharing one home point at that home, with their own key', () => {
   const values = instance(true)
-  const space = 'at://did:plc:abcdefghijklmnopqrstuvwx/space/com.opendatingprotocol.datingSpace/main'
+  const space = 'at:space/did:plc:abcdefghijklmnopqrstuvwx/com.opendatingprotocol.datingSpace/main'
   const shared = sharedHomeSettings(values, { slug: 'kept-home', port: '9444', spaceUri: space })
   const home = JSON.parse(shared.CS_HOMES).homes[0]
   assert.equal(home.pdsUrl, 'https://pds.kept-home.localhost:9444')
@@ -97,7 +97,7 @@ test('a production instance gets public addresses, mail and a home, and keeps ev
   const values = instance(true)
   const settings = productionSettings(values, {
     domain: 'dates.example.org', smtpUrl: 'smtps://mailer%40example.org:p%40ss@smtp.example.org:465/', emailFrom: 'no-reply@example.org',
-    home: { name: 'Home', pdsHost: 'pds.example.org', accountsHost: 'accounts.example.org', spaceUri: 'at://did:plc:x/space/y/main' },
+    home: { name: 'Home', pdsHost: 'pds.example.org', accountsHost: 'accounts.example.org', spaceUri: 'at:space/did:plc:x/y/main' },
   })
   assert.equal(settings.CS_APP_URL, 'https://dates.example.org')
   assert.equal(settings.CS_API_URL, 'https://api.dates.example.org')

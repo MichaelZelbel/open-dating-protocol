@@ -11,7 +11,7 @@ cleanup() {
 trap cleanup EXIT
 
 cat >"$temporary/deploy.env" <<EOF
-PDS_IMAGE=ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741
+PDS_IMAGE=ghcr.io/bluesky-social/pds@sha256:56a265473c54e76aa69902f73a6ec6eb44d90b49a40526a725bcf69ec3e22f93
 PDS_ENV_FILE=$temporary/pds.env
 PDS_DATA_DIR=$temporary/data
 PDS_LOCAL_PORT=31338

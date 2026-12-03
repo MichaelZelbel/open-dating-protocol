@@ -31,11 +31,24 @@ export function stable(value) {
   return JSON.stringify(value)
 }
 
-export const spaceUri = (did, skey, type = DATING_SPACE_TYPE) => `at://${did}/space/${type}/${skey}`
+export const spaceUri = (did, skey, type = DATING_SPACE_TYPE) => `at:space/${did}/${type}/${skey}`
 
-export function parseSpaceUri(uri, did) {
-  const match = /^at:\/\/(did:plc:[a-z2-7]{24})\/space\/([A-Za-z0-9.-]+)\/([A-Za-z0-9._:~-]+)$/.exec(uri)
-  if (!match || match[1] !== did) throw new Error(`Not a Space of ${did}: ${uri}`)
+// ---- ALPHA-FORM CONVERTER ------------------------------------------------------------
+// The one place in this repository that writes or reads a Spaces alpha address. A home on the alpha writes
+// a Space as at://{authority}/space/{type}/{skey} (and a record in it with /{author}/{collection}/{rkey}
+// after that); the beta writes at:space/{authority}/{type}/{skey}[/...]. The live homes may be moved from
+// the alpha to the beta with this tool, so what it reads from an alpha home (an old export, a live answer)
+// is converted on the way in, and what it sends to an alpha source (--source-alpha) is converted back.
+// Only the addresses of Spaces and of records in them are converted. A record's own content is never
+// touched: it is copied byte for byte and verified as it is.
+export const alphaToBeta = value => typeof value === 'string' ? value.replace(/^at:\/\/([^/]+)\/space\/(.+)$/, 'at:space/$1/$2') : value
+export const betaToAlpha = value => typeof value === 'string' ? value.replace(/^at:space\/([^/]+)\/(.+)$/, 'at://$1/space/$2') : value
+// ---- end of the alpha-form converter -------------------------------------------------
+
+export function parseSpaceUri(input, did) {
+  const uri = alphaToBeta(input)
+  const match = /^at:space\/(did:plc:[a-z2-7]{24})\/([A-Za-z0-9.-]+)\/([A-Za-z0-9._:~-]+)$/.exec(uri)
+  if (!match || match[1] !== did) throw new Error(`Not a Space of ${did}: ${input}`)
   return { uri, type: match[2], skey: match[3] }
 }
 
@@ -150,6 +163,7 @@ export function buildConfig(options, env = process.env) {
     collections: options.collection?.length ? options.collection : DEFAULT_COLLECTIONS,
     allowedApps,
     acceptStateLoss: Boolean(options.acceptStateLoss),
+    sourceAlpha: Boolean(options.sourceAlpha),
     keepRotationKeys: options.keepRotationKey ?? [],
     recoveryKeyType: options.recoveryKeyType ?? 'k256',
     sourceIdentifier: env.ODP_MIGRATE_SOURCE_IDENTIFIER || did,
@@ -176,11 +190,19 @@ export const spaceKey = uri => sha256Hex(uri).slice(0, 16)
 const spaceDir = (config, space) => path.join(config.exportDir, 'spaces', spaceKey(space.uri))
 function exportedSpaceDir(config, space) {
   const dir = spaceDir(config, space)
-  if (!fs.existsSync(path.join(dir, 'records.json'))) throw new Error(`${space.uri} is not in the export at ${config.exportDir}; export it first`)
-  return dir
+  if (fs.existsSync(path.join(dir, 'records.json'))) return dir
+  // An export made from an alpha home before the beta keyed its folder by the alpha-form address.
+  const old = path.join(config.exportDir, 'spaces', spaceKey(betaToAlpha(space.uri)))
+  if (fs.existsSync(path.join(old, 'records.json'))) return old
+  throw new Error(`${space.uri} is not in the export at ${config.exportDir}; export it first`)
 }
+// What this tool asks an alpha source needs the alpha form; every answer from any source is read as beta.
+const sourceSpace = (config, space) => config.sourceAlpha ? betaToAlpha(space.uri) : space.uri
+const withBetaUri = item => item && typeof item === 'object' && 'uri' in item ? { ...item, uri: alphaToBeta(item.uri) } : item
 const write = (file, data) => { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); fs.writeFileSync(file, data, { mode: 0o600 }) }
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'))
+const readManifest = file => { const manifest = readJson(file); return { ...manifest, spaces: manifest.spaces.map(withBetaUri) } }
+const readRecords = file => Object.fromEntries(Object.entries(readJson(file)).map(([collection, list]) => [collection, list.map(withBetaUri)]))
 const rkeyOf = record => record.rkey ?? record.uri.split('/').pop()
 
 // ---- the steps ---------------------------------------------------------------------
@@ -209,19 +231,19 @@ export async function exportAccount(config) {
   const manifest = { did: config.did, source: config.source, spaces: [] }
   for (const space of config.spaces) {
     const dir = spaceDir(config, space)
-    const star = await xrpcGet(config.source, 'com.atproto.space.getRepo', { space: space.uri, repo: config.did }, { token, raw: true, timeout: 120000 })
+    const star = await xrpcGet(config.source, 'com.atproto.space.getRepo', { space: sourceSpace(config, space), repo: config.did }, { token, raw: true, timeout: 120000 })
     write(path.join(dir, 'space.star'), star.bytes)
-    const meta = await xrpcGet(config.source, 'com.atproto.space.exportSpaceMeta', { space: space.uri }, { token, raw: true })
+    const meta = await xrpcGet(config.source, 'com.atproto.space.exportSpaceMeta', { space: sourceSpace(config, space) }, { token, raw: true })
     write(path.join(dir, 'meta.star'), meta.bytes)
     await refuseUnmovableSpaceState(meta.bytes, config, space)
-    const info = await xrpcGet(config.source, 'com.atproto.space.getSpace', { space: space.uri }, { token })
+    const info = withBetaUri(await xrpcGet(config.source, 'com.atproto.space.getSpace', { space: sourceSpace(config, space) }, { token }))
     write(path.join(dir, 'policy.json'), JSON.stringify(info))
     const blobs = []
-    for await (const page of pages(config.source, 'com.atproto.space.listBlobs', { space: space.uri, repo: config.did }, token)) {
+    for await (const page of pages(config.source, 'com.atproto.space.listBlobs', { space: sourceSpace(config, space), repo: config.did }, token)) {
       for (const cid of page.cids) {
         // The source is another party's server: a blob name is used as a file name, so it must be a plain CID.
         if (typeof cid !== 'string' || !/^b[a-z2-7]{20,120}$/.test(cid)) throw new Error('The source listed a blob with an invalid identifier; refusing to continue')
-        const blob = await xrpcGet(config.source, 'com.atproto.space.getBlob', { space: space.uri, repo: config.did, cid }, { token, raw: true, timeout: 120000 })
+        const blob = await xrpcGet(config.source, 'com.atproto.space.getBlob', { space: sourceSpace(config, space), repo: config.did, cid }, { token, raw: true, timeout: 120000 })
         write(path.join(dir, 'blobs', cid), blob.bytes)
         blobs.push({ cid, mime: blob.headers.get('content-type') ?? 'application/octet-stream', size: blob.bytes.length })
       }
@@ -230,8 +252,8 @@ export async function exportAccount(config) {
     const records = {}
     for (const collection of config.collections) {
       records[collection] = []
-      for await (const page of pages(config.source, 'com.atproto.space.listRecords', { space: space.uri, repo: config.did, collection }, token)) {
-        records[collection].push(...page.records)
+      for await (const page of pages(config.source, 'com.atproto.space.listRecords', { space: sourceSpace(config, space), repo: config.did, collection }, token)) {
+        records[collection].push(...page.records.map(withBetaUri))
       }
     }
     write(path.join(dir, 'records.json'), JSON.stringify(records, null, 1))
@@ -378,20 +400,20 @@ export async function verify(config) {
   check(new URL(pdsEndpoint(document)).origin === config.dest, 'the identity points at the destination')
   const repo = await fetch(xrpc(config.dest, 'com.atproto.repo.describeRepo', { repo: config.did }))
   check(repo.ok, 'the public repository answers on the destination (it holds no private records, so this only proves it is live)')
-  const manifest = readJson(path.join(config.exportDir, 'manifest.json'))
+  const manifest = readManifest(path.join(config.exportDir, 'manifest.json'))
   check(manifest.did === config.did, 'the export belongs to this account')
   const missing = manifest.spaces.filter(item => !config.spaces.some(space => space.uri === item.uri))
   check(missing.length === 0, `every exported Space is being verified${missing.length ? ` (not named on this run: ${missing.map(item => item.uri).join(', ')}; repeat --space)` : ''}`)
   for (const space of config.spaces) {
     const dir = exportedSpaceDir(config, space)
-    for (const [collection, list] of Object.entries(readJson(path.join(dir, 'records.json')))) {
+    for (const [collection, list] of Object.entries(readRecords(path.join(dir, 'records.json')))) {
       for (const record of list) {
         const got = await xrpcGet(config.dest, 'com.atproto.space.getRecord', { space: space.uri, repo: config.did, collection, rkey: rkeyOf(record) }, { token: destToken }).catch(() => null)
         check(got !== null && sameRecords(got.value, record.value), `${collection}/${rkeyOf(record)} is identical to the source`)
       }
     }
     const blobs = readJson(path.join(dir, 'blobs.json'))
-    const exportedRecords = readJson(path.join(dir, 'records.json'))
+    const exportedRecords = readRecords(path.join(dir, 'records.json'))
     const total = Object.values(exportedRecords).reduce((sum, list) => sum + list.length, 0)
     const entry = manifest.spaces.find(item => item.uri === space.uri)
     check(total > 0, `${space.uri}: the export holds at least one record (a move of nothing is not verified)`)

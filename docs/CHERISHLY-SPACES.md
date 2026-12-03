@@ -1,7 +1,7 @@
 # Cherishly and Open Dating Protocol
 
 Cherishly is the first client of the ODP dating Space. The live Space is
-`at://did:plc:d3dxmnets3bsqzyrkuja6alw/space/com.opendatingprotocol.datingSpace/main`
+`at:space/did:plc:d3dxmnets3bsqzyrkuja6alw/com.opendatingprotocol.datingSpace/main`
 at `https://pds.opendatingprotocol.com`. Its authority account is
 `authority.pds.opendatingprotocol.com`; its policy is a private memberspace.
 Profiles and listings belong to each writer's AT account and may live on another
@@ -72,7 +72,7 @@ another independent host to install an ODP-specific PDS image.
 ## Owner Spaces and app sharing
 
 The owner-held profile and listing live at
-`at://{ownerDid}/space/com.opendatingprotocol.datingSpace/profile`. The Space starts
+`at:space/{ownerDid}/com.opendatingprotocol.datingSpace/profile`. The Space starts
 with the originating app as its only allowed app. The owner can keep that setting, enable
 selected apps, or opt into all connected apps. Only approved, registered clients appear
 in the available-app list. `GET /v1/config` advertises the home's default `homeAppId`;
@@ -117,7 +117,7 @@ intimate record. The ordinary profile and its directory entry carry no intimate
 tags, audience settings, or links to these private Spaces.
 
 The app stores each revision at a fresh
-`at://{personDid}/space/com.opendatingprotocol.intimateSpace/intimate-{32-lowercase-hex}`.
+`at:space/{personDid}/com.opendatingprotocol.intimateSpace/intimate-{32-lowercase-hex}`.
 For `nobody`, use an owner-only `com.atproto.personalspace.policy`. A shared
 revision uses `com.atproto.managedspace.policy` with `managingApp` set to the
 `intimateManagingApp` value from `/v1/config`. In production this is
