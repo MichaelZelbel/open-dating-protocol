@@ -182,6 +182,7 @@ export function buildConfig(options, env = process.env) {
     convertAlphaContent: Boolean(options.convertAlphaContent),
     keepRotationKeys: options.keepRotationKey ?? [],
     keepAllowedApps: Boolean(options.keepAllowedApps),
+    allowEmptySpace: Boolean(options.allowEmptySpace),
     readmitMembers: Boolean(options.readmitMembers),
     serviceAuthTtl: options.serviceAuthTtl ? Number(options.serviceAuthTtl) : undefined,
     recoveryKeyType: options.recoveryKeyType ?? 'k256',
@@ -581,7 +582,7 @@ export async function verify(config) {
     const exportedRecords = readRecords(path.join(dir, 'records.json'))
     const total = Object.values(exportedRecords).reduce((sum, list) => sum + list.length, 0)
     const entry = manifest.spaces.find(item => item.uri === space.uri)
-    check(total > 0, `${space.uri}: the export holds at least one record (a move of nothing is not verified)`)
+    check(total > 0 || config.allowEmptySpace, `${space.uri}: the export holds at least one record (a move of nothing is not verified; --allow-empty-space for a Space that is meant to hold none, such as an authority's member-only Space)`)
     check(entry !== undefined && Object.entries(entry.records).every(([name, count]) => exportedRecords[name]?.length === count) && entry.blobs === blobs.length,
       `${space.uri}: the export on disk matches what was read from the source`)
     for (const blob of blobs) {

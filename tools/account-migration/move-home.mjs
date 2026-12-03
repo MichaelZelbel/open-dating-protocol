@@ -25,7 +25,8 @@ plan.json: { "source": URL, "dest": URL, "plcUrl": URL, "exportRoot": DIR, "cred
   "options": { "sourceAlpha": bool, "convertAlphaContent": bool, "acceptStateLoss": bool, "readmitMembers": bool,
                "keepAllowedApps": bool, "serviceAuthTtl": seconds, "allowInsecure": bool },
   "accounts": [ { "name": "michael", "did": "did:plc:...", "spaces": ["at:space/did:plc:.../TYPE/KEY"],
-                  "keepRotationKeys": ["did:key:..."], "recoveryKeyType": "k256|p256" } ] }
+                  "keepRotationKeys": ["did:key:..."], "recoveryKeyType": "k256|p256",
+                  "allowEmptySpace": true (only for a Space meant to hold no record) } ] }
 Each account has <credentialsDir>/<name>.json: { "sourcePassword": "...", "destPassword": "...", "recoveryKeyHex": "64 hex" }.
 The destination's admin password for the one-use invites is read from ODP_MOVE_DEST_ADMIN_PASSWORD.
 `
@@ -45,7 +46,7 @@ function accountConfig(account, invite) {
     space: account.spaces, keepRotationKey: account.keepRotationKeys ?? [], recoveryKeyType: account.recoveryKeyType ?? 'k256',
     allowInsecure: options.allowInsecure, sourceAlpha: options.sourceAlpha, convertAlphaContent: options.convertAlphaContent,
     acceptAlphaContent: options.acceptAlphaContent, acceptStateLoss: options.acceptStateLoss, readmitMembers: options.readmitMembers,
-    keepAllowedApps: options.keepAllowedApps, serviceAuthTtl: options.serviceAuthTtl, log: log(account.name),
+    keepAllowedApps: options.keepAllowedApps, allowEmptySpace: account.allowEmptySpace, serviceAuthTtl: options.serviceAuthTtl, log: log(account.name),
   }, {
     ODP_MIGRATE_SOURCE_PASSWORD: credentials.sourcePassword, ODP_MIGRATE_DEST_PASSWORD: credentials.destPassword,
     ODP_MIGRATE_RECOVERY_KEY: credentials.recoveryKeyHex, ODP_MIGRATE_INVITE_CODE: invite,

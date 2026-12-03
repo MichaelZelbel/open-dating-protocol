@@ -37,6 +37,7 @@ Options
   --accept-state-loss        continue although the Space has a member list or other writers that cannot be moved
   --keep-allowed-apps        the destination answers at the same address as the source (a move onto the same hostname): copy each
                              Space policy's app list unchanged instead of naming the apps again
+  --allow-empty-space        verify accepts a Space whose export holds no record (an authority's member-only Space); without it an empty move fails
   --readmit-members          with --source-alpha: put the member list the export kept (members.json) back on the destination Space
   --service-auth-ttl SECONDS export also asks the source for the permission to create the account on the destination and saves it
                              (service-auth.json), so create-account no longer needs the source to answer. Needed when the
@@ -59,7 +60,7 @@ const { values, positionals } = parseArgs({
     handle: { type: 'string' }, email: { type: 'string' }, 'plc-url': { type: 'string' },
     space: { type: 'string', multiple: true }, collection: { type: 'string', multiple: true },
     'allowed-app': { type: 'string', multiple: true }, 'recovery-key-type': { type: 'string' },
-    'state-file': { type: 'string' }, 'source-alpha': { type: 'boolean' }, 'accept-alpha-content': { type: 'boolean' }, 'convert-alpha-content': { type: 'boolean' }, 'allow-insecure': { type: 'boolean' }, 'accept-state-loss': { type: 'boolean' }, 'keep-rotation-key': { type: 'string', multiple: true }, 'keep-allowed-apps': { type: 'boolean' }, 'readmit-members': { type: 'boolean' }, 'service-auth-ttl': { type: 'string' }, help: { type: 'boolean' },
+    'state-file': { type: 'string' }, 'source-alpha': { type: 'boolean' }, 'accept-alpha-content': { type: 'boolean' }, 'convert-alpha-content': { type: 'boolean' }, 'allow-insecure': { type: 'boolean' }, 'accept-state-loss': { type: 'boolean' }, 'keep-rotation-key': { type: 'string', multiple: true }, 'keep-allowed-apps': { type: 'boolean' }, 'readmit-members': { type: 'boolean' }, 'allow-empty-space': { type: 'boolean' }, 'service-auth-ttl': { type: 'string' }, help: { type: 'boolean' },
   },
 })
 const command = positionals[0]
@@ -71,7 +72,7 @@ try {
     email: values.email, plcUrl: values['plc-url'], space: values.space, collection: values.collection,
     allowedApp: values['allowed-app'], recoveryKeyType: values['recovery-key-type'], stateFile: values['state-file'],
     allowInsecure: values['allow-insecure'], sourceAlpha: values['source-alpha'], acceptAlphaContent: values['accept-alpha-content'], convertAlphaContent: values['convert-alpha-content'], acceptStateLoss: values['accept-state-loss'], keepRotationKey: values['keep-rotation-key'],
-    keepAllowedApps: values['keep-allowed-apps'], readmitMembers: values['readmit-members'], serviceAuthTtl: values['service-auth-ttl'],
+    keepAllowedApps: values['keep-allowed-apps'], allowEmptySpace: values['allow-empty-space'], readmitMembers: values['readmit-members'], serviceAuthTtl: values['service-auth-ttl'],
   })
   if (command === 'plan') console.log(plan(config))
   else if (command === 'run') await runAll(config)

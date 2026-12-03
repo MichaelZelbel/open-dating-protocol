@@ -168,7 +168,7 @@ if (mode === 'replay') {
     spaces = spaces.map(uri => uri.replace(/^at:\/\/([^/]+)\/space\/(.+)$/, 'at:space/$1/$2')).filter(uri => uri.startsWith(`at:space/${repo.did}/`))
     if (!spaces.length) spaces = [`at:space/${repo.did}/com.opendatingprotocol.datingSpace/${repo.did === spaceConfig.authorityDid ? 'main' : 'profile'}`]
     fs.writeFileSync(`${work}/plan/credentials/${name}.json`, JSON.stringify({ sourcePassword: password, destPassword: password, recoveryKeyHex }), { mode: 0o600 })
-    accounts.push({ name, did: repo.did, handle, spaces, keepRotationKeys: keep, recoveryKeyType })
+    accounts.push({ name, did: repo.did, handle, spaces, keepRotationKeys: keep, recoveryKeyType, allowEmptySpace: repo.did === spaceConfig.authorityDid || name.startsWith('c-') })
     say(`${name} (${repo.did}): ${spaces.length} Space(s), rotation keys ${data.rotationKeys.length}, signing with key ...${signer.did().slice(-8)}, keeping ${keep.length}${note}`)
   }
   fs.writeFileSync(`${work}/plan/before-plc.json`, JSON.stringify(before))
