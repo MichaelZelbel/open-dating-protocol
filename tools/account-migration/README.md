@@ -53,8 +53,9 @@ Each step can also be run alone, and a step can be repeated after an interruptio
   word `space` after the authority; the tool then asks that home in its own form and reads every answer
   (and an export made from an alpha home) as a beta address. It converts only the addresses of Spaces and of
   records in them (the `uri` fields); a record's own content is copied and verified byte for byte, so a
-  listing that holds an alpha-form address inside its `profile` field keeps it, and that value has to be
-  rewritten by the app that owns the record.
+  listing that holds an alpha-form address inside its `profile` field would keep it. The export therefore
+  refuses such a record; fix it at the source, or pass `--accept-alpha-content` to migrate it unchanged and
+  have the app that owns the record rewrite the value afterwards.
 - `--plc-url`: the identity directory. It defaults to the public one. Any test must pass a private one.
 - `--recovery-key-type k256|p256`.
 

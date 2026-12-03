@@ -74,6 +74,12 @@ class SpacesMigrationStatusTests(unittest.TestCase):
         self.assertIn('PDS_SPACES_MIGRATION=enabled', (SELF_HOST / 'install.sh').read_text())
         self.assertIn("'PDS_SPACES_MIGRATION':'enabled'", (SELF_HOST / 'install-home.sh').read_text())
 
+    def test_resuming_an_older_home_rebuilds_the_image_and_enables_the_migration(self):
+        text = (SELF_HOST / 'install.sh').read_text()
+        resume = text.split("if [[ \"$resume\" == 'true' ]]; then", 1)[1].split(chr(10) + 'else' + chr(10), 1)[0]
+        for needle in ('pds-patched/build.sh', 'compose.yaml', 'PDS_IMAGE=', 'PDS_SPACES_MIGRATION=enabled'):
+            self.assertIn(needle, resume, needle)
+
 
 @unittest.skipUnless(shutil.which('bash') and shutil.which('flock'), 'needs bash and flock')
 class HealthScriptTests(unittest.TestCase):

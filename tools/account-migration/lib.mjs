@@ -164,6 +164,7 @@ export function buildConfig(options, env = process.env) {
     allowedApps,
     acceptStateLoss: Boolean(options.acceptStateLoss),
     sourceAlpha: Boolean(options.sourceAlpha),
+    acceptAlphaContent: Boolean(options.acceptAlphaContent),
     keepRotationKeys: options.keepRotationKey ?? [],
     recoveryKeyType: options.recoveryKeyType ?? 'k256',
     sourceIdentifier: env.ODP_MIGRATE_SOURCE_IDENTIFIER || did,
@@ -220,6 +221,20 @@ async function refuseUnmovableSpaceState(bytes, config, space) {
   }
 }
 
+/**
+ * Only each record's own address is converted. A record whose content points at a Space in the alpha form
+ * (a listing's profile field, for example) would arrive on the beta with an address that no longer resolves,
+ * and changing the content would change the record, so stop rather than migrate it silently.
+ */
+export function refuseAlphaAddressesInContent(records, config, space) {
+  if (!config.sourceAlpha || config.acceptAlphaContent) return
+  const alphaInside = /at:\/\/did:[a-z]+:[^/\s"]+\/space\//
+  const found = Object.values(records).flat().filter(record => alphaInside.test(JSON.stringify(record.value ?? record)))
+  if (found.length) {
+    throw new Error(`${found.length} record(s) in ${space.uri} hold a Spaces alpha address inside their content, which this tool does not rewrite. Fix them at the source, or pass --accept-alpha-content to migrate them as they are and repair the addresses afterwards.`)
+  }
+}
+
 /** 1. Read everything from the source home while the account is still active there. */
 export async function exportAccount(config) {
   const { log } = config
@@ -256,6 +271,7 @@ export async function exportAccount(config) {
         records[collection].push(...page.records.map(withBetaUri))
       }
     }
+    refuseAlphaAddressesInContent(records, config, space)
     write(path.join(dir, 'records.json'), JSON.stringify(records, null, 1))
     const counts = Object.entries(records).map(([name, list]) => `${list.length} ${name.split('.').pop()}`).join(', ')
     log(`exported ${space.uri}: ${counts}, ${blobs.length} blob(s)`)

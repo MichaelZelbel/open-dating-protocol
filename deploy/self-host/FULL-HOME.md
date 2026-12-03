@@ -2,7 +2,7 @@
 
 For people who want to run their own node. You need a **fresh server running Ubuntu 24.04** (the installer also has a Debian 12 path, but only Ubuntu 24.04 has been run end to end), a domain you control, a mail account for sending, and the dating app whose adult check your home will trust. You do not install anything else first: the command below installs Docker, Node 24, Caddy and every other tool it needs, then the home itself.
 
-It installs one pinned AT Protocol PDS on the Spaces public beta, a private ODP dating Space authority, a neutral invite/admission/change-feed service, an HTTPS proxy with account-handle certificates, 16 MiB private media, five-minute health checks and automatic restarts, daily consistent local backups, and an optional command for ten fictional example identities. It does not create a second independent home or an off-host backup destination. The pinned Spaces implementation is alpha and its eventual beta migration still needs testing.
+It installs one pinned AT Protocol PDS on the Spaces public beta, a private ODP dating Space authority, a neutral invite/admission/change-feed service, an HTTPS proxy with account-handle certificates, 16 MiB private media, five-minute health checks and automatic restarts, daily consistent local backups, and an optional command for ten fictional example identities. It does not create a second independent home or an off-host backup destination. The pinned Spaces implementation is the public beta: Bluesky has set no date for leaving the beta, and the data in a space is access-controlled, not end-to-end encrypted.
 
 ## The path: server, DNS, one command, answers
 

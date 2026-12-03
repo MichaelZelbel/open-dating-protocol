@@ -59,6 +59,19 @@ if [[ "$resume" == 'true' ]]; then
     echo 'No complete first-install configuration exists to resume.' >&2
     exit 1
   fi
+  # A home installed before the Spaces beta still has the alpha image and the old compose file: bring both
+  # up to the beta, and make sure the background Spaces migration is switched on (an existing value is kept).
+  echo 'Building the patched Spaces beta PDS image.'
+  IMAGE="$(bash "$SOURCE/../pds-patched/build.sh")"
+  install -m 0644 "$SOURCE/compose.yaml" "$BASE/compose.yaml"
+  if grep -q '^PDS_IMAGE=' "$CONFIG/deploy.env"; then
+    sed -i "s|^PDS_IMAGE=.*|PDS_IMAGE=$IMAGE|" "$CONFIG/deploy.env"
+  else
+    printf 'PDS_IMAGE=%s
+' "$IMAGE" >>"$CONFIG/deploy.env"
+  fi
+  grep -q '^PDS_SPACES_MIGRATION=' "$CONFIG/pds.env" || printf 'PDS_SPACES_MIGRATION=enabled
+' >>"$CONFIG/pds.env"
 else
   [[ "$hostname" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || { echo 'Use a full domain name for --hostname.' >&2; exit 2; }
   [[ "$contact" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || { echo 'Use an email address for --contact.' >&2; exit 2; }

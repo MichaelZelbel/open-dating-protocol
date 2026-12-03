@@ -2,7 +2,7 @@
 
 A **standby home** is a second Open Dating Protocol home that keeps a live copy of a member's dating profile and can take the account over if the member's primary home disappears. The member never does or chooses anything for Open Dating: the dating app that manages the member's account does every step on the member's behalf with keys it already holds.
 
-Status: built and proven in the isolated lab only (private PLC, fictional accounts, see [the proof](#what-was-proven-in-the-lab)). Spaces is now a public beta and the lab results below come from the alpha; see [What is likely to change](#what-is-likely-to-change).
+Status: built and proven in the isolated lab only (private PLC, fictional accounts, see [the proof](#what-was-proven-in-the-lab)). Spaces is now a public beta and the standby lab passes on the beta image (3 December 2026); some behaviours listed below were first measured on the alpha, see [What is likely to change](#what-is-likely-to-change).
 
 ## The idea in one paragraph
 
@@ -212,7 +212,7 @@ Every other app finds the profile by resolving the DID: the PLC entry now names 
 
 ## What is likely to change
 
-The lab results below were measured on the Spaces alpha. The beta (live since 1 December 2026) may change any of these, and the lab must be re-run against the beta before the feature is used for real members:
+These behaviours were first measured on the Spaces alpha. The standby lab has since passed on the beta (live since 1 December 2026), but it has not been shown which of them the beta still has, so re-check each against the beta before the feature is used for real members:
 
 * `getLatestCommit` and record reads require a MAC (`Accept-Signature`); the credential and attestation format may change.
 * The alpha refuses `createSpace`, blob use and record writes on a deactivated account, and collects blobs no record references. Takeover is ordered around both.
