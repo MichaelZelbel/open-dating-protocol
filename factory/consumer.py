@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import calendar
 import contextlib
+import fnmatch
 import json
 import os
 import platform
@@ -20,6 +21,12 @@ ENTRY = "packages/cli/src/cli.ts"
 SCHEDULE = ".factory/schedule.json"
 TRIGGER = ".factory/trigger.json"
 PAUSE = ".factory/PAUSE"
+# Hidden scenarios run ONCE PER RELEASE CANDIDATE, never per lap and never twice on one commit.
+# Laps never get the holdout input; the manager gets holdout_run (a commit to run once, or none).
+HOLDOUT_RUNS = ".factory/holdout-runs.json"
+HOLDOUT_REQUEST = ".factory/holdout-request.json"
+DEFAULT_RELEASE_TAGS = ["candidate/*", "v[0-9]*"]
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
 # The shared workflows that carry a merge gate, and the merge policy keys each one accepts.
 MERGING_WORKFLOWS = {"archon-merge-queue": ("required_checks", "protected_paths"),
                      "archon-loop": ("protected_paths",)}
@@ -290,10 +297,184 @@ def harness_inputs(root: Path, name: str) -> dict:
 
 
 def workflow_defaults(root: Path, name: str) -> dict:
-    return {**MANIFEST.get("default_inputs", {}).get(name, {}), **harness_inputs(root, name)}
+    values = {**MANIFEST.get("default_inputs", {}).get(name, {}), **harness_inputs(root, name)}
+    if name == "archon-loop":
+        values.pop("holdout", None)
+    return values
+
+
+def strip_inputs(args: list[str], keys: set[str]) -> tuple[list[str], dict]:
+    """Remove `--input key=value` / `--input=key=value` for the named keys from the options part
+    of a run's arguments (never from message text after `--`). -> (args, removed values)."""
+    end = args.index("--") if "--" in args else len(args)
+    kept, removed, index = [], {}, 0
+    while index < len(args):
+        arg = args[index]
+        if index < end:
+            if arg == "--input" and index + 1 < end and args[index + 1].split("=", 1)[0] in keys:
+                key, _, value = args[index + 1].partition("=")
+                removed[key] = value
+                index += 2
+                continue
+            if arg.startswith("--input=") and arg.removeprefix("--input=").split("=", 1)[0] in keys:
+                key, _, value = arg.removeprefix("--input=").partition("=")
+                removed[key] = value
+                index += 1
+                continue
+        kept.append(arg)
+        index += 1
+    return kept, removed
+
+
+def read_json(path: Path, default):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def keep_local(root: Path, *names: str) -> None:
+    """Machine-local state must never be committed by a lap: list it in the repository's own
+    info/exclude (shared by every worktree), so no project's .gitignore has to know it."""
+    with contextlib.suppress(ValueError, OSError, subprocess.SubprocessError):
+        common = (root / checked(["git", "rev-parse", "--git-common-dir"], root).strip()).resolve()
+        exclude = common / "info/exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        have = exclude.read_text(encoding="utf-8").splitlines() if exclude.is_file() else []
+        missing = [name for name in names if name not in have]
+        if missing:
+            exclude.write_text("\n".join([*have, *missing]) + "\n", encoding="utf-8")
+
+
+def release_candidate(root: Path) -> tuple[str, str] | None:
+    """The newest release tag (by creator date) matching schedule.json release_tags -> (sha, tag)."""
+    schedule_data = read_json(shared_root(root) / SCHEDULE, {})
+    patterns = schedule_data.get("release_tags", DEFAULT_RELEASE_TAGS)
+    if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
+        patterns = DEFAULT_RELEASE_TAGS
+    with contextlib.suppress(ValueError, OSError, subprocess.SubprocessError):
+        execute(["git", "fetch", "--tags", "--quiet"], root, timeout=60)
+    try:
+        tags = checked(["git", "for-each-ref", "--sort=-version:refname", "--sort=-creatordate", "--format=%(refname:short)",
+                        "refs/tags"], root).split()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None
+    for tag in tags:
+        if any(fnmatch.fnmatchcase(tag, pattern) for pattern in patterns):
+            try:
+                return checked(["git", "rev-parse", "--verify", f"{tag}^{{commit}}"], root).strip(), tag
+            except (ValueError, OSError, subprocess.SubprocessError):
+                continue
+    return None
+
+
+def holdout_ledger(root: Path) -> dict:
+    """The commits already handed to a manager. First use seeds it with the current newest
+    candidate as 'seeded at install, not run', so installing never starts a burst of runs."""
+    path = shared_root(root) / HOLDOUT_RUNS
+    if path.is_file():
+        ledger = read_json(path, {})
+        if isinstance(ledger.get("runs"), list):
+            return ledger
+    ledger = {"runs": []}
+    candidate = release_candidate(root)
+    if candidate:
+        ledger["runs"].append({"sha": candidate[0], "ref": candidate[1], "state": "seeded at install, not run",
+                               "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+    return ledger
+
+
+def holdout_decision(root: Path, requested: str | None = None, *, record: bool = True) -> str:
+    """One decision at a time: two launches at once cannot both be handed the same commit."""
+    for _ in range(150):
+        with single_flight(shared_root(root) / ".factory/holdout.lock") as held:
+            if held:
+                return decide_holdout_run(root, requested, record=record)
+        time.sleep(0.1)
+    raise ValueError("Another launch is still deciding holdout_run; try again")
+
+
+def decide_holdout_run(root: Path, requested: str | None, *, record: bool) -> str:
+    """holdout_run for one manager pass: a full commit SHA to run every hidden scenario on once,
+    or 'none'. A commit already in the ledger is never handed again, whoever asks for it."""
+    ledger = holdout_ledger(root)
+    done = {entry.get("sha") for entry in ledger["runs"]}
+    if requested is not None and requested.strip().lower() == "none":
+        return "none"
+    pending = None
+    if requested is not None:
+        if not FULL_SHA.fullmatch(requested.strip().lower()):
+            raise ValueError("holdout_run must be a full 40-character commit SHA or none")
+        if execute(["git", "cat-file", "-e", f"{requested.strip().lower()}^{{commit}}"], root).returncode:
+            raise ValueError("holdout_run names a commit this repository does not have")
+        pending = (requested.strip().lower(), "caller")
+    else:
+        asked = read_json(shared_root(root) / HOLDOUT_REQUEST, {}).get("sha")
+        if isinstance(asked, str) and asked not in done:
+            pending = (asked, "requested")
+        else:
+            found = release_candidate(root)
+            if found:
+                pending = found
+    if pending is None or pending[0] in done:
+        return "none"
+    if record:
+        ledger["runs"].append({"sha": pending[0], "ref": pending[1], "state": "handed to a manager",
+                               "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
+        (shared_root(root) / HOLDOUT_RUNS).write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+    return pending[0]
+
+
+def clean_trigger(root: Path, path: Path) -> None:
+    """A trigger baked before this rule (or edited by hand) must not start a lap with the holdout
+    input; a scheduled manager gets this tick's holdout_run. Rewrites the file when it changes."""
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+        launch = config["binding"]["launch"]
+        inputs = launch["inputs"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    before = json.dumps(inputs, sort_keys=True)
+    if launch.get("workflowName") == "archon-loop":
+        inputs.pop("holdout", None)
+    elif launch.get("workflowName") == "archon-manager":
+        inputs["holdout_run"] = holdout_decision(root)
+    if json.dumps(inputs, sort_keys=True) != before:
+        path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+
+
+def holdouts(root: Path, args: list[str]) -> int:
+    action = args[0] if args else ""
+    if action == "request" and len(args) == 2:
+        sha = checked(["git", "rev-parse", "--verify", f"{args[1]}^{{commit}}"], root).strip()
+        path = shared_root(root) / HOLDOUT_REQUEST
+        path.parent.mkdir(parents=True, exist_ok=True)
+        keep_local(root, HOLDOUT_RUNS, HOLDOUT_REQUEST, ".factory/holdout.lock")
+        path.write_text(json.dumps({"sha": sha, "ref": args[1], "at": time.strftime("%Y-%m-%dT%H:%M:%S")},
+                                   indent=2) + "\n", encoding="utf-8")
+        print(f"Hidden scenarios will run once on {sha} at the next manager pass (never twice on one commit).")
+        return 0
+    if action == "status" and len(args) == 1:
+        ledger = holdout_ledger(root)
+        print(json.dumps({"next_pass_would_run": holdout_decision(root, record=False),
+                          "ledger": ledger["runs"]}, indent=2))
+        return 0
+    raise ValueError("Usage: factory holdouts request <ref> | status")
 
 
 def with_default_inputs(name: str, args: list[str], options: list[str], root: Path) -> list[str]:
+    # A lap never gets the holdout input, whatever supplies it. The manager gets holdout_run.
+    requested = None
+    if name == "archon-loop":
+        args, _ = strip_inputs(args, {"holdout"})
+        options = args[:args.index("--")] if "--" in args else args[:]
+    elif name == "archon-manager":
+        args, removed = strip_inputs(args, {"holdout_run"})
+        options = args[:args.index("--")] if "--" in args else args[:]
+        requested = removed.get("holdout_run")
     supplied = set()
     for index, arg in enumerate(options):
         if arg == "--input" and index + 1 < len(options):
@@ -301,6 +482,8 @@ def with_default_inputs(name: str, args: list[str], options: list[str], root: Pa
         elif arg.startswith("--input="):
             supplied.add(arg.removeprefix("--input=").split("=", 1)[0])
     defaults = workflow_defaults(root, name)
+    if name == "archon-manager":
+        defaults = {**defaults, "holdout_run": holdout_decision(root, requested)}
     injected = [item for key, value in defaults.items() if key not in supplied
                 for item in ("--input", f"{key}={value}")]
     return [args[0], *injected, *args[1:]]
@@ -330,6 +513,8 @@ def invoke(root: Path, action: str, args: list[str]) -> int:
             raise ValueError("--runtime-host requires a configuration path")
     if action == "schedule":
         return schedule(root, args)
+    if action == "holdouts":
+        return holdouts(root, args)
     if action not in {"run", "list", "get", "status", "runs", "abandon", "approve", "reject", "respond",
                       "cancel", "resume", "doctor", "halt", "unhalt", "pause", "unpause"}:
         raise ValueError(f"Unknown command '{action}'. Run factory --help for the commands.")
@@ -385,6 +570,8 @@ def invoke(root: Path, action: str, args: list[str]) -> int:
         validate(settings, source, name)
         options = args[:args.index("--")] if "--" in args else args
         resuming = any(arg.split("=", 1)[0] == "--resume" for arg in options)
+        if resuming and name == "archon-loop":
+            args, _ = strip_inputs(args, {"holdout"})  # a lap never gets the holdout, resumed or not
         if not resuming:
             native += ["--workflow-source", str(source)]
             args = with_default_inputs(name, args, options, root)
@@ -457,6 +644,8 @@ def trigger_config(root: Path, settings: dict, source: Path, interval: int) -> d
             raise ValueError("Invalid scheduled workflow input name")
     values = {**workflow_defaults(root, workflow),
               **{k: v if isinstance(v, str) else json.dumps(v) for k, v in inputs.items()}}
+    if workflow == "archon-loop":
+        values.pop("holdout", None)
     parallel = schedule_data.get("parallel", 1)
     if not isinstance(parallel, int) or isinstance(parallel, bool) or not 1 <= parallel <= 8:
         raise ValueError("schedule.json parallel must be a whole number of laps from 1 to 8")
@@ -788,6 +977,7 @@ def schedule(root: Path, args: list[str]) -> int:
     native = cli(settings, source)
     if action == "install":
         config = trigger_config(root, settings, source, interval)
+        holdout_ledger(root)  # first install seeds the ledger: no burst of hidden-scenario runs
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         plan = timer_commands(root, interval)
@@ -840,6 +1030,7 @@ def schedule(root: Path, args: list[str]) -> int:
                     if not held:
                         write("Another tick is still launching; this one skips the launch.\n")
                     elif launch_decision(root, settings, source, write):
+                        clean_trigger(root, config_path)
                         fired = execute([*native, "trigger", "fire", "--config", str(config_path)], root,
                                         capture=False, timeout=None, output=log).returncode
             if log:
