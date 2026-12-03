@@ -76,7 +76,7 @@ cp "$secrets"/*.json "$work/secrets/"
 chown -R 1000:1000 "$work/alpha-data" "$work/beta-data"
 
 # Settings: the restored ones, without outbound mail; the beta gets its own fresh secrets and rotation key.
-grep -v -E '^(PDS_EMAIL_SMTP_URL|PDS_DID_PLC_URL|PDS_CRAWLERS)=' "$work/config/pds.env" >"$work/alpha.env"
+grep -v -E '^(PDS_EMAIL_SMTP_URL|PDS_EMAIL_FROM_ADDRESS|PDS_DID_PLC_URL|PDS_CRAWLERS)=' "$work/config/pds.env" >"$work/alpha.env"
 { grep -v -E '^(PDS_JWT_SECRET|PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX|PDS_SPACES_MIGRATION)=' "$work/alpha.env"
   echo "PDS_JWT_SECRET=$(openssl rand -hex 32)"
   echo "PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX=$(openssl rand -hex 32)"
