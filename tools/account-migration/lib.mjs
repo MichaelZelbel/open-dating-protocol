@@ -381,6 +381,8 @@ export async function importSpaces(config) {
   for (const space of config.spaces) {
     const dir = exportedSpaceDir(config, space)
     const exported = readJson(path.join(dir, 'policy.json'))
+    // An export made earlier (or by an older tool) has not been through the export-time check.
+    refuseAlphaAddressesInContent(readRecords(path.join(dir, 'records.json')), { ...config, sourceAlpha: true }, space)
     const policy = destinationPolicy(exported.policy, config.allowedApps)
     try {
       await xrpcPost(config.dest, 'com.atproto.space.createSpace', { spaceType: space.type, skey: space.skey, policy }, { token: destToken })
