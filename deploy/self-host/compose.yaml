@@ -2,6 +2,8 @@ name: open-dating-protocol-pds
 services:
   pds:
     container_name: odp-pds
+    # The stock beta image runs as root; the data directory is owned by 1000:1000 (install.sh), as it was under the alpha image.
+    user: "1000:1000"
     image: ${PDS_IMAGE:?Set the locally built image tag}
     env_file:
       - ${PDS_ENV_FILE:?Set the private PDS environment file}
