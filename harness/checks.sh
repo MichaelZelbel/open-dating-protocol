@@ -45,6 +45,7 @@ static() {
   bash -n deploy/self-host/install-home.sh deploy/self-host/check-home-port.sh deploy/self-host/authority-health-generic.sh
   bash -n deploy/self-host/install-authority.sh deploy/self-host/install-production-authority.sh
   bash -n deploy/self-host/install-prerequisites.sh
+  bash -n demo/live-move-rehearsal.sh
   bash deploy/self-host/install-prerequisites.sh --help | grep -q 'Docker Engine'
   bash deploy/self-host/install-home.sh --help | grep -q 'one trusted app'
   python3 -m py_compile deploy/self-host/home-preflight.py deploy/self-host/make-recovery-key.py
@@ -75,7 +76,7 @@ static() {
   python3 tests/check-space-lexicon.py
   for file in deploy/standby-service/*.mjs demo/standby-home.mjs; do node --check "$file"; done
   bash -n demo/standby-run.sh
-  for file in tools/account-migration/*.mjs demo/migration-lab.mjs demo/alpha-swap.mjs; do node --check "$file"; done
+  for file in tools/account-migration/*.mjs demo/migration-lab.mjs demo/alpha-swap.mjs demo/live-move-rehearsal.mjs; do node --check "$file"; done
   bash -n demo/migration-run.sh
   bash -n demo/alpha-swap-run.sh
   (cd deploy/authority-service && npm ci --omit=dev --ignore-scripts)
