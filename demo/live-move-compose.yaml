@@ -43,7 +43,8 @@ services:
   pds-alpha:
     image: ${LM_ALPHA_IMAGE:?Run demo/live-move-rehearsal.sh}
     user: "1000:1000"
-    env_file: [${LM_WORK:?Run demo/live-move-rehearsal.sh}/alpha.env]
+    env_file:
+      - ${LM_WORK:?Run demo/live-move-rehearsal.sh}/alpha.env
     environment: *lab-env
     volumes:
       - type: bind
@@ -55,7 +56,8 @@ services:
   pds-beta:
     image: ${LM_BETA_IMAGE:?Run demo/live-move-rehearsal.sh}
     user: "1000:1000"
-    env_file: [${LM_WORK}/beta.env]
+    env_file:
+      - ${LM_WORK}/beta.env
     environment: *lab-env
     volumes:
       - type: bind
