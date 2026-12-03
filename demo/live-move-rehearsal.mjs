@@ -247,9 +247,6 @@ if (mode === 'replay') {
     const statePath = `${work}/examples/state.json`
     const state = JSON.parse(fs.readFileSync(statePath, 'utf8'))
     const oldKeys = state.accounts.map(item => item.finalDoc?.verificationMethod?.find(method => method.id.endsWith('#atproto'))?.publicKeyMultibase)
-    for (const item of state.accounts) delete item.finalDoc
-    fs.writeFileSync(statePath, JSON.stringify(state), { mode: 0o600 })
-    // Move the stale published documents out of the way: the tool publishes each first document again.
     if (!fs.existsSync('/tmp/authority-service')) {
       fs.cpSync('/code/deploy/authority-service', '/tmp/authority-service', { recursive: true, filter: file => !file.split(path.sep).includes('node_modules') })
       linkSdk('/tmp/authority-service', ['crypto', 'space'])
@@ -268,6 +265,9 @@ if (mode === 'replay') {
     fs.symlinkSync(`${work}/examples`, '/tmp/ex-data/examples')
     const home = examples.loadHome({ configDir, dataDir: '/tmp/ex-data', fixtureDir: '/code/fixtures/' })
     home.localPds = `http://${upstream}:3000`
+    // The step docs/LIVE-MOVE-TO-BETA.md gives: keep the ten identities, rewrite their saved state for the beta.
+    examples.rebaseState(home)
+    ok('examples.mjs rebase: the saved state of the ten identities rewritten for the beta Space and fixture pack')
     home.docRetry = { attempts: 3, wait: 500 }
     const result = await examples.load(home, { client: examples.createClient(home.localPds) })
     ok(`the ten did:web examples are live on the beta: ${result.created.length} accounts created, ${result.admitted.length} admitted, ${result.written} records written, ${result.blobs} blobs read back`)

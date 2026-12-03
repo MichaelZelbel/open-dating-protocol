@@ -230,6 +230,33 @@ export function loadState(home){
 }
 export function saveState(home,state){atomicJson(home.statePath,state,0o600)}
 
+/**
+ * For a home that moves to a new Spaces release on the same hostname (the alpha to the beta): keep the ten identities
+ * (their keys, passwords and handles) and make `load` build their accounts and records again. The saved state names the
+ * old Space address and fixture pack, and each published document holds the signing key the old PDS made, so the
+ * state is rewritten for this home and each document goes back to its first form, which the new PDS can verify
+ * when it creates the account. The state as it was is kept beside it.
+ */
+export function rebaseState(home){
+  if(!fs.existsSync(home.statePath))fail('There is no example state to rebase')
+  const state=JSON.parse(fs.readFileSync(home.statePath,'utf8'))
+  if(state.version!==1||state.host!==home.host||state.accounts?.length!==10)
+    fail('Existing example state does not match this home')
+  for(const [index,item] of state.accounts.entries()){
+    const expected=identity(home,EXAMPLE_IDS[index])
+    if(item.id!==expected.id||item.did!==expected.did||item.handle!==expected.handle)
+      fail('Example state identity mismatch')
+    requireExample(home,item.did)
+  }
+  const backup=`${home.statePath}.before-rebase`
+  if(!fs.existsSync(backup))atomicJson(backup,state,0o600)
+  for(const item of state.accounts)writeDoc(home,item,initialDoc(home,item),[initialDoc(home,item),item.finalDoc])
+  const next={...state,spaceUri:home.space,fixtureDigest:home.fixtureDigest,
+    accounts:state.accounts.map(({finalDoc,...rest})=>rest)}
+  saveState(home,next)
+  return {accounts:next.accounts.length,backup}
+}
+
 export function didDoc(item,verificationMethods,publicPds){
   return {'@context':DOC_CONTEXT,id:item.did,alsoKnownAs:[`at://${item.handle}`],
     verificationMethod:Object.entries(verificationMethods).sort(([a],[b])=>a.localeCompare(b)).map(([name,key])=>({
@@ -737,6 +764,7 @@ const USAGE=`Load, report or remove this ODP home's ten fictional example identi
 Usage: sudo node examples.mjs load
        sudo node examples.mjs status
        sudo node examples.mjs remove --confirm-remove-examples
+       sudo node examples.mjs rebase     (once, after the home moved to a new Spaces release on the same hostname)
 
 load    Prepares demo-01 ... demo-10 as operator-owned did:web identities on this
         home, creates their accounts, admits them to the canonical dating Space,
@@ -744,13 +772,16 @@ load    Prepares demo-01 ... demo-10 as operator-owned did:web identities on thi
         and verifies every record and blob through a Space credential.
         It makes no public PLC write and repeats without writing duplicates.
 status  Reports which of the ten exist. It writes nothing.
+rebase  Keeps the ten identities (keys, passwords, handles) but rewrites their saved state for this home's
+        Space address and fixture pack and puts each published document back to its first form, so that
+        "load" can create their accounts on the new PDS. Keeps the old state as state.json.before-rebase.
 remove  Deletes the records, membership, accounts and documents of exactly those
         ten identities and leaves every other account and record untouched.`
 
 export async function main(argv){
   const [command,...rest]=argv
   if(!command||command==='--help'||command==='-h'){console.log(USAGE);return 0}
-  if(!['load','status','remove'].includes(command)||
+  if(!['load','status','remove','rebase'].includes(command)||
      (command!=='remove'&&rest.length)||
      (command==='remove'&&(rest.length!==1||rest[0]!=='--confirm-remove-examples'))){
     console.error(USAGE)
@@ -758,6 +789,11 @@ export async function main(argv){
   }
   const home=loadHome({configDir:process.env.ODP_EXAMPLES_CONFIG_DIR,
     dataDir:process.env.ODP_EXAMPLES_DATA_DIR,fixtureDir:process.env.ODP_EXAMPLES_FIXTURE_DIR})
+  if(command==='rebase'){
+    const result=rebaseState(home)
+    console.log(`Rebased the saved state of ${result.accounts} example identities for ${home.space}; the old state is in ${result.backup}.`)
+    return 0
+  }
   if(command==='status'){
     const result=await status(home)
     if(!result.prepared){console.log(`No fictional examples are prepared for ${result.space}.`);return 0}

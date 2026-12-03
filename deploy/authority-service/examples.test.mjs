@@ -628,3 +628,35 @@ test('each example gets its own deterministic abstract image and listing key', a
   assert.equal(new Set(keys).size,10)
   assert.ok(keys.every(key=>key.length===13&&/^[234567a-z]{13}$/.test(key)))
 })
+
+test('rebase keeps the ten identities, rewrites the saved state for the new Space and fixture pack, and lets load create the accounts again', async t=>{
+  const {home,pds,dir}=await makeHome(t)
+  await examples.load(home)
+  const statePath=path.join(dir,'data','examples','state.json')
+  const loaded=JSON.parse(fs.readFileSync(statePath,'utf8'))
+  // What a restored alpha home holds: the alpha's Space address, an older fixture pack, and documents with the alpha PDS's keys.
+  const alphaState={...loaded,spaceUri:SPACE.replace(/^at:space\/([^/]+)\/(.+)$/,'at://$1/space/$2'),fixtureDigest:'0'.repeat(64)}
+  fs.writeFileSync(statePath,JSON.stringify(alphaState),{mode:0o600})
+  assert.throws(()=>examples.loadState(home),/does not match this home/)
+  const result=examples.rebaseState(home)
+  assert.equal(result.accounts,10)
+  const rebased=examples.loadState(home)
+  assert.equal(rebased.spaceUri,SPACE)
+  for(const [index,item] of rebased.accounts.entries()){
+    assert.equal(item.password,loaded.accounts[index].password)
+    assert.equal(item.initialPrivateKeyHex,loaded.accounts[index].initialPrivateKeyHex)
+    assert.equal('finalDoc' in item,false)
+    assert.deepEqual(examples.currentDoc(home,item),examples.initialDoc(home,item),'the document is back to its first form')
+  }
+  assert.deepEqual(JSON.parse(fs.readFileSync(`${statePath}.before-rebase`,'utf8')),alphaState,'the old state is kept')
+  // The new PDS has none of the accounts: a load creates them again and publishes the new keys.
+  pds.state.accounts.clear()
+  pds.state.sessions.clear()
+  pds.state.members.delete(demoDids()[0])
+  withActorDb(dir,db=>db.exec('DELETE FROM actor'))
+  const again=await examples.load(home)
+  assert.equal(again.created.length,10)
+  // A home with another name, or an identity that is not one of the ten, is refused.
+  fs.writeFileSync(statePath,JSON.stringify({...rebased,host:'other.example.org'}))
+  assert.throws(()=>examples.rebaseState(home),/does not match this home/)
+})
