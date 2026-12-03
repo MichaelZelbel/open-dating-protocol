@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import https from 'node:https'
@@ -90,13 +90,19 @@ function toolCopy() {
   }
   return target
 }
+// Asynchronous on purpose: the routing proxy runs in this process and must keep answering while the tool runs.
 function run(command, args, env = {}) {
-  const result = spawnSync(command, args, { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 600_000 })
-  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
-  return { code: result.status, output }
+  return new Promise(resolve => {
+    const child = spawn(command, args, { env: { ...process.env, ...env } })
+    let output = ''
+    child.stdout.on('data', chunk => { output += chunk })
+    child.stderr.on('data', chunk => { output += chunk })
+    const timer = setTimeout(() => child.kill(), 600_000)
+    child.on('close', code => { clearTimeout(timer); resolve({ code, output }) })
+  })
 }
-const moveHome = (command, env) => {
-  const result = run('node', [`${toolCopy()}/move-home.mjs`, command, '--plan', `${work}/plan/plan.json`], env)
+const moveHome = async (command, env) => {
+  const result = await run('node', [`${toolCopy()}/move-home.mjs`, command, '--plan', `${work}/plan/plan.json`], env)
   say(result.output.trimEnd().split('\n').map(line => `    | ${line}`).join('\n'))
   return result
 }
@@ -172,9 +178,9 @@ if (mode === 'replay') {
     accounts,
   }, null, 1), { mode: 0o600 })
   fs.writeFileSync(`${work}/plan/not-moved.json`, JSON.stringify(notMoved))
-  assert.equal(moveHome('preflight').code, 0, 'preflight failed')
+  assert.equal((await moveHome('preflight')).code, 0, 'preflight failed')
   ok('preflight: every account has a key we hold and a working login')
-  assert.equal(moveHome('export').code, 0, 'export failed')
+  assert.equal((await moveHome('export')).code, 0, 'export failed')
   ok('export: every account read from the alpha, with the permission to create it on the beta saved')
   server.close()
 } else if (mode === 'import') {
@@ -184,9 +190,9 @@ if (mode === 'replay') {
   const plan = JSON.parse(fs.readFileSync(`${work}/plan/plan.json`, 'utf8'))
   const before = JSON.parse(fs.readFileSync(`${work}/plan/before-plc.json`, 'utf8'))
   const adminEnv = { ODP_MOVE_DEST_ADMIN_PASSWORD: pdsEnv.PDS_ADMIN_PASSWORD }
-  assert.equal(moveHome('import', adminEnv).code, 0, 'import failed')
+  assert.equal((await moveHome('import', adminEnv)).code, 0, 'import failed')
   ok('import: every account created, switched, activated, filled and verified on the beta')
-  assert.equal(moveHome('readmit').code, 0, 'readmit failed')
+  assert.equal((await moveHome('readmit')).code, 0, 'readmit failed')
   ok('the members of each Space admitted again')
 
   // What each account looks like on the beta, from outside.
@@ -281,7 +287,7 @@ if (mode === 'replay') {
   const server = await startRouting()
   const plan = JSON.parse(fs.readFileSync(`${work}/plan/plan.json`, 'utf8'))
   const before = JSON.parse(fs.readFileSync(`${work}/plan/before-plc.json`, 'utf8'))
-  assert.equal(moveHome('rollback').code, 0, 'rollback failed')
+  assert.equal((await moveHome('rollback')).code, 0, 'rollback failed')
   for (const account of plan.accounts) {
     const data = await json(`${PLC}/${account.did}/data`)
     assert.deepEqual(data, before[account.did], `${account.did} says again what it said before the move`)
