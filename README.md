@@ -2,18 +2,18 @@
 
 Open Dating Protocol is a draft set of shared rules for dating apps built on AT Protocol. Its aim is simple: a person's dating profile should live with their AT Protocol account, so they can use more than one dating app without starting over.
 
-**Status: live alpha deployment, 16 November 2026.** The first private dating Space and its Lexicons are published. Cherishly is the first client, not the owner of the standard. AT Protocol warns that this alpha may require a difficult migration when the beta arrives.
+**Status: draft on the AT Protocol Spaces public beta (live since 1 December 2026).** The first private dating Space and its Lexicons are published. Cherishly is the first client, not the owner of the standard. Spaces is a beta: Bluesky has announced no date for leaving it, and the data in a Space is protected by access control on the hosts that serve it, not by end-to-end encryption.
 
-The first PDS is live at `pds.opendatingprotocol.com` with Spaces alpha. Its neutral account and admission service is at `accounts.opendatingprotocol.com`. A real account has been created; the client launch and migration proof are still in progress.
+The first PDS is live at `pds.opendatingprotocol.com` on the Spaces public beta (the stock Bluesky PDS, pinned by digest, with one small patch). Its neutral account and admission service is at `accounts.opendatingprotocol.com`. Everything in this repository installs and expects the beta: a Space is addressed `at:space/{authorityDid}/{type}/{skey}`.
 
-Michael decided on 16 November 2026 to use this host for real Cherishly profiles. That decision does not remove the alpha image's migration risk. Private media is read through the authenticated Space API; the public sync blob endpoint must be denied at the HTTPS proxy because of the documented upstream leak.
+Michael decided on 16 November 2026 to use this host for real Cherishly profiles, and on 3 December 2026 to move it from the alpha to the beta. Private media is read through the authenticated Space API; the public sync blob endpoint must be denied at the HTTPS proxy because of the documented upstream leak.
 
 ## What runs where
 
 | Part | Job |
 | --- | --- |
 | Personal Data Server (PDS) | Hosts an AT Protocol account and its records. With Spaces, it can also host a space and its access rules. |
-| Spaces | Expected to hold dating data with permissioned access. Spaces is in alpha today; the public beta is scheduled for 1 December 2026. |
+| Spaces | Expected to hold dating data with permissioned access. Spaces has been in public beta since 1 December 2026. |
 | Dating client | Shows and edits profiles, follows the shared rules, and applies its own matching and safety rules. Cherishly would be one client; other apps could join. |
 
 Two independently operated PDS hosts would give people a choice of where to keep their accounts. They would not, by themselves, make two independent dating services or guarantee that every client deletes its copies of data.
@@ -31,9 +31,9 @@ Two independently operated PDS hosts would give people a choice of where to keep
 - [Standby homes](docs/STANDBY-HOME.md): a live copy of a member's profile on a second home, and takeover if the primary home is lost.
 - [Account migration](docs/ACCOUNT-MIGRATION.md): tested private Space export/import, media and user-held recovery key sequence.
 - [Upstream PDS guide](docs/HOSTING.md) and [wrapper](install/install-pds.sh): the official standard PDS installer for a fresh Linux server with free ports 80/443.
-- [Disposable Spaces alpha lab](docs/SPACES-ALPHA.md): a small local test container, separate from the durable setup.
+- [Disposable Spaces lab](docs/SPACES.md): a small local test container on the Spaces beta, separate from the durable setup.
 - [Two homes and three apps](demo/README.md) runs the fictional cross-home discovery, editing and revocation demo in an isolated Docker network.
-- [Fictional test profiles](fixtures/demo-profiles.json): ten varied accounts, profiles and listings. One optional command loads them into the [disposable lab](docs/SPACES-ALPHA.md), and another loads them into a [production home](deploy/self-host/FULL-HOME.md#optional-ten-fictional-example-identities) as ten operator-owned `did:web` identities, with no public PLC write and a cleanup command for exactly those ten.
+- [Fictional test profiles](fixtures/demo-profiles.json): ten varied accounts, profiles and listings. One optional command loads them into the [disposable lab](docs/SPACES.md), and another loads them into a [production home](deploy/self-host/FULL-HOME.md#optional-ten-fictional-example-identities) as ten operator-owned `did:web` identities, with no public PLC write and a cleanup command for exactly those ten.
 
 ## Run your own home
 
@@ -47,15 +47,15 @@ The [complete home guide](deploy/self-host/FULL-HOME.md) covers the questions, u
 
 ## Current verification limits
 
-On 16 November 2026 the production home loaded ten activated `did:web` accounts into the canonical dating Space, with twenty profile and listing records, twenty-eight PNG images, and one MP4. A second `load` created zero accounts, memberships, or records and read all twenty records and twenty-nine blobs back through a Space credential. The example identity route also served its documents after a live HTTPS service restart. The local backup restored all ten example credentials and documents, and an encrypted copy was accepted by the off-host receiver. These checks do not establish how a future Spaces beta migration will work.
+On 16 November 2026 the production home loaded ten activated `did:web` accounts into the canonical dating Space, with twenty profile and listing records, twenty-eight PNG images, and one MP4. A second `load` created zero accounts, memberships, or records and read all twenty records and twenty-nine blobs back through a Space credential. The example identity route also served its documents after a live HTTPS service restart. The local backup restored all ten example credentials and documents, and an encrypted copy was accepted by the off-host receiver. These checks ran on the Spaces alpha.
 
-The alpha Space and published Lexicons work on the live PDS. Same-DID private Space migration, including image and video, was verified across isolated PDS hosts with a private PLC and a user-held recovery key. Off-host restore and a second independent client remain unverified. The [Spaces beta notice](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta) warns that alpha installations are not smoothly migratable. Source deletion must be reflected in client indexes, but it cannot erase another party's exported copy.
+Same-DID private Space migration, including image and video, was verified across isolated PDS hosts with a private PLC and a user-held recovery key (on the alpha; the beta labs are re-run for the move). Off-host restore and a second independent client remain unverified. The [Spaces beta notice](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta) warned that alpha installations are not smoothly migratable, so the live homes are moved with the [account migration tool](tools/account-migration/README.md), not upgraded in place. Source deletion must be reflected in client indexes, but it cannot erase another party's exported copy.
 
 ## Sources
 
 - [AT Protocol self-hosting guide](https://atproto.com/guides/self-hosting)
 - [Official PDS installer and requirements](https://github.com/bluesky-social/pds)
-- [Spaces public beta announcement](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta)
+- [Spaces public beta announcement](https://atproto.com/blog/the-spaces-public-beta-is-now-live) and the [earlier beta notice](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta)
 - [AT Protocol Spaces proposal](https://github.com/bluesky-social/proposals/blob/main/0016-permissioned-data/README.md)
 
 ## License

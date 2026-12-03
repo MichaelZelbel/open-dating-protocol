@@ -1,5 +1,15 @@
 # Protocol changes
 
+## 3 December 2026
+
+- Space and Space-record addresses are written in the AT Protocol Spaces beta form, not the
+  alpha form. A Space is `at:space/{authorityDid}/{type}/{skey}`; a record in it adds
+  `/{authorDid}/{collection}/{rkey}`. The Lexicon definitions in this repository did not change; the
+  `profile` pattern in `listing.schema.json` and the examples follow the new form. A client that
+  stored alpha-form addresses converts them (the alpha put the word `space` after the authority
+  and started with `at://`; the beta starts with `at:space/` and then the authority) and must not write
+  the old form again.
+
 ## 16 November 2026, later
 
 - Profiles and listings gained an optional `example` boolean. `true` marks an

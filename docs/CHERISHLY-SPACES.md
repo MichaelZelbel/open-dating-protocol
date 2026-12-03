@@ -6,7 +6,10 @@ at `https://pds.opendatingprotocol.com`. Its authority account is
 `authority.pds.opendatingprotocol.com`; its policy is a private memberspace.
 Profiles and listings belong to each writer's AT account and may live on another
 Spaces-capable PDS. The ODP authority admits members; it does not write their
-profiles. The current PDS runs the November 2026 Spaces alpha.
+profiles. The PDS runs the AT Protocol Spaces public beta (since 1 December 2026), so
+every Space and record address here is in the beta form `at:space/{authorityDid}/{type}/{skey}`
+(a record adds `/{authorDid}/{collection}/{rkey}`). It is a beta with no announced date for leaving
+it, and a Space's data is protected by access control, not end-to-end encryption.
 
 ## Browser account and admission API
 
@@ -63,8 +66,9 @@ The profile key is `self`; each listing has a TID key. Listings may carry
 own listing URI after a failed local bind. Clients preserve unknown optional
 fields and other clients' listings.
 
-The pinned alpha PDS does not resolve third-party Lexicons for write validation;
-its built-in schema list is compiled into the image. Cherishly validates ODP
+The pinned PDS does not resolve third-party Lexicons for write validation (observed on
+the alpha; the beta lab seeds with `validate:false` the same way); its built-in schema
+list is compiled into the image. Cherishly validates ODP
 records against the published Lexicons before writing and after reading, then
 sends `validate:false` to this PDS for the custom record. This does not require
 another independent host to install an ODP-specific PDS image.
@@ -152,7 +156,8 @@ credentials. A match made solely on another app is currently outside the
 authorization service. An app's claim that two people matched is insufficient
 to grant access.
 
-The pinned alpha grants credentials lasting up to ten minutes. They remain
+The pinned PDS grants credentials lasting up to ten minutes (measured on the alpha, not
+yet re-measured on the beta). They remain
 usable until expiry unless individually revoked. A reader's old credential
 only covers its original Space URI. When changing tags or their audience, write
 a fresh revision and remove the old source record before completing the edit.
@@ -194,7 +199,7 @@ For safety, an ODP operator can run the root-only `member-policy.mjs suspend
 Space and blocks readmission. `allow-readmission` changes the block to a
 withdrawn state; the person still has to pass a trusted client eligibility
 check before membership is granted again. No public operator-suspend endpoint
-exists. Revocation blocks new Space credentials. In the pinned alpha, a
+exists. Revocation blocks new Space credentials. On the alpha, a
 credential issued before removal remains readable until its ten-minute expiry;
 the isolated lab confirmed this. Another authorized member with a still-valid
 credential could fetch a known record URI even after the writer disappeared
@@ -202,7 +207,7 @@ from `listWriters`. Client indexes must purge on the removal event, and the
 owner must delete records before withdrawing to remove source data. Do not
 promise instantaneous erasure from all readers.
 
-The pinned alpha still lets an owner write a new Space record with full PDS
+The alpha still let an owner write a new Space record with full PDS
 bearer auth after their membership has been removed. A client must not present
 withdrawal as a permanent server-side write ban. Rejoining the shared dating
 Space still requires the trusted adult admission flow.
@@ -217,9 +222,10 @@ client.
 ## Testing and current limits
 
 The isolated lab, with fictional accounts and a local PLC, is described in
-[SPACES-ALPHA.md](SPACES-ALPHA.md). Same-DID migration, private Space STAR
+[SPACES.md](SPACES.md). Same-DID migration, private Space STAR
 export/import and image/video transfer passed between two lab PDS hosts using
 the account's independent recovery key. The live PDS has local daily backups,
 but no verified off-host restore. AT Protocol's [beta notice](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta)
-warns that alpha data may not migrate smoothly to beta. Those limits prevent
+warned that alpha data may not migrate smoothly to the beta, so the live homes are moved with the
+account migration tool, not upgraded in place. Those limits prevent
 an unconditional host-failure survival or universal deletion claim today.

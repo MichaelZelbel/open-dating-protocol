@@ -38,7 +38,7 @@ function payload(part) {
   return JSON.parse(Buffer.from(part, 'base64url').toString('utf8'))
 }
 
-// The alpha PDS creates a fresh Service Auth JWT for each call. Accept the
+// The PDS creates a fresh Service Auth JWT for each call. Accept the
 // algorithms used by the AT signing keys without accepting arbitrary issuers.
 export async function verifyIntimateAccessToken(auth, ownerDid, manager, signingKey, now = Math.floor(Date.now() / 1000)) {
   const failure = () => new IntimateAccessError(401, 'Space service authentication failed')

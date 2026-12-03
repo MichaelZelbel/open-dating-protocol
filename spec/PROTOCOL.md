@@ -1,6 +1,6 @@
 # Open Dating Protocol: draft 0.4
 
-Open Dating Protocol defines records that a dating app can read from an adult's AT Protocol account. Cherishly is the first client, but the record types are not Cherishly's database. The Lexicons in `lexicons/com/opendatingprotocol/` are published under the ODP authority DID. The November 2026 Spaces alpha PDS cannot dynamically validate third-party schemas on write; clients validate locally and the PDS accepts their custom records with `validate:false`. Beta compatibility remains unverified.
+Open Dating Protocol defines records that a dating app can read from an adult's AT Protocol account. Cherishly is the first client, but the record types are not Cherishly's database. The Lexicons in `lexicons/com/opendatingprotocol/` are published under the ODP authority DID. The protocol runs on the AT Protocol Spaces public beta (since 1 December 2026), and every Space and Space-record address in this document is in the beta form `at:space/...`. The Spaces PDS used here cannot dynamically validate third-party schemas on write; clients validate locally and the PDS accepts their custom records with `validate:false`. Spaces is a beta with no announced date for leaving it, and a Space's data is protected by access control on the hosts that serve it, not by end-to-end encryption.
 
 ## What is portable
 

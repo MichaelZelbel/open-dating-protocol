@@ -18,7 +18,7 @@ Usage: bash install/install-pds.sh --check | --verify-source | --install
   --verify-source  Download and verify the official installer without running it.
   --install        Verify the installer, then run it interactively as root.
 
-This does not install Open Dating Protocol services or the Spaces alpha.
+This does not install Open Dating Protocol services or the Spaces lab.
 See docs/HOSTING.md for public IP, DNS, ports, and backup requirements.
 EOF
 }

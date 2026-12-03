@@ -49,7 +49,7 @@ class HomeProxyTests(unittest.TestCase):
             self.assertIn('root /var/lib/open-dating-protocol/examples/did', site)
             self.assertIn('header Content-Type application/did+ld+json', site)
             self.assertIn('handle @odp_example_did {', site)
-            # The alpha's unauthenticated blob endpoint stays blocked on every home.
+            # The PDS's unauthenticated blob endpoint stays blocked on every home.
             self.assertIn('@odp_public_blob path /xrpc/com.atproto.sync.getBlob', site)
             self.assertIn('handle @odp_public_blob {\n    respond "Not found" 404\n  }', site)
             self.assertIn('handle {\n    reverse_proxy 127.0.0.1:31338\n  }', site)

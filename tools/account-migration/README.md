@@ -36,7 +36,7 @@ Each step can also be run alone, and a step can be repeated after an interruptio
    key-agreement keys and the new handle replace the old ones; the recovery key stays first in the rotation list.
 4. `activate`.
 5. `import-spaces`: for each Space, create it with its policy, import its private records, then upload the
-   blobs. **This is after activation on purpose**: the alpha server refuses to create a Space on a deactivated account.
+   blobs. **This is after activation on purpose**: the alpha server refused to create a Space on a deactivated account.
 6. `verify`: every record identical to the export, every blob byte for byte, anonymous reads of a private
    blob refused, the policy as expected, the identity pointing at the destination.
 
@@ -47,8 +47,14 @@ Each step can also be run alone, and a step can be repeated after an interruptio
 
 - `--allowed-app URL` (repeat) or `--allowed-app none`. A Space policy names the apps allowed to read it by
   their address at the old home. The tool will not copy such a policy unchanged; say what the new home admits.
-- `--space AT-URI` (repeat) for Spaces other than the dating profile Space; `--collection NSID` (repeat) for
-  other record collections to verify.
+- `--space AT-URI` (repeat) for Spaces other than the dating profile Space, in the beta form
+  `at:space/DID/TYPE/KEY`; `--collection NSID` (repeat) for other record collections to verify.
+- `--source-alpha`: the source home still runs the Spaces alpha. The alpha writes a Space address with the
+  word `space` after the authority; the tool then asks that home in its own form and reads every answer
+  (and an export made from an alpha home) as a beta address. It converts only the addresses of Spaces and of
+  records in them (the `uri` fields); a record's own content is copied and verified byte for byte, so a
+  listing that holds an alpha-form address inside its `profile` field keeps it, and that value has to be
+  rewritten by the app that owns the record.
 - `--plc-url`: the identity directory. It defaults to the public one. Any test must pass a private one.
 - `--recovery-key-type k256|p256`.
 

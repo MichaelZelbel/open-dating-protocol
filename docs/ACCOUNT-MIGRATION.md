@@ -16,7 +16,7 @@ each run the account kept its DID, profile, image and MP4, the DID document chan
 new PDS and its signing/KEM keys, the destination was activated and the source deactivated.
 No synthetic public PLC identifiers were created.
 
-**The order matters on the alpha server.** A deactivated account cannot create a Space
+**The order matters (observed on the alpha server; re-check it on the beta).** A deactivated account cannot create a Space
 (`AccountDeactivated`), and a Space must exist before its private data can be imported. So the
 private import comes after the identity switch and the activation, not before. An earlier
 version of this page put it before; on the real server that fails.
@@ -54,7 +54,8 @@ version of this page put it before; on the real server that fails.
 This is a migration procedure, not an automatic backup. The live ODP PDS has
 daily local backups, but an encrypted off-host restore has not been proven.
 The [Spaces beta notice](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta)
-warns that alpha data may not migrate smoothly to the beta. A live beta
-upgrade must repeat this proof with its actual software before promising
-seamless transfer. Deletion from a source cannot erase another party's
+warned that alpha data may not migrate smoothly to the beta, so moving a home
+from the alpha to the beta is an account migration, not an upgrade in place, and it must
+repeat this proof with the beta software before promising seamless transfer. Addresses in
+an alpha export are converted to the beta form by the tool (see its README). Deletion from a source cannot erase another party's
 screenshots, exports or retained backup.

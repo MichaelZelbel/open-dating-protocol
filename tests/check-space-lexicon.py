@@ -58,4 +58,4 @@ for collection in collections:
 for field in ("type", "key", "collections"):
     if proposal.get("defs", {}).get("main", {}).get(field) != main[field]:
         fail(f"proposal and published declaration differ in {field}")
-print("Spaces alpha type declaration and proposed collection contract are valid")
+print("Spaces type declaration and proposed collection contract are valid")

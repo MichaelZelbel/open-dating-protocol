@@ -37,7 +37,8 @@ run_cherry_seed() (
 static() {
   bash -n install/install-pds.sh
   bash install/install-pds.sh --help | grep -q 'This does not install Open Dating Protocol'
-  bash -n install/spaces-alpha-lab.sh
+  bash -n install/spaces-lab.sh install/spaces-alpha-lab.sh
+  bash install/spaces-lab.sh --help | grep -q 'synthetic-data development only'
   bash install/spaces-alpha-lab.sh --help | grep -q 'synthetic-data development only'
   bash -n deploy/self-host/install.sh deploy/self-host/health.sh deploy/self-host/backup.sh deploy/self-host/verify-backup.sh
   bash -n deploy/self-host/offsite-send.sh deploy/self-host/install-offsite-sender.sh deploy/self-host/install-offsite-receiver.sh
@@ -57,7 +58,7 @@ static() {
   grep -q 'examples.mjs' deploy/self-host/install-production-authority.sh
   grep -q 'entries+=(examples)' deploy/self-host/backup.sh
   grep -q 'examples/state.json' deploy/self-host/verify-backup.sh
-  python3 -m py_compile deploy/self-host/offsite-receive.py deploy/self-host/verify-offsite.py
+  python3 -m py_compile deploy/self-host/offsite-receive.py deploy/self-host/verify-offsite.py deploy/self-host/spaces-migration-status.py
   bash deploy/self-host/install.sh --help | grep -q 'persistent Open Dating Protocol PDS'
   grep -qx 'WantedBy=multi-user.target' deploy/self-host/systemd/odp-pds-tls-ask.service
   bash tests/check-compose.sh
