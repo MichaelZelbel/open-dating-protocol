@@ -40,7 +40,8 @@ async function json(url, init) {
   const response = await fetch(url, { signal: AbortSignal.timeout(30_000), ...init })
   const text = await response.text()
   if (!response.ok) throw Object.assign(new Error(`${new URL(url).pathname}: HTTP ${response.status} ${text.slice(0, 200)}`), { status: response.status })
-  return text ? JSON.parse(text) : undefined
+  if (!text) return undefined
+  try { return JSON.parse(text) } catch { return text }
 }
 const pds = `https://${host}`
 const xrpc = (nsid, query) => `${pds}/xrpc/${nsid}${query ? `?${new URLSearchParams(query)}` : ''}`
