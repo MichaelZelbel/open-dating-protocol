@@ -16,7 +16,7 @@ each run the account kept its DID, profile, image and MP4, the DID document chan
 new PDS and its signing/KEM keys, the destination was activated and the source deactivated.
 No synthetic public PLC identifiers were created.
 
-**What passed on the beta (3 December 2026).** `bash demo/migration-run.sh` passed all 22 checks twice in a row on each of two
+**What passed on the beta (3 December 2026).** `bash demo/migration-run.sh` passed all 23 checks twice in a row on each of two
 Docker hosts (a rootful daemon and a rootless one), in the isolated lab (internal network, private PLC at commit `29f1a70`,
 postgres `sha256:81e77a48...c2e`, fictional accounts, nothing left behind). It has two moves:
 

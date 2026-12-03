@@ -227,7 +227,7 @@ The isolated lab, with fictional accounts and a local PLC, is described in
 `bash demo/migration-run.sh` (same-DID migration with the private Space imported whole, image and video, between two beta homes,
 using the account's independent recovery key, plus a move from a home on the Spaces alpha image to a beta home with
 `tools/account-migration --source-alpha`, which cannot import the alpha's archives and writes the records one by one) and
-`bash demo/standby-run.sh` (the standby copy and takeover, 28 checks) each passed twice in a row. Details and what the beta changed
+`bash demo/standby-run.sh` (the standby copy and takeover, 29 checks) each passed twice in a row. Details and what the beta changed
 are in [ACCOUNT-MIGRATION.md](ACCOUNT-MIGRATION.md) and [STANDBY-HOME.md](STANDBY-HOME.md). An alpha home cannot be upgraded
 in place: the beta image does not start healthy on an alpha data directory. The live PDS has local daily backups,
 but no verified off-host restore. AT Protocol's [beta notice](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta)

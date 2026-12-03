@@ -302,6 +302,23 @@ async function restore(ctx, { did, auth, dir, records, manifest, allowedApps, lo
     })
     out.records += 1
   }
+  // The new Space must hold exactly the copy's records. An archive that did not match them, or an import that took
+  // effect although its answer was lost, can leave extra records behind: list everything and remove what is not in the copy.
+  const expected = new Set(records.map(record => `${record.collection}/${record.rkey}`))
+  const extras = []
+  let cursor
+  do {
+    const query = new URLSearchParams({ space, repo: did, limit: '100', ...(cursor ? { cursor } : {}) })
+    const page = await jfetch(`${xrpc(config.pds, 'com.atproto.space.listRecords')}?${query}`, { headers: auth })
+    for (const item of page.records) if (!expected.has(`${item.collection}/${item.rkey}`)) extras.push(item)
+    if (page.cursor && page.cursor === cursor) throw new Error('The new home repeats a page cursor')
+    cursor = page.cursor
+  } while (cursor)
+  for (const item of extras) {
+    log(`${item.collection}/${item.rkey} is not in the standby copy; removing it`)
+    await jfetch(xrpc(config.pds, 'com.atproto.space.deleteRecord'), { headers: auth, body: { space, repo: did, collection: item.collection, rkey: item.rkey } })
+  }
+  out.removed = extras.length
   out.imported = imported
   return out
 }

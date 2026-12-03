@@ -25,6 +25,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The identity directory image is built from a pinned commit of the official source, as the labs do.
+if ! docker image inspect odp-plc-lab:29f1a70 >/dev/null 2>&1; then
+  docker build --quiet --tag odp-plc-lab:29f1a70 --file packages/server/Dockerfile     'https://github.com/did-method-plc/did-method-plc.git#29f1a70ee9f6f80a25946cac103b2f745e371334' >/dev/null
+fi
 export ODP_SWAP_PG ODP_SWAP_JWT ODP_SWAP_ADMIN ODP_SWAP_ROT ODP_SWAP_PASSWORD ODP_SWAP_IMAGE ODP_SWAP_PHASE
 ODP_SWAP_PG="$(openssl rand -hex 24)" ODP_SWAP_JWT="$(openssl rand -hex 32)" ODP_SWAP_ADMIN="$(openssl rand -hex 24)"
 ODP_SWAP_ROT="$(openssl rand -hex 32)" ODP_SWAP_PASSWORD="$(openssl rand -hex 24)"

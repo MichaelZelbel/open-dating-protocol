@@ -502,6 +502,18 @@ try {
   assert(ahead.lastSyncedAt && ahead.primary.reachable && ahead.keyInPlc === true)
   pass('status tells the app the last sync time, the primary home health and that the key is still on the PLC entry')
 
+  // An archive from another revision than the records (here: one taken while an extra record existed) must not leave
+  // that record behind after a takeover. Keep such an archive aside and put it back just before the takeover.
+  const extraKey = 'com.example.fictionalnote'
+  await writeRecord(river, river.session, extraKey, 'extra', { $type: extraKey, text: 'A record that is deleted again before the takeover.' })
+  await syncNow(homeB.svc, river.did)
+  const staleArchive = fs.readFileSync(path.join(copyDir(homeB, river.did), 'space.star'))
+  await rpc(river.home, 'com.atproto.space.deleteRecord', { token: river.session.accessJwt, body: { ...recordKey(river, extraKey, 'extra') } })
+  const afterDelete = await syncNow(homeB.svc, river.did)
+  assert.equal(afterDelete.copy.records, 2)
+  assert(!fs.readFileSync(path.join(copyDir(homeB, river.did), 'space.star')).equals(staleArchive), 'a new sync replaces the archive')
+  pass('every sync replaces the Space archive together with the records (an archive is never carried over)')
+
   step('4. Takeover is refused while the primary home is alive')
   const refused = await operator(homeB, 'run', river.did)
   assert.notEqual(refused.status, 0)
@@ -581,18 +593,22 @@ try {
   const plan = await operator(homeB, 'plan', river.did)
   assert.equal(plan.status, 0, plan.stderr)
   console.log(plan.stdout.trim())
+  fs.writeFileSync(path.join(copyDir(homeB, river.did), 'space.star'), staleArchive)
   const took = await operator(homeB, 'run', river.did)
   console.log(took.stdout.trim().split('\n').slice(0, 6).join('\n'))
   assert.equal(took.status, 0, took.stderr)
   assert.match(took.stdout, /Space archive imported/)
   assert.match(took.stdout, /"imported": true/)
+  assert.match(took.stdout, /"removed": 1/)
+  assert.match(took.stdout, /fictionalnote\/extra is not in the standby copy; removing it/)
   // Ash's standby has no archive (as if the host had refused to give one): her takeover must still restore every record.
   fs.rmSync(path.join(copyDir(homeC, ash.did), 'space.star'), { force: true })
   const planAsh = await operator(homeC, 'run', ash.did)
   assert.equal(planAsh.status, 0, planAsh.stderr)
   assert.match(planAsh.stdout, /"imported": false/)
+  assert.match(planAsh.stdout, /"removed": 0/)
   assert.match(planAsh.stdout, /"records": 2/)
-  pass('takeover ran on B for River (the Space archive imported in one step) and on C for Ash (no archive: every record written one by one)')
+  pass('takeover ran on B for River (the Space archive imported in one step; an old archive that held one extra record had it removed again) and on C for Ash (no archive: every record written one by one)')
 
   step('9. After the takeover')
   const afterKeys = await rotationKeys(river.did)

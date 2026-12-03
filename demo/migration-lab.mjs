@@ -16,6 +16,7 @@ const loadSdk = name => import(pathToFileURL(requirePds.resolve(name)).href)
 const { P256Keypair } = await loadSdk('@atproto/crypto')
 const PROFILE = 'com.opendatingprotocol.profile'
 const LISTING = 'com.opendatingprotocol.listing'
+const NOTE = 'com.example.fictionalnote'
 const SPACE_TYPE = 'com.opendatingprotocol.datingSpace'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3sAAAAASUVORK5CYII=', 'base64')
 const mp4 = fs.readFileSync('/code/fixtures/demo-clip.mp4')
@@ -272,8 +273,10 @@ try {
     people: [{ name: 'Example: Sky' }], images: [{ image: skyPhoto, kind: 'photo', alt: 'Fictional demo image' }],
     videos: [{ video: skyVideo, poster: skyPhoto, durationMs: 3000, alt: 'A moving test pattern with no people.' }],
   }
+  // A record in a collection the tool is not told about: it must move too.
+  const skyNote = { $type: NOTE, text: 'A fictional note in a collection nobody named.' }
   const skyListing = { $type: LISTING, profile: `${skyAlphaSpace}/${skyDid}/${PROFILE}/self`, headline: 'Sunrise walks.', status: 'on', timing: { kind: 'open' }, example: true }
-  for (const [collection, rkey, record] of [[PROFILE, 'self', skyProfile], [LISTING, '3lnkwkpgsbb2x', skyListing]]) {
+  for (const [collection, rkey, record] of [[PROFILE, 'self', skyProfile], [LISTING, '3lnkwkpgsbb2x', skyListing], [NOTE, 'n1', skyNote]]) {
     await call(xrpc(homes.alpha, 'com.atproto.space.putRecord'), { token: sky.accessJwt, body: { space: skyAlphaSpace, repo: skyDid, collection, rkey, validate: false, record } })
   }
   pass(`Sky (${skyDid}) has a private profile, a listing that points at her profile by its alpha-form address, a photo and a video on the alpha home`)
@@ -308,7 +311,7 @@ try {
   assert.ok(!fs.existsSync(path.join(skyExportDir, 'spaces', skyKey, 'space.star')), 'no alpha archive is kept')
   const exportedListing = JSON.parse(fs.readFileSync(path.join(skyExportDir, 'spaces', skyKey, 'records.json'), 'utf8'))[LISTING][0].value
   assert.equal(exportedListing.profile, `${skyBetaSpace}/${skyDid}/${PROFILE}/self`)
-  assert.equal(exportedListing.headline, 'Sunrise walks.')
+  assert.deepEqual(exportedListing, { ...skyListing, profile: `${skyBetaSpace}/${skyDid}/${PROFILE}/self` })
   pass('with --convert-alpha-content only the address in the listing\'s profile field was rewritten (the headline and every other value are as they were)')
   await skyMust('create-account', [...skyRun, '--handle', `wren.${homes.b.hostname}`, '--email', 'wren@example.test'])
   await skyMust('switch-identity', skyRun)
@@ -330,11 +333,12 @@ try {
   assert.equal((await skyRead(PROFILE, 'self')).value.videos[0].video.ref.$link, skyVideo.ref.$link)
   const listed = await call(xrpc(homes.b, 'com.atproto.space.listRecords', { space: skyBetaSpace, repo: skyDid, collection: LISTING }), { token: skySession })
   assert.equal(listed.records.length, 1)
+  assert.deepEqual((await skyRead(NOTE, 'n1')).value, skyNote)
   const info = await call(xrpc(homes.b, 'com.atproto.space.getSpace', { space: skyBetaSpace }), { token: skySession })
   console.log(`      Space at the destination: ${skyBetaSpace}`)
   console.log(`      listing's profile field:  ${movedListing.value.profile}`)
   assert.deepEqual(info.policy.allowedApps, [clientUrl(homes.b, 'cherishly')])
-  pass('the DID names home B with Sky\'s own key first, her records read back from home B in the beta form (the listing\'s profile field too), and only home B\'s app is admitted')
+  pass('the DID names home B with Sky\'s own key first, her records read back from home B in the beta form (the listing\'s profile field too, and a record in a collection nobody named), and only home B\'s app is admitted')
   await assert.rejects(() => call(xrpc(homes.b, 'com.atproto.space.getRecord', { space: skyBetaSpace, repo: skyDid, collection: PROFILE, rkey: 'self' })), error => { console.log(`      anonymous read refused: ${error.message}`); return true })
   pass(`an anonymous read of Sky's private Space on home B is refused (the member list of the alpha home was not carried over, as the tool said it would not)`)
   await skyMust('deactivate-source', skyRun)
@@ -365,6 +369,9 @@ try {
   assert(!(await listedBlobs()).includes(looseBlob.ref.$link))
   assert.notEqual((await readLoose()).status, 200)
   pass('a blob that no record of the Space references is neither listed in the Space nor readable through it (checked right away and 20 seconds later); the takeover therefore still uploads each blob right before its record')
+  const everything = await call(xrpc(homes.b, 'com.atproto.space.listRecords', { space: skyBetaSpace, repo: skyDid }), { token: skySession })
+  assert.deepEqual([...new Set(everything.records.map(record => record.collection))].sort(), [LISTING, NOTE, PROFILE].sort())
+  pass('listRecords without a collection returns the records of every collection of the Space (the takeover and the alpha export rely on it)')
   // Validation of a record whose type the PDS has no definition for.
   const odpRecord = { $type: PROFILE, kind: 'single', displayName: 'Example: Wren', example: true, people: [{ name: 'Example: Wren' }] }
   const put = (rkey, validate) => call(xrpc(homes.b, 'com.atproto.space.putRecord'), { token: skySession, body: { space: skyBetaSpace, repo: skyDid, collection: PROFILE, rkey, ...(validate === undefined ? {} : { validate }), record: odpRecord } })

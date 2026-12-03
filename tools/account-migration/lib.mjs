@@ -295,12 +295,22 @@ export async function exportAccount(config) {
     }
     write(path.join(dir, 'blobs.json'), JSON.stringify(blobs, null, 1))
     const records = {}
-    for (const collection of config.collections) {
-      records[collection] = []
-      for await (const page of pages(config.source, 'com.atproto.space.listRecords', { space: sourceSpace(config, space), repo: config.did, collection }, token)) {
-        records[collection].push(...page.records.map(withBetaUri))
+    for (const collection of config.collections) records[collection] = []
+    if (config.sourceAlpha) {
+      // Without an archive, every record of the Space is read, whatever its collection (--collection only adds names that must be present).
+      for await (const page of pages(config.source, 'com.atproto.space.listRecords', { space: sourceSpace(config, space), repo: config.did }, token)) {
+        for (const record of page.records) {
+          if (typeof record.collection !== 'string' || !/^[A-Za-z0-9.-]+$/.test(record.collection)) throw new Error('The source listed a record with an invalid collection name; refusing to continue')
+          const value = config.convertAlphaContent ? convertAlphaContent(record.value) : record.value
+          ;(records[record.collection] ??= []).push({ ...withBetaUri(record), value })
+        }
       }
-      if (config.sourceAlpha && config.convertAlphaContent) records[collection] = records[collection].map(record => ({ ...record, value: convertAlphaContent(record.value) }))
+    } else {
+      for (const collection of config.collections) {
+        for await (const page of pages(config.source, 'com.atproto.space.listRecords', { space: sourceSpace(config, space), repo: config.did, collection }, token)) {
+          records[collection].push(...page.records.map(withBetaUri))
+        }
+      }
     }
     refuseAlphaAddressesInContent(records, config, space)
     write(path.join(dir, 'records.json'), JSON.stringify(records, null, 1))

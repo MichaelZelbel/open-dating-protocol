@@ -86,8 +86,13 @@ async function syncLocked(ctx, did, { force, allowPending, activate }) {
       }
     } catch { /* the public repository is optional */ }
     // The Space's archive lets a takeover import the Space in one step; the records above stay the fallback.
+    // It is kept only when the Space's revision is known and unchanged since the first read of this sync, so it can
+    // never describe a different revision than the records beside it.
     let spaceStar = null
-    try { spaceStar = (await reader.archive(MAX_RECORD_BYTES * 4)).bytes } catch { /* optional */ }
+    try {
+      const archive = await reader.archive(MAX_RECORD_BYTES * 4)
+      if (rev && (await reader.commit()).commit?.rev === rev) spaceStar = archive.bytes
+    } catch { /* optional */ }
     const digest = contentDigest(records)
     const manifest = {
       did, space: ownerSpace(did), rev, repoRev, syncedAt: now, digest,
