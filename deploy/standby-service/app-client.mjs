@@ -1,5 +1,5 @@
 import { createPublicKey, verify } from 'node:crypto'
-import plcLib from '@did-plc/lib'
+import * as plcLib from '@did-plc/lib'
 import { HttpError, jfetch, stable } from './common.mjs'
 import { plcClient, plcData, signerOf, updatePlc } from './plc.mjs'
 import { newDeliveryKey, open, seal } from './seal.mjs'
