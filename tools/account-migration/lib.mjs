@@ -369,7 +369,13 @@ export async function switchIdentity(config) {
   const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
   const recommended = await xrpcGet(config.dest, 'com.atproto.identity.getRecommendedDidCredentials', undefined, { token: destToken })
   const current = await plcDocument(config.plcUrl, config.did)
-  if (new URL(pdsEndpoint(current)).origin === config.dest) {
+  // A home reinstalled on the same hostname keeps the address but has new keys, so the address alone
+  // does not prove the identity already points at the destination: its keys must be the destination's too.
+  const hasKey = (document, method) => {
+    const want = recommended.verificationMethods?.[method]
+    return !want || document.verificationMethod?.find(item => item.id.endsWith(`#${method}`))?.publicKeyMultibase === want.replace(/^did:key:/, '')
+  }
+  if (new URL(pdsEndpoint(current)).origin === config.dest && hasKey(current, 'atproto') && hasKey(current, 'atproto_kem')) {
     log('the identity already points at the destination')
   } else {
     const recoveryDid = signer.did()
@@ -398,10 +404,7 @@ export async function switchIdentity(config) {
   const after = await plcDocument(config.plcUrl, config.did)
   if (new URL(pdsEndpoint(after)).origin !== config.dest) throw new Error('The identity does not point at the destination after the update')
   for (const method of ['atproto', 'atproto_kem']) {
-    const want = recommended.verificationMethods[method]
-    if (want && after.verificationMethod?.find(item => item.id.endsWith(`#${method}`))?.publicKeyMultibase !== want.replace(/^did:key:/, '')) {
-      throw new Error(`The identity's ${method} key is not the destination's`)
-    }
+    if (!hasKey(after, method)) throw new Error(`The identity's ${method} key is not the destination's`)
   }
   log(`identity now served by ${config.dest}, ${(after.alsoKnownAs ?? []).join(' ')}`)
   markDone(config, 'switch-identity', {})
