@@ -13,6 +13,21 @@ ROOT = Path(__file__).resolve().parents[1]
 SELF_HOST = ROOT / 'deploy' / 'self-host'
 TOOL = SELF_HOST / 'spaces-migration-status.py'
 
+DOCKER = """#!/bin/sh
+case "$*" in
+  *State.Status*) echo running ;;
+  *State.Health*) echo healthy ;;
+  *restart*|*compose*) echo "unexpected docker $*" >&2; exit 9 ;;
+esac
+"""
+CURL = """#!/bin/sh
+for last; do :; done
+case "$last" in
+  *getRepo) echo "Invalid com.atproto.space.getRepo params" ;;
+  *_health) printf "%s" "$HEALTH" ;;
+esac
+"""
+
 
 def run(health):
     text = health if isinstance(health, str) else json.dumps(health)
@@ -67,13 +82,10 @@ class HealthScriptTests(unittest.TestCase):
     def run_health(self, health):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / 'bin').mkdir()
-            (root / 'etc').mkdir()
-            (root / 'opt').mkdir()
-            (root / 'etc' / 'deploy.env').write_text('PDS_LOCAL_PORT=31338
-')
-            (root / 'opt' / 'compose.yaml').write_text('name: x
-')
+            for name in ('bin', 'etc', 'opt'):
+                (root / name).mkdir()
+            (root / 'etc' / 'deploy.env').write_text('PDS_LOCAL_PORT=31338\n')
+            (root / 'opt' / 'compose.yaml').write_text('name: x\n')
             shutil.copy(TOOL, root / 'opt' / TOOL.name)
             text = ((SELF_HOST / 'health.sh').read_text()
                     .replace('/run/odp-pds.lock', str(root / 'lock'))
@@ -82,29 +94,12 @@ class HealthScriptTests(unittest.TestCase):
                     .replace('/var/lib/open-dating-protocol', str(root / 'var')))
             script = root / 'opt' / 'health.sh'
             script.write_text(text)
-            (root / 'bin' / 'docker').write_text(
-                '#!/bin/sh
-case "$*" in
-  *State.Status*) echo running ;;
-  *State.Health*) echo healthy ;;
-'
-                '  *restart*|*compose*) echo "unexpected docker $*" >&2; exit 9 ;;
-esac
-')
-            (root / 'bin' / 'curl').write_text(
-                '#!/bin/sh
-for last; do :; done
-case "$last" in
-  *getRepo) echo "Invalid com.atproto.space.getRepo params" ;;
-'
-                '  *_health) printf "%s" "$HEALTH" ;;
-esac
-')
-            for name in ('docker', 'curl'):
+            for name, body in (('docker', DOCKER), ('curl', CURL)):
+                (root / 'bin' / name).write_text(body)
                 (root / 'bin' / name).chmod(0o755)
-            done = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=60,
-                                  env={**os.environ, 'PATH': f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}", 'HEALTH': json.dumps(health)})
-            return done
+            return subprocess.run(
+                ['bash', str(script)], capture_output=True, text=True, timeout=60,
+                env={**os.environ, 'PATH': f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}", 'HEALTH': json.dumps(health)})
 
     def test_a_clean_migration_leaves_the_home_healthy(self):
         done = self.run_health(migration())
