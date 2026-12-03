@@ -198,11 +198,12 @@ if (mode === 'replay') {
   assert.deepEqual(members.map(item => item.did).sort(), wanted.map(item => item.did).sort())
   ok('the dating Space has exactly the members it had on the alpha')
 
-  // The authority service's own setup step, as install-authority.sh runs it, on the moved authority.
-  if (fs.existsSync(`${work}/config/space.json`)) {
-    const space = JSON.parse(fs.readFileSync(`${work}/config/space.json`, 'utf8'))
-    say(`space.json before: ${space.spaceUri}`)
-  }
+  say(`\n${checks} checks passed in this phase.`)
+  server.close()
+} else if (mode === 'examples') {
+  const server = await startRouting()
+  await until('the beta home', async () => (await fetch(xrpc('_health'))).ok)
+  const plan = JSON.parse(fs.readFileSync(`${work}/plan/plan.json`, 'utf8'))
   // The did:web examples (home A only): published documents reset to their first state, accounts created again on the beta.
   if (fs.existsSync(`${work}/examples/state.json`)) {
     const statePath = `${work}/examples/state.json`
@@ -242,7 +243,6 @@ if (mode === 'replay') {
     }
     ok('the examples answer on the beta by their did:web identity')
   }
-  say(`\n${checks} checks passed in this phase.`)
   server.close()
 } else if (mode === 'rollback') {
   const server = await startRouting()

@@ -112,6 +112,11 @@ scenario prepare pds-alpha
 stopped_alpha="$(date +%s)"
 "${compose[@]}" up --detach pds-beta
 scenario import pds-beta
+# The authority setup step of install-authority.sh, on the moved authority (it must find the account and its Space, not make new ones).
+docker image inspect node:22.19.0-bookworm >/dev/null 2>&1 || docker pull --quiet node:22.19.0-bookworm >/dev/null
+docker run --rm --network "container:$("${compose[@]}" ps -q pds-beta)" -v "$work/config:/cfg" -v "$here/..:/src:ro" node:22.19.0-bookworm   python3 /src/deploy/self-host/initialize-authority.py --pds-url http://127.0.0.1:3000 --pds-env /cfg/pds.env --authority-env /cfg/authority.env --config-out /cfg/space.json
+grep -q '"spaceUri": "at:space/' "$work/config/space.json" || { echo 'space.json is not in the beta form.' >&2; exit 1; }
+[[ "$home" != A ]] || scenario examples pds-beta
 end_moving="$(date +%s)"
 echo "== the home was unavailable from the alpha stop to the last check: $((end_moving - stopped_alpha)) s (export before it took $((stopped_alpha - start_moving)) s)"
 scenario rollback pds-beta
