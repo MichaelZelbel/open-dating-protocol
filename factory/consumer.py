@@ -401,7 +401,7 @@ def decide_holdout_run(root: Path, requested: str | None, *, record: bool) -> st
     """holdout_run for one manager pass: a full commit SHA to run every hidden scenario on once,
     or 'none'. A commit already in the ledger is never handed again, whoever asks for it."""
     ledger = holdout_ledger(root)
-    done = {entry.get("sha") for entry in ledger["runs"]}
+    done = used_up(ledger)
     if requested is not None and requested.strip().lower() == "none":
         return "none"
     pending = None
@@ -422,10 +422,113 @@ def decide_holdout_run(root: Path, requested: str | None, *, record: bool) -> st
     if pending is None or pending[0] in done:
         return "none"
     if record:
-        ledger["runs"].append({"sha": pending[0], "ref": pending[1], "state": "handed to a manager",
-                               "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
-        (shared_root(root) / HOLDOUT_RUNS).write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+        append_handed(root, ledger, pending[0], pending[1])
     return pending[0]
+
+
+PASS_FAILED = "manager pass failed"
+SCHEDULED_PASS_TRIES = 3
+
+
+def used_up(ledger: dict) -> set:
+    """The commits never handed out again: every one in the ledger, except where only a scheduled
+    manager pass that failed holds it (that pass never ran its hidden tests)."""
+    return {entry.get("sha") for entry in ledger["runs"] if entry.get("state") != PASS_FAILED}
+
+
+def append_handed(root: Path, ledger: dict, sha: str, ref: str, since: float | None = None) -> None:
+    entry = {"sha": sha, "ref": ref, "state": "handed to a manager", "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    if since is not None:
+        entry["since"] = since  # a scheduled pass, dispatched at this time: settle_scheduled_passes looks after it
+    ledger["runs"].append(entry)
+    (shared_root(root) / HOLDOUT_RUNS).write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+
+
+def record_handed(root: Path, sha: str, since: float) -> bool:
+    """The schedule's manager pass is about to be dispatched: its commit goes into the ledger now,
+    with the time, so no later tick hands it out again while the pass runs; a dispatch that fails
+    takes it back out (forget_handed). False when another manager run took the commit after the
+    trigger was written (a run by hand in between): then the pass is not dispatched."""
+    for _ in range(150):
+        with single_flight(shared_root(root) / ".factory/holdout.lock") as held:
+            if held:
+                ledger = holdout_ledger(root)
+                if sha in used_up(ledger):
+                    return False
+                asked = read_json(shared_root(root) / HOLDOUT_REQUEST, {}).get("sha")
+                found = release_candidate(root) if asked != sha else None
+                append_handed(root, ledger, sha, "requested" if asked == sha else (found[1] if found and found[0] == sha else "caller"),
+                              since)
+                return True
+        time.sleep(0.1)
+    raise ValueError("Another launch is still deciding holdout_run; the manager pass started but was not recorded")
+
+
+def pass_outcome(entry: dict, runs: list[dict]) -> str:
+    """What became of one scheduled manager pass, from Archon's run list, which does not say which
+    run a trigger started. No manager is started by hand while a pass is open (invoke), so every
+    manager run started at or after the dispatch counts as the pass: running while any of them runs;
+    completed only when all of them completed; failed when one failed or was cancelled (a verify that
+    already ran refuses a repeat), or when none showed up within half an hour of the dispatch."""
+    since = entry["since"]
+    statuses = {run.get("status") for run in runs if (_when(run.get("started_at")) or 0) >= since - 5}
+    if not statuses:
+        return "running" if time.time() - since < 1800 else "failed"
+    if statuses & ACTIVE:
+        return "running"
+    return "completed" if statuses == {"completed"} else "failed"
+
+
+def settle_scheduled_passes(root: Path, settings: dict, source: Path, write) -> bool:
+    """Looks after the schedule's manager passes before the next one is decided. A pass that
+    completed has run its hidden tests. One that failed gives its commit back for the next pass, up
+    to SCHEDULED_PASS_TRIES passes per commit, so a manager that always fails is not started over and
+    over; after that the commit is left to the owner. Returns False while a pass still runs or the runs cannot be read:
+    then nothing starts. A verify that already ran on a commit refuses a repeat by itself."""
+    ledger = read_json(shared_root(root) / HOLDOUT_RUNS, {})
+    open_passes = [entry for entry in ledger.get("runs", []) if isinstance(entry, dict)
+                   and entry.get("state") == "handed to a manager" and isinstance(entry.get("since"), (int, float))]
+    if not open_passes:
+        return True
+    try:
+        listed = native_json(settings, source, ["workflow", "runs", "--limit", "100"], root)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        write("No launch: the manager's runs could not be read, so nothing can tell whether its last pass still runs.\n")
+        return False
+    runs = [run for run in listed.get("runs", []) if run.get("workflow_name") == "archon-manager"]
+    outcomes = {(entry["sha"], entry["since"]): pass_outcome(entry, runs) for entry in open_passes}
+    for _ in range(150):
+        with single_flight(shared_root(root) / ".factory/holdout.lock") as held:
+            if held:
+                ledger = holdout_ledger(root)
+                for entry in list(ledger["runs"]):
+                    outcome = outcomes.get((entry.get("sha"), entry.get("since")))
+                    if entry.get("state") != "handed to a manager" or outcome in (None, "running"):
+                        continue
+                    sha = entry["sha"]
+                    if outcome == "completed":
+                        entry["state"] = "run by the manager"
+                        continue
+                    entry["state"] = PASS_FAILED
+                    tries = sum(1 for other in ledger["runs"] if other.get("sha") == sha and other.get("state") == PASS_FAILED)
+                    if tries >= SCHEDULED_PASS_TRIES:
+                        ledger["runs"].append({"sha": sha, "ref": entry.get("ref"), "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                               "state": f"left to the owner: {tries} scheduled manager passes failed"})
+                        write(f"The manager failed {tries} times on {sha[:12]}, so the schedule no longer starts it for "
+                              f"those hidden tests; take that commit's lines out of {HOLDOUT_RUNS} to have it tried again.\n")
+                    else:
+                        write(f"The manager pass for {sha[:12]} failed before it ended; the next pass runs its hidden tests.\n")
+                (shared_root(root) / HOLDOUT_RUNS).write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+                break
+        time.sleep(0.1)
+    else:
+        write("No launch: another launch is still deciding holdout_run.\n")
+        return False
+    still = [sha for (sha, _), outcome in outcomes.items() if outcome == "running"]
+    if still:
+        write(f"No launch: the manager pass for {still[0][:12]} still runs.\n")
+        return False
+    return True
 
 
 def clean_trigger(root: Path, path: Path) -> None:
@@ -441,9 +544,55 @@ def clean_trigger(root: Path, path: Path) -> None:
     if launch.get("workflowName") == "archon-loop":
         inputs.pop("holdout", None)
     elif launch.get("workflowName") == "archon-manager":
-        inputs["holdout_run"] = holdout_decision(root)
+        # decided here, recorded by schedule fire right before the dispatch (record_handed), given back if it fails
+        inputs["holdout_run"] = holdout_decision(root, record=False)
     if json.dumps(inputs, sort_keys=True) != before:
         path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+
+
+def injected_holdout_run(args: list[str]) -> str | None:
+    """The commit with_default_inputs handed a manager run (just recorded in the ledger), or None."""
+    options = args[:args.index("--")] if "--" in args else args
+    for index, arg in enumerate(options):
+        value = options[index + 1] if arg == "--input" and index + 1 < len(options) else arg.removeprefix("--input=") if arg.startswith("--input=") else ""
+        if value.startswith("holdout_run="):
+            sha = value.partition("=")[2]
+            return sha if FULL_SHA.fullmatch(sha) else None
+    return None
+
+
+def forget_handed(root: Path, sha: str) -> None:
+    """Takes the newest 'handed to a manager' entry for sha out of the ledger: that run never ran it."""
+    for _ in range(150):
+        with single_flight(shared_root(root) / ".factory/holdout.lock") as held:
+            if held:
+                ledger = holdout_ledger(root)
+                for index in range(len(ledger["runs"]) - 1, -1, -1):
+                    entry = ledger["runs"][index]
+                    if entry.get("sha") == sha and entry.get("state") == "handed to a manager":
+                        del ledger["runs"][index]
+                        (shared_root(root) / HOLDOUT_RUNS).write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8")
+                        break
+                return
+        time.sleep(0.1)
+
+
+def trigger_workflow(path: Path) -> str | None:
+    """The workflow a trigger launches, or None when the file cannot be read."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))["binding"]["launch"]["workflowName"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def handed_commit(path: Path) -> str | None:
+    """The commit a scheduled manager pass was handed in its trigger, or None (a lap, or holdout_run none)."""
+    try:
+        launch = json.loads(path.read_text(encoding="utf-8"))["binding"]["launch"]
+        value = launch["inputs"].get("holdout_run") if launch.get("workflowName") == "archon-manager" else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return value if isinstance(value, str) and FULL_SHA.fullmatch(value) else None
 
 
 def holdouts(root: Path, args: list[str]) -> int:
@@ -561,6 +710,7 @@ def invoke(root: Path, action: str, args: list[str]) -> int:
     # These flags must precede caller arguments. Appending after a caller's `--`
     # turns them into message text and silently restores ambient source discovery.
     native = ["workflow", action, "--cwd", str(root)]
+    handed = None
     if action == "run":
         if not args:
             raise ValueError("Usage: factory run <shared-workflow> [native options and message]")
@@ -572,9 +722,16 @@ def invoke(root: Path, action: str, args: list[str]) -> int:
         resuming = any(arg.split("=", 1)[0] == "--resume" for arg in options)
         if resuming and name == "archon-loop":
             args, _ = strip_inputs(args, {"holdout"})  # a lap never gets the holdout, resumed or not
+        # Archon's run list does not say which run a trigger started, so no manager is started by hand while a
+        # scheduled pass has not ended: every manager run after its dispatch is then that pass.
+        if name == "archon-manager" and not resuming and not settle_scheduled_passes(root, settings, source, sys.stderr.write):
+            raise ValueError("The schedule's manager pass has not ended, so the manager is not started by hand now; "
+                             "try again when it has ended")
         if not resuming:
             native += ["--workflow-source", str(source)]
             args = with_default_inputs(name, args, options, root)
+            if name == "archon-manager":
+                handed = injected_holdout_run(args)
     native += args
     if action == "status":
         print(f"Factory source={source} revision={settings['revision']} local_STOP={stop.exists()}", file=sys.stderr)
@@ -583,10 +740,17 @@ def invoke(root: Path, action: str, args: list[str]) -> int:
     if runtime_config:
         from runtime_host import RuntimeHost
         with RuntimeHost(root / runtime_config) as host:
-            return execute([*cli(settings, source), *native], root, capture=False,
+            code = execute([*cli(settings, source), *native], root, capture=False,
                            timeout=None, env={**os.environ, **host.environment()}).returncode
-    return execute([*cli(settings, source), *native], root,
-                   capture=False, timeout=None).returncode
+    else:
+        code = execute([*cli(settings, source), *native], root, capture=False, timeout=None).returncode
+    # A manager run that did not start or ended in failure gives its commit back, so the next pass runs its hidden
+    # tests; a verify that already ran on it refuses a repeat by itself (godspeed-forge holdout verify).
+    if handed and code != 0:
+        forget_handed(root, handed)
+        print(f"The manager run did not succeed, so the hidden tests of {handed[:12]} are left to the next manager pass.",
+              file=sys.stderr)
+    return code
 
 
 def repository_slug(root: Path) -> str:
@@ -874,34 +1038,64 @@ def empty_lap_since(runs: list[dict], since: float) -> bool:
     return False
 
 
+def launch_board(recorded) -> str | None:
+    """The board recorded at the last launch, as workable items and claims. A record written
+    before this release also carried the board's `updated` time as a third part, which no
+    longer counts, so an update alone never reads as a changed board."""
+    try:
+        parts = json.loads(recorded)
+    except (TypeError, ValueError):
+        return recorded
+    return json.dumps(parts[:2]) if isinstance(parts, list) and len(parts) == 3 else recorded
+
+
 def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
-    """Whether this tick should start a lap. A workflow without a launch gate always
-    launches. With one, the tick first clears runs that never started and claims of runs
+    """Whether this tick should start a lap. A trigger binding that cannot be read starts
+    nothing, and so does a workflow without a launch gate, except the manager when a frozen
+    release candidate waits for its hidden tests. With a gate, the tick first clears runs that never started and claims of runs
     that ended, then launches only when there is workable work and no lap is still
-    choosing its item, plus one lap per idle period for bookkeeping. Any failure to read
-    the board launches, as before the gate existed."""
+    choosing its item. A lap is an AI run, so nothing else starts one: a board the gate
+    cannot read is no launch (the next tick reads it again), there is no lap for
+    bookkeeping while nothing is workable (a schedule.json that still carries
+    idle_pick_minutes is read without error and that key is ignored), and after a lap that
+    picked nothing only a change in the workable items or the claims starts another."""
     try:
         binding = json.loads((shared_root(root) / TRIGGER).read_text(encoding="utf-8"))["binding"]
         launch_config = binding["launch"]
         workflow, inputs = launch_config["workflowName"], launch_config.get("inputs") or {}
         capacity = binding.get("capacity")
     except (OSError, ValueError, KeyError, TypeError):
-        return True
-    try:
-        schedule_data = json.loads((shared_root(root) / SCHEDULE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        schedule_data = {}
+        write("No launch: the trigger binding could not be read; run factory schedule install again.\n")
+        return False
     gate = MANIFEST.get("launch_gates", {}).get(workflow)
     script = source / MANIFEST["source_directory"] / gate if gate else None
-    if script is None or not script.is_file():
-        return True
+    if gate and (script is None or not script.is_file()):
+        write(f"No launch: the launch gate of {workflow} ({gate}) is missing from the pinned source, so nothing can "
+              "tell whether there is work.\n")
+        return False
+    if script is None:
+        # A workflow without a launch gate starts only for its one job: the manager when a frozen release
+        # candidate waits for its hidden tests (once per candidate, the ledger's rule); anything else never on a tick.
+        if workflow == "archon-manager":
+            if not settle_scheduled_passes(root, settings, source, write):
+                return False
+            pending = holdout_decision(root, record=False)
+            if pending != "none":
+                write(f"Launch: the hidden tests have not run on the frozen candidate {pending[:12]}.\n")
+                return True
+            write("No launch: no frozen release candidate waits for its hidden tests, and the manager starts for "
+                  "nothing else.\n")
+            return False
+        write(f"No launch: {workflow} has no launch gate, so the schedule never starts it; run it by hand when it "
+              "has a job.\n")
+        return False
     state = tick_state(root)
 
     signature = ""
 
     def launch(reason: str) -> bool:
         write(f"Launch: {reason}\n")
-        tick_state(root, last_launch=time.time(), last_launch_board=signature)
+        tick_state(root, last_launch=time.time(), last_launch_board=signature, board_moved=False)
         return True
 
     try:
@@ -918,7 +1112,8 @@ def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
             raise ValueError((result.stderr or result.stdout)[-500:])
         board = json.loads(result.stdout.strip().splitlines()[-1])
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
-        return launch(f"the launch gate could not read the board ({str(error)[:300]}).")
+        write(f"No launch: the launch gate could not read the board ({str(error)[:300]}).\n")
+        return False
     for claim in board.get("ended", []):
         write(f"Released the claim run {claim['run']} left on #{claim['number']} when it ended.\n")
     workable = board.get("workable", [])
@@ -933,30 +1128,26 @@ def launch_decision(root: Path, settings: dict, source: Path, write) -> bool:
     # nothing (a real lap takes far longer); if the board is unchanged since that launch,
     # another lap would see the same and pick nothing too, so wait for the board to change
     # (seen live: items the gate counts as workable that pick stays clear of, because they
-    # touch what a live claim is changing).
-    # `updated` (the newest change to any open item) makes an answer count as a change: an
-    # owner decision that lifts a park leaves the same workable items and claims as before
-    # the park (seen live: the factory idled 40 minutes after the owner unblocked an item).
+    # touch what a live claim is changing). Only the workable items and the claims count: a
+    # comment changes neither and starts no lap. An item that left the workable set and came
+    # back (parked, then a decision lifted the park) is a change, so any tick that saw a
+    # different board since the launch lets the next workable board launch again.
     signature = json.dumps([sorted(f"{item.get('kind')}:{item.get('number')}" for item in workable),
-                            sorted(claim["run"] for claim in board.get("claims", [])),
-                            str(board.get("updated", ""))])
+                            sorted(claim["run"] for claim in board.get("claims", []))])
+    moved = bool(state.get("board_moved")) or signature != launch_board(state.get("last_launch_board"))
+    if moved and not state.get("board_moved"):
+        tick_state(root, board_moved=True)
     # Archon skips a start when every slot is busy; say so instead of recording a launch.
     if isinstance(capacity, int) and len(active) >= capacity:
         write(f"No launch: all {capacity} slot(s) busy; workable {names}.\n")
         return False
-    if workable and not choosing and signature == state.get("last_launch_board") and \
-            empty_lap_since(runs, state.get("last_launch", 0)):
+    if workable and not choosing and not moved and empty_lap_since(runs, state.get("last_launch", 0)):
         write(f"No launch: the last lap found nothing to start on this same board (workable {names}).\n")
         return False
     # One pick at a time: two laps choosing at once converge on the same item and the
     # later one loses the claim race (seen live). The next tick sees the first lap's claim.
     if workable and not choosing:
         return launch(f"workable {names}; no lap still choosing.")
-    idle = schedule_data.get("idle_pick_minutes", 60)
-    if not isinstance(idle, (int, float)) or isinstance(idle, bool) or idle < 0:
-        raise ValueError("schedule.json idle_pick_minutes must be a number of minutes (0 turns it off)")
-    if idle and not active and time.time() - state.get("last_launch", 0) >= idle * 60:
-        return launch(f"nothing workable, but no lap has looked in {idle} minutes (bookkeeping).")
     write(f"No launch: workable {names}; {len(active)} lap(s) active, {len(choosing)} still choosing.\n")
     return False
 
@@ -1031,8 +1222,23 @@ def schedule(root: Path, args: list[str]) -> int:
                         write("Another tick is still launching; this one skips the launch.\n")
                     elif launch_decision(root, settings, source, write):
                         clean_trigger(root, config_path)
-                        fired = execute([*native, "trigger", "fire", "--config", str(config_path)], root,
-                                        capture=False, timeout=None, output=log).returncode
+                        # The manager's commit goes into the ledger before the pass is dispatched, so a tick that
+                        # dies in between never hands it out twice; a pass that then never shows up in Archon's run
+                        # list counts as failed (settle_scheduled_passes). A dispatch that fails gives it back.
+                        handed = handed_commit(config_path)
+                        if not handed and trigger_workflow(config_path) == "archon-manager":
+                            # a manager run by hand took the candidate after launch_decision saw it, so the trigger now
+                            # hands it none: a manager without a candidate has no job, so nothing starts
+                            write("Another manager run took the waiting candidate just now; this tick starts no manager pass.\n")
+                        elif handed and not record_handed(root, handed, time.time()):
+                            # a manager run by hand took the commit after the trigger was written: never a second pass
+                            write(f"Another manager run took {handed[:12]} just now; this tick starts no manager pass.\n")
+                        else:
+                            fired = execute([*native, "trigger", "fire", "--config", str(config_path)], root,
+                                            capture=False, timeout=None, output=log).returncode
+                            if handed and fired:
+                                forget_handed(root, handed)
+                                write(f"The manager pass for {handed[:12]} did not start; the next tick tries again.\n")
             if log:
                 log.flush()
             # Resume due durable waits (CI pauses, usage-limit resumes) in the same tick.
