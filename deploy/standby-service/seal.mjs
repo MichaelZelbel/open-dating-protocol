@@ -42,8 +42,10 @@ export function open(privateJwk, sealed, expectedAad) {
     privateKey: createPrivateKey({ key: privateJwk, format: 'jwk' }),
     publicKey: createPublicKey({ key: sealed.epk, format: 'jwk' }),
   })
-  const decipher = createDecipheriv('aes-256-gcm', derive(secret, Buffer.from(sealed.salt, 'base64url')), Buffer.from(sealed.iv, 'base64url'))
+  const tag = Buffer.from(sealed.tag, 'base64url')
+  if (tag.length !== 16) throw new Error('The sealed object has a bad authentication tag')
+  const decipher = createDecipheriv('aes-256-gcm', derive(secret, Buffer.from(sealed.salt, 'base64url')), Buffer.from(sealed.iv, 'base64url'), { authTagLength: 16 })
   decipher.setAAD(Buffer.from(sealed.aad ?? ''))
-  decipher.setAuthTag(Buffer.from(sealed.tag, 'base64url'))
+  decipher.setAuthTag(tag)
   return Buffer.concat([decipher.update(Buffer.from(sealed.ct, 'base64url')), decipher.final()])
 }

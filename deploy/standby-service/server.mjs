@@ -7,7 +7,7 @@ import { loadConfig } from './config.mjs'
 import { handleOf, newRotationKey, pdsEndpoint, plcData, plcDocument } from './plc.mjs'
 import { checkDeliveryKey } from './seal.mjs'
 import { clientMetadata, clientMetadataUrl, openReader, ownerSpace } from './space-read.mjs'
-import { destroyCopy, openStore, readCopy, sealedNames } from './store.mjs'
+import { destroyCopy, openStore, readAllSealed, readCopy, sealedNames, writeSealedFile } from './store.mjs'
 import { startPolling, syncEnrollment, withLock } from './sync.mjs'
 
 const PENDING_TTL_MS = 24 * 3600 * 1000
@@ -136,8 +136,7 @@ export function createService(config = loadConfig()) {
       if (body.sealed?.v !== 1 || JSON.stringify(body.sealed).length > SEALED_MAX) throw new HttpError(400, 'A sealed object under 256 KiB is required', 'BadRequest')
       if (!fs.existsSync(dir)) throw new HttpError(409, 'There is no copy yet', 'NoCopy')
       if (!fs.existsSync(file) && sealedNames(dir).length >= SEALED_LIMIT) throw new HttpError(409, `At most ${SEALED_LIMIT} sealed records per member`, 'TooMany')
-      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-      fs.writeFileSync(file, JSON.stringify(body.sealed), { mode: 0o600 })
+      writeSealedFile(file, body.sealed)
       return { name, stored: true }
     }
     if (req.method === 'GET') {
@@ -188,8 +187,8 @@ export function createService(config = loadConfig()) {
       if (e.status !== 'taken-over') throw new HttpError(409, 'No completed takeover for this identity', 'NotTakenOver')
       const result = JSON.parse(e.takeover_result)
       const dir = store.dir(did)
-      const sealed = Object.fromEntries(sealedNames(dir).map(n => [n, JSON.parse(fs.readFileSync(path.join(dir, 'sealed', `${n}.json`), 'utf8'))]))
-      return [200, { ...result, sealed }]
+      const { sealed, unreadable } = readAllSealed(dir)
+      return [200, { ...result, sealed, ...(Object.keys(unreadable).length ? { sealedUnreadable: unreadable } : {}) }]
     }
     if (action === 'takeover' && name === 'ack' && req.method === 'POST') {
       if (e.status !== 'taken-over') throw new HttpError(409, 'No completed takeover for this identity', 'NotTakenOver')

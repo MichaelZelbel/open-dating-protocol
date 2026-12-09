@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { destroyCopy, openStore, readCopy, sealedNames, writeCopy } from './store.mjs'
+import { destroyCopy, openStore, readAllSealed, readCopy, sealedNames, writeCopy, writeSealedFile } from './store.mjs'
 
 const did = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'
 const row = extra => ({
@@ -51,4 +51,22 @@ test('copies are replaced atomically, keep sealed records and unchanged blobs, a
     store?.db.close()
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('sealed records are written through a temporary file, and one unreadable record does not hide the others', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odp-sealed-'))
+  try {
+    writeSealedFile(path.join(dir, 'sealed', 'intimate.json'), { v: 1, ct: 'a' })
+    writeSealedFile(path.join(dir, 'sealed', 'intimate.json'), { v: 1, ct: 'b' })
+    assert.deepEqual(fs.readdirSync(path.join(dir, 'sealed')), ['intimate.json'])
+    if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, 'sealed', 'intimate.json')).mode & 0o777, 0o600)
+    // a crashed write leaves only a dot-prefixed temporary file, which is not listed
+    fs.writeFileSync(path.join(dir, 'sealed', '.other.json.1.tmp'), '{"v"')
+    fs.writeFileSync(path.join(dir, 'sealed', 'broken.json'), '{"v":1,"ct"')
+    assert.deepEqual(sealedNames(dir).sort(), ['broken', 'intimate'])
+    const { sealed, unreadable } = readAllSealed(dir)
+    assert.deepEqual(sealed.intimate, { v: 1, ct: 'b' })
+    assert.equal(sealed.broken, null)
+    assert.match(unreadable.broken, /Unreadable/)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })

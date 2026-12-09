@@ -76,7 +76,35 @@ export function readCopy(dir) {
 
 export function sealedNames(dir) {
   const target = path.join(dir, 'sealed')
-  try { return fs.readdirSync(target).map(name => name.replace(/\.json$/, '')) } catch { return [] }
+  try { return fs.readdirSync(target).filter(name => name.endsWith('.json') && !name.startsWith('.')).map(name => name.replace(/\.json$/, '')) } catch { return [] }
+}
+
+// Write a sealed record through a temporary file in the same folder and rename it, so a
+// crash mid-write leaves the old record (or none), never a truncated one.
+export function writeSealedFile(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const temp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`)
+  try {
+    fs.writeFileSync(temp, JSON.stringify(value), { mode: 0o600 })
+    fs.renameSync(temp, file)
+  } catch (error) {
+    fs.rmSync(temp, { force: true })
+    throw error
+  }
+}
+
+// Every sealed record of a member. A record that cannot be read is reported on its own
+// (`null` plus a note) so one damaged file never hides the others.
+export function readAllSealed(dir) {
+  const sealed = {}
+  const unreadable = {}
+  for (const name of sealedNames(dir)) {
+    try { sealed[name] = JSON.parse(fs.readFileSync(path.join(dir, 'sealed', `${name}.json`), 'utf8')) } catch (error) {
+      sealed[name] = null
+      unreadable[name] = `Unreadable: ${String(error.message).slice(0, 120)}`
+    }
+  }
+  return { sealed, unreadable }
 }
 
 // Remove the whole copy and report exactly what was deleted.
