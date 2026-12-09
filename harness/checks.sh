@@ -94,11 +94,11 @@ unit() {
     n="$(printf '%s\n' "$out" | sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' | tail -1)"
     total=$((total + ${n:-0}))
   }
-  run_node deploy/authority-service/membership-store.test.mjs deploy/authority-service/profile-directory.test.mjs
-  run_node deploy/standby-service/seal.test.mjs deploy/standby-service/store.test.mjs
+  run_node deploy/standby-service/*.test.mjs
+  run_node deploy/cherry-seed/*.test.mjs
   run_node tools/account-migration/migrate.test.mjs
   (cd deploy/authority-service && npm ci --omit=dev --ignore-scripts >/dev/null)
-  run_node deploy/authority-service/examples.test.mjs
+  run_node deploy/authority-service/*.test.mjs
   # jsonschema in a throwaway environment: uv where it exists (the factory machine has no python3-venv), else venv + pip
   if command -v uv >/dev/null 2>&1; then
     uv venv --quiet --python python3 "$tmp/venv"
