@@ -172,8 +172,10 @@ export function unwrapSecret(secret, stored) {
   if (stored.startsWith('plain:')) return stored.slice(6)
   if (!secret) throw new Error('ODP_STANDBY_KEY_SECRET is required to open the stored keys')
   const [, salt, iv, ct, tag] = stored.split(':')
-  const decipher = createDecipheriv('aes-256-gcm', scryptSync(secret, Buffer.from(salt, 'base64url'), 32), Buffer.from(iv, 'base64url'))
-  decipher.setAuthTag(Buffer.from(tag, 'base64url'))
+  const tagBytes = Buffer.from(tag ?? '', 'base64url')
+  if (tagBytes.length !== 16) throw new Error('The stored key has a bad authentication tag')
+  const decipher = createDecipheriv('aes-256-gcm', scryptSync(secret, Buffer.from(salt, 'base64url'), 32), Buffer.from(iv, 'base64url'), { authTagLength: 16 })
+  decipher.setAuthTag(tagBytes)
   return Buffer.concat([decipher.update(Buffer.from(ct, 'base64url')), decipher.final()]).toString('utf8')
 }
 
@@ -195,3 +197,45 @@ export function cidDigestHex(cid) {
   return bytes.subarray(4).toString('hex')
 }
 export const blobMatchesCid = (cid, bytes) => cidDigestHex(cid) === sha256Hex(bytes)
+
+// Errors that mean "the primary home cannot be reached". Plain fetch gives a TypeError;
+// the guarded https client gives plain Errors with a system or TLS code.
+const NETWORK_CODES = new Set([
+  'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT',
+  'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'SELF_SIGNED_CERT_IN_CHAIN', 'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID',
+])
+export function isPrimaryDownError(error) {
+  if (!error || error.plcLookup) return false
+  if (error.name === 'TimeoutError' || error.status >= 500) return true
+  const code = typeof error.code === 'string' ? error.code : ''
+  if (NETWORK_CODES.has(code) || code.startsWith('CERT_') || code.startsWith('ERR_TLS_') || code.startsWith('ERR_SSL_')) return true
+  // plain fetch (local test setups) reports connection failures as a TypeError
+  return error.name === 'TypeError'
+}
+// What the status answer says about the primary. Failed syncs are counted honestly, but the
+// primary only counts as unreachable once a failure of the primary itself was seen.
+export function primaryStatus(e) {
+  return { reachable: e.primary_down_since == null, unreachableSince: e.primary_down_since, consecutiveFailures: e.fail_count, lastError: e.last_error }
+}
+export function nextPrimaryDownSince(error, e, now) {
+  return isPrimaryDownError(error) ? (e.primary_down_since ?? now) : e.primary_down_since
+}
+// Mark an error from the PLC directory so it is never counted as the primary being down.
+export async function asPlcLookup(promise) {
+  try { return await promise } catch (error) {
+    if (error && typeof error === 'object') error.plcLookup = true
+    throw error
+  }
+}
+
+// The apps allowed to read a restored profile Space. The enrolling app is always in the
+// list, so a member who shared with nobody never ends up with an empty list plus public
+// reads (which the protocol reads as "any app may read").
+export function takeoverAllowedApps(known, enrollingAppId, sharedAppIds) {
+  const list = [...sharedAppIds.filter(id => known.has(id)).map(id => known.get(id)), known.get(enrollingAppId)]
+  return [...new Set(list.filter(Boolean))]
+}
+export function spacePolicy(allowedApps) {
+  return { $type: 'com.atproto.memberspace.policy', publicRead: allowedApps.length > 0, publicWrite: false, allowedApps }
+}

@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { assertPublicHttps, blobMatchesCid, contentDigest, jfetch } from './common.mjs'
+import { asPlcLookup, assertPublicHttps, blobMatchesCid, contentDigest, jfetch, nextPrimaryDownSince } from './common.mjs'
 import { kemKey, pdsEndpoint, plcDocument } from './plc.mjs'
 import { clientMetadataUrl, openReader, ownerSpace } from './space-read.mjs'
 import { readCopy, writeCopy } from './store.mjs'
@@ -12,7 +12,6 @@ const MAX_BLOBS = 100
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024
 const MAX_RECORD_BYTES = 16 * 1024 * 1024
 
-const networkError = error => error.name === 'TimeoutError' || error.name === 'TypeError' || error.status >= 500
 
 // One task at a time per member inside this process, so a poll can never write a copy
 // back after a removal or acknowledgement deleted it.
@@ -38,7 +37,7 @@ async function syncLocked(ctx, did, { force, allowPending, activate }) {
   const now = Date.now()
   const guard = !config.allowLocal
   try {
-    const doc = await plcDocument(config.plcUrl, did)
+    const doc = await asPlcLookup(plcDocument(config.plcUrl, did))
     const endpoint = pdsEndpoint(doc)
     if (new URL(endpoint).origin === new URL(config.publicPds).origin) return { skipped: 'identity already points at this home' }
     const pds = await assertPublicHttps(endpoint, config.allowLocal)
@@ -116,7 +115,7 @@ async function syncLocked(ctx, did, { force, allowPending, activate }) {
     if (store.get(did)) {
       store.update(did, {
         last_checked_at: now, fail_count: e.fail_count + 1, last_error: String(error.message).slice(0, 300),
-        primary_down_since: networkError(error) ? (e.primary_down_since ?? now) : e.primary_down_since,
+        primary_down_since: nextPrimaryDownSince(error, e, now),
       })
     }
     throw error

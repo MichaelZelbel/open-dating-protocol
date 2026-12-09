@@ -97,6 +97,8 @@ unit() {
   run_node deploy/standby-service/*.test.mjs
   run_node deploy/cherry-seed/*.test.mjs
   run_node tools/account-migration/migrate.test.mjs
+  # Linux only (flock); the test says so itself and passes quietly elsewhere
+  bash tests/test-authority-health-lock.sh >/dev/null
   (cd deploy/authority-service && npm ci --omit=dev --ignore-scripts >/dev/null)
   run_node deploy/authority-service/*.test.mjs
   # jsonschema in a throwaway environment: uv where it exists (the factory machine has no python3-venv), else venv + pip

@@ -1,11 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { HttpError, assertPublicHttps, b64u, contentDigest, jfetch, unwrapSecret, wrapSecret } from './common.mjs'
+import { HttpError, assertPublicHttps, b64u, contentDigest, jfetch, spacePolicy, takeoverAllowedApps, unwrapSecret, wrapSecret } from './common.mjs'
 import { keypairFromHex, newRotationKey, pdsEndpoint, plcData, plcDocument, updatePlc } from './plc.mjs'
 import { seal } from './seal.mjs'
 import { DATING_SPACE, ownerSpace } from './space-read.mjs'
-import { readCopy } from './store.mjs'
+import { readCopy, sealedNames } from './store.mjs'
 
 const xrpc = (base, method) => `${base}/xrpc/${method}`
 const basic = password => `Basic ${Buffer.from(`admin:${password}`).toString('base64')}`
@@ -46,9 +46,10 @@ export async function takeoverPlan(ctx, did, { force = false } = {}) {
   const registry = (await jfetch(`${config.accountsOrigin}/v1/apps`)).apps
   const known = new Map(registry.map(app => [app.id, app.clientId]))
   const shared = JSON.parse(e.shared_apps)
-  const allowedApps = shared.filter(id => known.has(id)).map(id => known.get(id))
   const skippedApps = shared.filter(id => !known.has(id))
   if (!known.has(e.app_id)) throw new HttpError(409, 'The enrolling app is not registered at this home', 'AppNotRegistered')
+  // The enrolling app always keeps access, so the list is never empty (see spacePolicy).
+  const allowedApps = takeoverAllowedApps(known, e.app_id, shared)
   return { e, doc, data, reachable, allowedApps, skippedApps, handleLabel: (e.handle ?? 'member').split('.')[0] }
 }
 
@@ -179,7 +180,7 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
   if (new URL(pdsEndpoint(doc)).origin !== new URL(config.publicPds).origin) throw new Error('The identity does not point at this home after the update')
   const handle = state.handle
   const sealedCredentials = seal(JSON.parse(e.delivery_jwk), Buffer.from(JSON.stringify({ did, handle, password, pds: config.publicPds })), did)
-  const sealed = fs.existsSync(path.join(dir, 'sealed')) ? fs.readdirSync(path.join(dir, 'sealed')).map(n => n.replace(/\.json$/, '')) : []
+  const sealed = sealedNames(dir)
   const result = {
     did, handle, pds: config.publicPds, completedAt: Date.now(), sealedCredentials,
     restored: state.restored, skippedApps: plan.skippedApps, sealedRecords: sealed, copyRev: manifest.rev, copySyncedAt: manifest.syncedAt,
@@ -249,7 +250,7 @@ async function restore(ctx, { did, auth, dir, records, manifest, allowedApps, lo
     await jfetch(xrpc(config.pds, 'com.atproto.space.createSpace'), {
       headers: auth, body: {
         spaceType: DATING_SPACE, skey: 'profile',
-        policy: { $type: 'com.atproto.memberspace.policy', publicRead: true, publicWrite: false, allowedApps },
+        policy: spacePolicy(allowedApps),
       },
     })
   } catch (error) {

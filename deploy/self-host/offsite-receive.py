@@ -18,6 +18,9 @@ SHA = re.compile(r'[0-9a-f]{64}')
 MAX_SIZE = 60 * 1024**3
 RESERVE = 10 * 1024**3
 RETENTION_DAYS = 30
+# Each directory always keeps its newest archives, however old, so a home that died or stopped
+# sending never loses its last copies to the age rule.
+MIN_KEPT_ARCHIVES = 7
 
 
 def fail(message):
@@ -33,9 +36,16 @@ def hash_file(path):
 
 
 def prune(backups=BACKUPS):
+    # Never delete the newest archives of a directory, however old: if a home dies or stops
+    # sending, its last copies are exactly the ones that are needed.
     cutoff = datetime.now(timezone.utc).timestamp() - RETENTION_DAYS * 86400
-    for path in backups.iterdir():
-        if NAME.fullmatch(path.name) and path.is_file() and not path.is_symlink() and path.stat().st_mtime < cutoff:
+    archives = sorted(
+        ((path.stat().st_mtime, path.name, path) for path in backups.iterdir()
+         if NAME.fullmatch(path.name) and path.is_file() and not path.is_symlink()),
+        reverse=True,
+    )
+    for mtime, _, path in archives[MIN_KEPT_ARCHIVES:]:
+        if mtime < cutoff:
             path.unlink()
 
 
