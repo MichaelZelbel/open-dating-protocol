@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS writer_state (did TEXT PRIMARY KEY, repo_rev TEXT, sp
 CREATE TABLE IF NOT EXISTS writer_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, did TEXT NOT NULL, repo_rev TEXT, space_rev TEXT, removed INTEGER NOT NULL, changed_at INTEGER NOT NULL);`)
 const issueCount = db.prepare('SELECT COUNT(*) AS n FROM issuances WHERE sub=? AND issued_at>?')
 const insertIssue = db.prepare('INSERT INTO issuances (sub, issued_at) VALUES (?, ?)')
+const deleteIssue = db.prepare('DELETE FROM issuances WHERE rowid=?')
 const usedToken = db.prepare('SELECT 1 FROM used_tokens WHERE jti_hash=?')
 const saveToken = db.prepare('INSERT INTO used_tokens (jti_hash,used_at) VALUES (?,?)')
 const pendingAdmission = db.prepare('INSERT INTO pending_admissions (sub,did,jti_hash,started_at) VALUES (?,?,?,?)')
@@ -149,6 +150,8 @@ async function adultUser(request) {
   const jwt = auth.slice(7)
   const id=request.headers['x-odp-client']||defaultAppId
   if(id===null)throw new ApiError(403,'Say which dating client with x-odp-client')
+  // Read the file again on every request, so a client taken out of it loses its sign-in powers at once.
+  const partners=currentPartners()
   if(typeof id !== 'string' || !Object.hasOwn(partners,id))throw new ApiError(403,'Unknown dating client')
   if(originPolicy(partners,defaultAppId,request.headers['x-odp-client'],request.headers.origin).mismatch)throw new ApiError(403,'This origin may not use that dating client')
   const partner=partners[id]
@@ -226,10 +229,18 @@ async function authoritySession() {
 }
 async function invite(sub) {
   const now = Date.now()
-  if (issueCount.get(sub, now-86400000).n >= 5) throw new ApiError(429, 'Too many account invitations today')
+  // Reserve the place before any await: parallel requests from one account must not all pass the check.
+  db.exec('BEGIN IMMEDIATE')
+  let reserved
+  try {
+    if (issueCount.get(sub, now-86400000).n >= 5) throw new ApiError(429, 'Too many account invitations today')
+    reserved = insertIssue.run(sub, now).lastInsertRowid
+    db.exec('COMMIT')
+  } catch (error) { db.exec('ROLLBACK'); throw error }
   const admin = Buffer.from(`admin:${config.adminPassword}`).toString('base64')
-  const result = await atCall('com.atproto.server.createInviteCode', {useCount:1}, `Basic ${admin}`)
-  insertIssue.run(sub, now)
+  let result
+  try { result = await atCall('com.atproto.server.createInviteCode', {useCount:1}, `Basic ${admin}`) }
+  catch (error) { deleteIssue.run(reserved); throw error }
   return {inviteCode:result.code, pdsUrl:config.publicPds}
 }
 async function admit(sub, token) {
@@ -461,11 +472,13 @@ function respond(res,status,obj,origin) {
   res.end(body)
 }
 const server=http.createServer(async(req,res)=>{
-  const origin=originPolicy(partners,defaultAppId,req.headers['x-odp-client'],req.headers.origin).allowOrigin
-  if(req.method==='OPTIONS'){
-    res.writeHead(origin?204:403,{'access-control-allow-origin':origin||'null','access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'authorization,content-type,x-odp-client','access-control-max-age':'300','vary':'Origin'});res.end();return
-  }
+  let origin
   try {
+    // The partners file is read per request; an unreadable file answers 503 instead of crashing.
+    origin=originPolicy(currentPartners(),defaultAppId,req.headers['x-odp-client'],req.headers.origin).allowOrigin
+    if(req.method==='OPTIONS'){
+      res.writeHead(origin?204:403,{'access-control-allow-origin':origin||'null','access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'authorization,content-type,x-odp-client','access-control-max-age':'300','vary':'Origin'});res.end();return
+    }
     if(req.url==='/logo.svg'&&req.method==='GET'){
       const svg='<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#24384b"/><text x="64" y="79" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif" font-size="40" font-weight="700">ODP</text></svg>'
       res.writeHead(200,{'content-type':'image/svg+xml','content-length':Buffer.byteLength(svg),'cache-control':'public,max-age=86400'});res.end(svg);return
@@ -493,6 +506,7 @@ const server=http.createServer(async(req,res)=>{
     let body=''
     for await(const chunk of req){body+=chunk;if(body.length>16384)throw new ApiError(413,'Request too large')}
     const input=body?JSON.parse(body):{}
+    if(input===null||typeof input!=='object'||Array.isArray(input))throw new ApiError(400,'The request body must be a JSON object')
     if(req.url==='/v1/space/credential')return respond(res,200,await partnerCredential(req,input.credentialKey),origin)
     if(req.url==='/v1/withdraw')return respond(res,200,await withdraw(input.delegationToken),origin)
     if(req.url==='/v1/intimate-space')return respond(res,200,await discoverIntimateSpace(req,input),origin)

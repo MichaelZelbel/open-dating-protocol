@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import net from 'node:net'
+import http from 'node:http'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
@@ -28,12 +29,12 @@ function copyService(dir) {
 }
 
 // Without a partners file the service runs as the lab home does: one app, described by ODP_APP_* settings.
-async function startService(dir, partnersFile, db) {
+async function startService(dir, partnersFile, db, { pds = 'http://127.0.0.1:9', preload } = {}) {
   const port = await freePort()
-  const child = spawn('node', [path.join(dir, 'server.mjs')], {
+  const child = spawn('node', [...(preload ? ['--import', preload] : []), path.join(dir, 'server.mjs')], {
     cwd: dir, stdio: ['ignore', 'ignore', 'pipe'],
     env: {
-      PATH: process.env.PATH, ODP_ADMISSION_PORT: String(port), ODP_PDS_URL: 'http://127.0.0.1:9', ODP_SPACE_URI: 'at:space/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/x/main',
+      PATH: process.env.PATH, ODP_ADMISSION_PORT: String(port), ODP_PDS_URL: pds, ODP_SPACE_URI: 'at:space/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/x/main',
       ODP_SPACE_AUTHORITY_DID: 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa', ODP_SPACE_AUTHORITY_PASSWORD: 'p', PDS_ADMIN_PASSWORD: 'p',
       ODP_ADMISSION_DB: db, ODP_HOME_APP_ID: 'alpha',
       ...(partnersFile ? { ODP_PARTNERS_FILE: partnersFile } : {
@@ -145,4 +146,105 @@ test('an app taken out of the partners file is refused at once, without a restar
 
   fs.writeFileSync(partnersFile, '{not json')
   for (const route of [credential, space]) assert.equal(await call('token-alpha', ...route), 503, route[0])
+})
+
+// A stand-in for the dating client's sign-in check (the service insists on https) and for the PDS's invite call.
+function verifyPreload(dir) {
+  const file = path.join(dir, 'verify-preload.mjs')
+  fs.writeFileSync(file, `const real = globalThis.fetch
+globalThis.fetch = (url, options) => String(url).endsWith('.example.test/verify')
+  ? Promise.resolve(Response.json({ subject: 'user-1', age: 30, emailConfirmed: true, adultConfirmed: true, consent: true }))
+  : real(url, options)
+`)
+  return file
+}
+async function fakePds(handler) {
+  const calls = { n: 0 }
+  const server = http.createServer(async (req, res) => {
+    req.resume()
+    if (req.url !== '/xrpc/com.atproto.server.createInviteCode') { res.writeHead(404); res.end('{}'); return }
+    calls.n += 1
+    await handler(res, calls.n)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return { calls, server, url: `http://127.0.0.1:${server.address().port}` }
+}
+const invite = (port, client = 'alpha') => fetch(`http://127.0.0.1:${port}/v1/invites`, {
+  method: 'POST', headers: { authorization: 'Bearer jwt', 'content-type': 'application/json', 'x-odp-client': client }, body: '{}',
+})
+
+test('a dating client taken out of the partners file can no longer mint invites, without a restart', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odp-invite-revoked-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  copyService(path.join(dir, 'svc'))
+  const pds = await fakePds((res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"code":"c-1"}') })
+  t.after(() => pds.server.close())
+  const partnersFile = path.join(dir, 'partners.json')
+  fs.writeFileSync(partnersFile, JSON.stringify({ alpha: partner('alpha'), beta: partner('beta') }))
+  const { port, child } = await startService(path.join(dir, 'svc'), partnersFile, path.join(dir, 'a.sqlite'), { pds: pds.url, preload: verifyPreload(dir) })
+  t.after(() => child.kill())
+  assert.equal((await invite(port, 'beta')).status, 200)
+  fs.writeFileSync(partnersFile, JSON.stringify({ alpha: partner('alpha') }))
+  assert.equal((await invite(port, 'beta')).status, 403)
+  assert.equal((await invite(port, 'alpha')).status, 200)
+  // an unreadable file is a 503 answer, never a crash
+  fs.writeFileSync(partnersFile, '{not json')
+  assert.equal((await invite(port, 'alpha')).status, 503)
+  assert.equal((await fetch(`http://127.0.0.1:${port}/v1/apps`)).status, 503)
+  assert.equal(child.exitCode, null)
+  fs.writeFileSync(partnersFile, JSON.stringify({ alpha: partner('alpha') }))
+  assert.equal((await invite(port, 'alpha')).status, 200)
+})
+
+test('a request body that is not a JSON object gets 400, not 500', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odp-body-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  copyService(path.join(dir, 'svc'))
+  const { port, child } = await startService(path.join(dir, 'svc'), undefined, path.join(dir, 'a.sqlite'))
+  t.after(() => child.kill())
+  for (const body of ['null', '5', '[1]', '"x"']) {
+    const r = await fetch(`http://127.0.0.1:${port}/v1/space/credential`, { method: 'POST', headers: { authorization: 'Bearer x', 'content-type': 'application/json' }, body })
+    assert.equal(r.status, 400, body)
+  }
+})
+
+test('parallel invite requests from one account cannot pass the daily limit, and a failed invite gives its place back', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odp-invite-race-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  copyService(path.join(dir, 'svc'))
+  let fail = false
+  const pds = await fakePds(async (res, n) => {
+    await new Promise((r) => setTimeout(r, 200))
+    if (fail) { res.writeHead(500, { 'content-type': 'application/json' }); res.end('{}'); return }
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ code: `c-${n}` }))
+  })
+  t.after(() => pds.server.close())
+  const partnersFile = path.join(dir, 'partners.json')
+  fs.writeFileSync(partnersFile, JSON.stringify({ alpha: partner('alpha') }))
+  const { port, child } = await startService(path.join(dir, 'svc'), partnersFile, path.join(dir, 'a.sqlite'), { pds: pds.url, preload: verifyPreload(dir) })
+  t.after(() => child.kill())
+  const statuses = (await Promise.all(Array.from({ length: 12 }, () => invite(port)))).map((r) => r.status)
+  assert.equal(statuses.filter((s) => s === 200).length, 5, statuses.join())
+  assert.equal(statuses.filter((s) => s === 429).length, 7, statuses.join())
+  assert.equal(pds.calls.n, 5)
+})
+
+test('an invite that fails at the PDS does not use up the daily limit', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odp-invite-fail-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  copyService(path.join(dir, 'svc'))
+  let fail = true
+  const pds = await fakePds(async (res) => {
+    if (fail) { res.writeHead(500, { 'content-type': 'application/json' }); res.end('{}'); return }
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"code":"c"}')
+  })
+  t.after(() => pds.server.close())
+  const partnersFile = path.join(dir, 'partners.json')
+  fs.writeFileSync(partnersFile, JSON.stringify({ alpha: partner('alpha') }))
+  const { port, child } = await startService(path.join(dir, 'svc'), partnersFile, path.join(dir, 'a.sqlite'), { pds: pds.url, preload: verifyPreload(dir) })
+  t.after(() => child.kill())
+  for (let i = 0; i < 6; i += 1) assert.equal((await invite(port)).status, 502)
+  fail = false
+  for (let i = 0; i < 5; i += 1) assert.equal((await invite(port)).status, 200, `invite ${i}`)
+  assert.equal((await invite(port)).status, 429)
 })
