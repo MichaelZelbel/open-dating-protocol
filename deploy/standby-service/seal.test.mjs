@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { asPlcLookup, isPrimaryDownError, spacePolicy, takeoverAllowedApps } from './common.mjs'
+import { asPlcLookup, isPrimaryDownError, nextPrimaryDownSince, primaryStatus, spacePolicy, takeoverAllowedApps } from './common.mjs'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import http from 'node:http'
@@ -110,4 +110,19 @@ test('a truncated tag on a wrapped secret is refused', () => {
   const parts = stored.split(':')
   parts[4] = Buffer.from(parts[4], 'base64url').subarray(0, 4).toString('base64url')
   assert.throws(() => unwrapSecret('long random secret', parts.join(':')), /bad authentication tag/)
+})
+
+test('the status answer says unreachable only after a failure of the primary itself', async () => {
+  const fresh = { fail_count: 0, primary_down_since: null, last_error: null }
+  // a PLC directory outage: the sync fails, but the primary is not blamed
+  const plcError = await asPlcLookup(Promise.reject(new TypeError('fetch failed'))).catch(e => e)
+  const afterPlc = { ...fresh, fail_count: 1, last_error: 'fetch failed', primary_down_since: nextPrimaryDownSince(plcError, fresh, 1000) }
+  assert.deepEqual(primaryStatus(afterPlc), { reachable: true, unreachableSince: null, consecutiveFailures: 1, lastError: 'fetch failed' })
+  // the primary refuses connections
+  const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+  const afterRefused = { ...fresh, fail_count: 1, last_error: refused.message, primary_down_since: nextPrimaryDownSince(refused, fresh, 2000) }
+  assert.equal(primaryStatus(afterRefused).reachable, false)
+  assert.equal(primaryStatus(afterRefused).unreachableSince, 2000)
+  // the first time of going down is kept
+  assert.equal(nextPrimaryDownSince(refused, afterRefused, 9000), 2000)
 })

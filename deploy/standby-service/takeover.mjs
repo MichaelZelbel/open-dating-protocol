@@ -5,7 +5,7 @@ import { HttpError, assertPublicHttps, b64u, contentDigest, jfetch, spacePolicy,
 import { keypairFromHex, newRotationKey, pdsEndpoint, plcData, plcDocument, updatePlc } from './plc.mjs'
 import { seal } from './seal.mjs'
 import { DATING_SPACE, ownerSpace } from './space-read.mjs'
-import { readCopy } from './store.mjs'
+import { readCopy, sealedNames } from './store.mjs'
 
 const xrpc = (base, method) => `${base}/xrpc/${method}`
 const basic = password => `Basic ${Buffer.from(`admin:${password}`).toString('base64')}`
@@ -180,7 +180,7 @@ export async function takeover(ctx, did, { force = false, log = () => {} } = {})
   if (new URL(pdsEndpoint(doc)).origin !== new URL(config.publicPds).origin) throw new Error('The identity does not point at this home after the update')
   const handle = state.handle
   const sealedCredentials = seal(JSON.parse(e.delivery_jwk), Buffer.from(JSON.stringify({ did, handle, password, pds: config.publicPds })), did)
-  const sealed = fs.existsSync(path.join(dir, 'sealed')) ? fs.readdirSync(path.join(dir, 'sealed')).map(n => n.replace(/\.json$/, '')) : []
+  const sealed = sealedNames(dir)
   const result = {
     did, handle, pds: config.publicPds, completedAt: Date.now(), sealedCredentials,
     restored: state.restored, skippedApps: plan.skippedApps, sealedRecords: sealed, copyRev: manifest.rev, copySyncedAt: manifest.syncedAt,

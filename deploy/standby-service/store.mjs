@@ -94,13 +94,12 @@ export function writeSealedFile(file, value) {
 }
 
 // Every sealed record of a member. A record that cannot be read is reported on its own
-// (`null` plus a note) so one damaged file never hides the others.
+// (left out of `sealed`, named in `unreadable`) so one damaged file never hides the others.
 export function readAllSealed(dir) {
   const sealed = {}
   const unreadable = {}
   for (const name of sealedNames(dir)) {
     try { sealed[name] = JSON.parse(fs.readFileSync(path.join(dir, 'sealed', `${name}.json`), 'utf8')) } catch (error) {
-      sealed[name] = null
       unreadable[name] = `Unreadable: ${String(error.message).slice(0, 120)}`
     }
   }

@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { asPlcLookup, assertPublicHttps, blobMatchesCid, contentDigest, isPrimaryDownError, jfetch } from './common.mjs'
+import { asPlcLookup, assertPublicHttps, blobMatchesCid, contentDigest, jfetch, nextPrimaryDownSince } from './common.mjs'
 import { kemKey, pdsEndpoint, plcDocument } from './plc.mjs'
 import { clientMetadataUrl, openReader, ownerSpace } from './space-read.mjs'
 import { readCopy, writeCopy } from './store.mjs'
@@ -115,7 +115,7 @@ async function syncLocked(ctx, did, { force, allowPending, activate }) {
     if (store.get(did)) {
       store.update(did, {
         last_checked_at: now, fail_count: e.fail_count + 1, last_error: String(error.message).slice(0, 300),
-        primary_down_since: isPrimaryDownError(error) ? (e.primary_down_since ?? now) : e.primary_down_since,
+        primary_down_since: nextPrimaryDownSince(error, e, now),
       })
     }
     throw error

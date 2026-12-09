@@ -2,7 +2,7 @@ import { createPrivateKey, sign } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { HttpError, appIdPattern, didPattern, assertPublicHttps, jfetch, stable, wrapSecret } from './common.mjs'
+import { HttpError, appIdPattern, didPattern, assertPublicHttps, jfetch, primaryStatus, stable, wrapSecret } from './common.mjs'
 import { loadConfig } from './config.mjs'
 import { handleOf, newRotationKey, pdsEndpoint, plcData, plcDocument } from './plc.mjs'
 import { checkDeliveryKey } from './seal.mjs'
@@ -45,7 +45,7 @@ export function createService(config = loadConfig()) {
       enrolledAt: e.activated_at, lastSyncedAt: e.last_synced_at, lastCheckedAt: e.last_checked_at, spaceRev: e.last_rev,
       copy: { records: e.record_count, blobs: e.blob_count, bytes: e.byte_count, digest: e.digest, collections: manifestOf()?.records?.map(r => `${r.collection}/${r.rkey}`) },
       sealed: (() => { try { return sealedNames(store.dir(e.did)) } catch { return [] } })(),
-      primary: { reachable: e.fail_count === 0, unreachableSince: e.primary_down_since, consecutiveFailures: e.fail_count, lastError: e.last_error },
+      primary: primaryStatus(e),
     }
   }
   function signReceipt(payload) {

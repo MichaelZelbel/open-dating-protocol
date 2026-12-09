@@ -213,6 +213,14 @@ export function isPrimaryDownError(error) {
   // plain fetch (local test setups) reports connection failures as a TypeError
   return error.name === 'TypeError'
 }
+// What the status answer says about the primary. Failed syncs are counted honestly, but the
+// primary only counts as unreachable once a failure of the primary itself was seen.
+export function primaryStatus(e) {
+  return { reachable: e.primary_down_since == null, unreachableSince: e.primary_down_since, consecutiveFailures: e.fail_count, lastError: e.last_error }
+}
+export function nextPrimaryDownSince(error, e, now) {
+  return isPrimaryDownError(error) ? (e.primary_down_since ?? now) : e.primary_down_since
+}
 // Mark an error from the PLC directory so it is never counted as the primary being down.
 export async function asPlcLookup(promise) {
   try { return await promise } catch (error) {

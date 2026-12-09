@@ -66,7 +66,8 @@ test('sealed records are written through a temporary file, and one unreadable re
     assert.deepEqual(sealedNames(dir).sort(), ['broken', 'intimate'])
     const { sealed, unreadable } = readAllSealed(dir)
     assert.deepEqual(sealed.intimate, { v: 1, ct: 'b' })
-    assert.equal(sealed.broken, null)
+    assert.equal('broken' in sealed, false)
+    assert.deepEqual(Object.keys(sealed), ['intimate'])
     assert.match(unreadable.broken, /Unreadable/)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
