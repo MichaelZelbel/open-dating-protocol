@@ -9,7 +9,7 @@ import path from 'node:path'
 import net from 'node:net'
 import http from 'node:http'
 import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { registerFeedClient } from '../cherry-seed/feed-client.mjs'
 
@@ -247,4 +247,24 @@ test('an invite that fails at the PDS does not use up the daily limit', async (t
   fail = false
   for (let i = 0; i < 5; i += 1) assert.equal((await invite(port)).status, 200, `invite ${i}`)
   assert.equal((await invite(port)).status, 429)
+})
+
+test('an app taken out of the partners file disappears from the app list and its client metadata without a restart', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odp-apps-revoked-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  copyService(path.join(dir, 'svc'))
+  const jwk = generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'jwk' })
+  const listed = (id) => ({ ...partner(id), profilePublicJwk: { ...jwk, kid: id } })
+  const partnersFile = path.join(dir, 'partners.json')
+  fs.writeFileSync(partnersFile, JSON.stringify({ alpha: listed('alpha'), beta: listed('beta') }))
+  const { port, child } = await startService(path.join(dir, 'svc'), partnersFile, path.join(dir, 'a.sqlite'))
+  t.after(() => child.kill())
+  const get = (route) => fetch(`http://127.0.0.1:${port}${route}`)
+  const ids = async () => (await (await get('/v1/apps')).json()).apps.map((a) => a.id).sort()
+  assert.deepEqual(await ids(), ['alpha', 'beta'])
+  assert.equal((await get('/v1/apps/beta/client-metadata.json')).status, 200)
+  fs.writeFileSync(partnersFile, JSON.stringify({ alpha: listed('alpha') }))
+  assert.deepEqual(await ids(), ['alpha'])
+  assert.equal((await get('/v1/apps/beta/client-metadata.json')).status, 404)
+  assert.equal((await get('/v1/apps/alpha/client-metadata.json')).status, 200)
 })

@@ -61,7 +61,9 @@ CREATE TABLE IF NOT EXISTS admissions (sub TEXT PRIMARY KEY, did TEXT UNIQUE NOT
 CREATE TABLE IF NOT EXISTS used_tokens (jti_hash TEXT PRIMARY KEY, used_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS pending_admissions (sub TEXT PRIMARY KEY, did TEXT UNIQUE NOT NULL, jti_hash TEXT UNIQUE NOT NULL, started_at INTEGER NOT NULL);`)
 const memberships=membershipStore(db)
-const apps=profileAppRegistry(partners,config.accountsOrigin)
+profileAppRegistry(partners,config.accountsOrigin) // startup check only: refuses to start on an invalid key
+// Rebuilt per request so an app taken out of the partners file stops being recognised without a restart.
+function currentApps(){return profileAppRegistry(currentPartners(),config.accountsOrigin)}
 const directory=profileDirectory(db)
 const intimate=intimateManager(config.accountsOrigin)
 const claimIntimateProof=intimateAccessReplayStore(db)
@@ -333,7 +335,7 @@ function authenticateFeed(request) {
   return client.id
 }
 async function updateProfileDirectory(sub,appId,input) {
-  const { mode, appIds }=resolveProfileSharing(input,apps,appId)
+  const { mode, appIds }=resolveProfileSharing(input,currentApps(),appId)
   const proof=await validateDelegation(input.delegationToken)
   const did=proof.iss
   const spaceUri=ownerProfileSpace(did)
@@ -351,7 +353,7 @@ async function updateProfileDirectory(sub,appId,input) {
 }
 function profileDirectoryPage(request) {
   const clientId=authenticateFeed(request)
-  if(!apps.has(clientId))throw new ApiError(403,'Client is not registered for profile discovery')
+  if(!currentApps().has(clientId))throw new ApiError(403,'Client is not registered for profile discovery')
   const url=new URL(request.url,'http://127.0.0.1')
   const after=Number(url.searchParams.get('after')||'0')
   const limit=Number(url.searchParams.get('limit')||'100')
@@ -374,6 +376,7 @@ function intimateParameters(ownerDid,readerDid,appId) {
   return {p_owner_did:ownerDid,p_reader_did:readerDid,p_app_id:appId}
 }
 async function managedIntimateAccess(req,url) {
+  const apps=currentApps()
   return checkIntimateAccess({
     url,auth:req.headers.authorization,manager:intimate,
     signingKey:did=>signingKey(did,AbortSignal.timeout(3500)),
@@ -386,7 +389,7 @@ async function managedIntimateAccess(req,url) {
 }
 async function discoverIntimateSpace(req,input) {
   const appId=authenticateFeed(req)
-  if(!apps.has(appId))throw new ApiError(403,'Client is not registered for profile discovery')
+  if(!currentApps().has(appId))throw new ApiError(403,'Client is not registered for profile discovery')
   const ownerDid=input?.ownerDid
   if(typeof ownerDid!=='string'||!/^did:plc:[a-z2-7]{24}$/.test(ownerDid))
     throw new ApiError(400,'An AT profile identity is required')
@@ -497,9 +500,9 @@ const server=http.createServer(async(req,res)=>{
       const path=url.pathname
       if(path==='/.well-known/did.json')return respond(res,200,intimate.document,origin)
       if(path===`/xrpc/${intimateAccessMethod}`)return respond(res,200,await managedIntimateAccess(req,url),origin)
-      if(path==='/v1/apps')return respond(res,200,{apps:apps.list()},origin)
+      if(path==='/v1/apps')return respond(res,200,{apps:currentApps().list()},origin)
       const metadata=/^\/v1\/apps\/([a-z][a-z0-9-]{1,40})\/client-metadata\.json$/.exec(path)
-      if(metadata)return respond(res,200,apps.metadata(metadata[1]),origin)
+      if(metadata)return respond(res,200,currentApps().metadata(metadata[1]),origin)
       if(path==='/v1/profile-directory')return respond(res,200,profileDirectoryPage(req),origin)
     }
     if(req.method!=='POST'||!['/v1/invites','/v1/admit','/v1/withdraw','/v1/space/credential','/v1/profile-directory','/v1/intimate-space'].includes(req.url)) throw new ApiError(404,'Not found')
