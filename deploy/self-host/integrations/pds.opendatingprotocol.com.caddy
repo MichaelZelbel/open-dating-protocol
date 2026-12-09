@@ -20,7 +20,8 @@ pds.opendatingprotocol.com, *.pds.opendatingprotocol.com {
   }
   # An upstream issue lets the public sync endpoint serve private Space blobs.
   # Dating clients use the authenticated com.atproto.space.getBlob endpoint.
-  @odp_public_blob path /xrpc/com.atproto.sync.getBlob
+  # Caddy's path match is exact, but the PDS also answers a trailing slash, so both forms are blocked.
+  @odp_public_blob path /xrpc/com.atproto.sync.getBlob /xrpc/com.atproto.sync.getBlob/*
   handle @odp_public_blob {
     respond "Not found" 404
   }

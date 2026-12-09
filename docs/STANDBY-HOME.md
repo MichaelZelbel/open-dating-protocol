@@ -47,7 +47,7 @@ The standby service is a separate process next to the accounts service. Install 
 
 1. Copy `deploy/standby-service` to `/opt/open-dating-protocol-standby`, run `npm ci --omit=dev --ignore-scripts` there.
 2. Create the `odp-standby` user and `/var/lib/open-dating-protocol/standby` (mode 700). Copy `standby.example.env` to `/etc/open-dating-protocol/standby.env` (mode 600) and fill it. Copy `standby-operator.example.env` to `/etc/open-dating-protocol/standby-operator.env` (mode 600, root only) and put the PDS admin password there. The operator runs takeover with `set -a; . /etc/open-dating-protocol/standby.env; . /etc/open-dating-protocol/standby-operator.env; set +a; node takeover-cli.mjs ...`. The data directory holds the rotation keys and members' copies: encrypt the disk and back up only to places that are as protected.
-3. Send `/v1/standby/*` on the accounts host to the service:
+3. On the public home the shipped `deploy/authority-service/accounts.opendatingprotocol.com.caddy` already carries this route, so there is nothing to add by hand there. On any other home, send `/v1/standby/*` on the accounts host to the service:
 
    ```text
    accounts.example.org {
