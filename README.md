@@ -1,12 +1,14 @@
 # Open Dating Protocol
 
+Website: [opendatingprotocol.com](https://opendatingprotocol.com)
+
 Open Dating Protocol is a draft set of shared rules for dating apps built on AT Protocol. Its aim is simple: a person's dating profile should live with their AT Protocol account, so they can use more than one dating app without starting over.
 
 **Status: draft on the AT Protocol Spaces public beta (live since 1 December 2026).** The first private dating Space and its Lexicons are published. Cherishly is the first client, not the owner of the standard. Spaces is a beta: Bluesky has announced no date for leaving it, and the data in a Space is protected by access control on the hosts that serve it, not by end-to-end encryption.
 
 The first PDS is live at `pds.opendatingprotocol.com` on the Spaces public beta (the stock Bluesky PDS, pinned by digest, with one small patch). Its neutral account and admission service is at `accounts.opendatingprotocol.com`. Everything in this repository installs and expects the beta: a Space is addressed `at:space/{authorityDid}/{type}/{skey}`.
 
-Michael decided on 16 November 2026 to use this host for real Cherishly profiles, and on 3 December 2026 to move it from the alpha to the beta. Private media is read through the authenticated Space API; the public sync blob endpoint must be denied at the HTTPS proxy because of the documented upstream leak.
+Since 16 November 2026 this host has held real Cherishly profiles, and on 3 December 2026 it moved from the alpha to the beta. Private media is read through the authenticated Space API; the public sync blob endpoint must be denied at the HTTPS proxy because of the documented upstream leak.
 
 ## What runs where
 
