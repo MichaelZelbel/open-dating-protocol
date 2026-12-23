@@ -116,12 +116,16 @@ function guardedRequest(url, { method, headers, payload, timeout }) {
   })
 }
 
+// An error made from a real HTTP answer of the server, as opposed to one made here (a refused address, a
+// timeout). The takeover check needs the difference: any answer means the server is alive.
+const answeredBy = error => Object.assign(error, { answered: true })
+
 async function readCapped(body, maxBytes) {
   const parts = []
   let size = 0
   for await (const part of body) {
     size += part.length
-    if (size > maxBytes) throw new HttpError(413, 'Response too large')
+    if (size > maxBytes) throw answeredBy(new HttpError(413, 'Response too large'))
     parts.push(part)
   }
   return Buffer.concat(parts)
@@ -142,17 +146,17 @@ export async function jfetch(url, { method, body, headers, token, raw, timeout =
     ? await guardedRequest(url, { method: verb, headers: h, payload, timeout })
     : await fetch(url, { method: verb, headers: h, body: payload, redirect: 'error', signal: AbortSignal.timeout(timeout) })
   const limit = maxBytes ?? (raw ? 64 * 1024 * 1024 : 16 * 1024 * 1024)
-  if (Number(response.headers.get('content-length')) > limit) throw new HttpError(413, 'Response too large')
+  if (Number(response.headers.get('content-length')) > limit) throw answeredBy(new HttpError(413, 'Response too large'))
   const bytes = await readCapped(response.body ?? [], limit)
   if (raw) {
-    if (!response.ok) throw new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status}`)
+    if (!response.ok) throw answeredBy(new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status}`))
     return { bytes, headers: response.headers }
   }
   const text = bytes.toString('utf8')
   let data
   try { data = text ? JSON.parse(text) : undefined } catch { data = { message: text.slice(0, 200) } }
   if (!response.ok) {
-    throw new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status} ${data?.error ?? ''} ${data?.message ?? ''}`.trim(), data?.error)
+    throw answeredBy(new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status} ${data?.error ?? ''} ${data?.message ?? ''}`.trim(), data?.error))
   }
   return data
 }

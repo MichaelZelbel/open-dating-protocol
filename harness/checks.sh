@@ -94,6 +94,8 @@ unit() {
     n="$(printf '%s\n' "$out" | sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' | tail -1)"
     total=$((total + ${n:-0}))
   }
+  # takeover-plan.test.mjs loads the PLC libraries of the standby service
+  (cd deploy/standby-service && npm ci --omit=dev --ignore-scripts >/dev/null)
   run_node deploy/standby-service/*.test.mjs
   run_node deploy/cherry-seed/*.test.mjs
   run_node tools/account-migration/migrate.test.mjs

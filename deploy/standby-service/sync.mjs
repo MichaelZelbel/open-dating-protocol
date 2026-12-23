@@ -47,7 +47,7 @@ async function syncLocked(ctx, did, { force, allowPending, activate }) {
     let rev = null
     try { rev = (await reader.commit()).commit?.rev ?? null } catch (error) { if (error.status === 403) throw error }
     if (!force && rev && rev === e.last_rev) {
-      store.update(did, { last_checked_at: now, fail_count: 0, last_error: null, primary_down_since: null })
+      store.update(did, { last_checked_at: now, last_ok_at: now, fail_count: 0, last_error: null, primary_down_since: null })
       return { changed: false, rev }
     }
     const dir = store.dir(did)
@@ -103,7 +103,7 @@ async function syncLocked(ctx, did, { force, allowPending, activate }) {
     if (!current || !(current.status === 'active' || (allowPending && current.status === 'pending'))) return { skipped: 'enrollment changed during the sync' }
     writeCopy(dir, { records, blobs, repoCar, spaceStar, manifest })
     store.update(did, {
-      last_rev: rev, last_repo_rev: repoRev, last_synced_at: now, last_checked_at: now, record_count: records.length,
+      last_rev: rev, last_repo_rev: repoRev, last_synced_at: now, last_checked_at: now, last_ok_at: now, record_count: records.length,
       blob_count: manifestBlobs.length, byte_count: total, digest, fail_count: 0, last_error: null, primary_down_since: null,
       handle: (doc.alsoKnownAs?.find(a => a.startsWith('at://')) ?? '').slice(5) || e.handle, primary_pds: pds,
       // The first copy of an enrollment turns it active in the same locked step, so an expiry

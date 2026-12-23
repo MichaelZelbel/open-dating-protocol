@@ -16,11 +16,20 @@ CREATE TABLE IF NOT EXISTS enrollments (
   rotation_key TEXT NOT NULL, rotation_did TEXT NOT NULL, recovery_key TEXT NOT NULL,
   delivery_jwk TEXT NOT NULL, shared_apps TEXT NOT NULL DEFAULT '[]', handle TEXT, primary_pds TEXT,
   created_at INTEGER NOT NULL, activated_at INTEGER,
-  last_rev TEXT, last_repo_rev TEXT, last_synced_at INTEGER, last_checked_at INTEGER,
+  last_rev TEXT, last_repo_rev TEXT, last_synced_at INTEGER, last_checked_at INTEGER, last_ok_at INTEGER,
   record_count INTEGER NOT NULL DEFAULT 0, blob_count INTEGER NOT NULL DEFAULT 0, byte_count INTEGER NOT NULL DEFAULT 0,
   digest TEXT, fail_count INTEGER NOT NULL DEFAULT 0, last_error TEXT, primary_down_since INTEGER,
   takeover_state TEXT, takeover_result TEXT);
 CREATE TABLE IF NOT EXISTS removals (did_hash TEXT PRIMARY KEY, enrollment_removed_at INTEGER NOT NULL);`)
+  // last_synced_at is when the copy's content last changed; last_ok_at is when a poll last found the copy
+  // current (see assessCopy). A store made before it existed gets the column; a row whose last check did not fail
+  // was current at that check.
+  if (!db.prepare('PRAGMA table_info(enrollments)').all().some(c => c.name === 'last_ok_at')) {
+    try {
+      db.exec('ALTER TABLE enrollments ADD COLUMN last_ok_at INTEGER')
+      db.exec('UPDATE enrollments SET last_ok_at=last_checked_at WHERE fail_count=0 AND last_checked_at IS NOT NULL')
+    } catch (error) { if (!/duplicate column/i.test(String(error.message))) throw error }
+  }
   const byDid = db.prepare('SELECT * FROM enrollments WHERE did=?')
   const columns = new Set(db.prepare('PRAGMA table_info(enrollments)').all().map(c => c.name))
   return {

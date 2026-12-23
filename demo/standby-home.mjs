@@ -281,6 +281,9 @@ function standbyEnv(home, { admin = false } = {}) {
     ODP_HOME_NAME: home.name,
     ODP_STANDBY_KEY_SECRET: home.keySecret,
     ODP_STANDBY_POLL_SECONDS: '2',
+    // The lab's outage is minutes old at most: no waiting for the 30 minutes a real home needs, and short pauses between probes.
+    ODP_STANDBY_MIN_PRIMARY_DOWN_MINUTES: '0',
+    ODP_STANDBY_PROBE_GAP_SECONDS: '1',
     ODP_STANDBY_MEMBER_EMAIL_DOMAIN: 'example.test',
     ODP_ALLOW_LOCAL_PLC: 'true',
   }
