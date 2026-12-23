@@ -46,6 +46,10 @@ The dating app must verify its own signed-in user and age/consent from trusted s
 
 The old way still works: fill a copy of `home.example.env` and `partners.example.json`, set mode 600, and run `sudo bash deploy/self-host/install-home.sh /root/odp-home.env`. The installer rewrites that file with the values it generated; a copy of your original stays beside it as `*.before-installer`.
 
+If a run stops before its end, the next run reminds you that the partner key it generated has to be given to the app, until one run has finished. The key is printed only when the output is a terminal; into a log the installer names the file (`/root/odp-partners.json`, mode 600) that holds it instead.
+
+`pds.env` is read by Docker Compose in raw form (`format: raw`), so a password containing `$`, ` #` or quotes arrives in the container exactly as written; this needs Docker Compose 2.30 or newer.
+
 The installer refuses an existing unrelated PDS, occupied ports (80, 443, 31342), weak placeholders and incomplete partner policy, before it installs Docker, Node, Caddy or the home (only small base tools such as Python and curl come first). It does not rotate a recovery key or overwrite another service's web routes. To install only the prerequisites, run `sudo bash deploy/self-host/install-home.sh --prerequisites-only`.
 
 ### What gets installed, and how it is trusted
