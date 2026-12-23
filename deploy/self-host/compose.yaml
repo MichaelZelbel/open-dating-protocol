@@ -5,8 +5,13 @@ services:
     # The stock beta image runs as root; the data directory is owned by 1000:1000 (install.sh), as it was under the alpha image.
     user: "1000:1000"
     image: ${PDS_IMAGE:?Set the locally built image tag}
+    # format: raw hands every value to the container exactly as written (Compose 2.30 or newer). Without it
+    # Compose would change a value holding $, ' #' or quotes, for example an SMTP password; the other programs
+    # that read this file split each line at the first '=' and nothing more, and now the container agrees.
     env_file:
-      - ${PDS_ENV_FILE:?Set the private PDS environment file}
+      - path: ${PDS_ENV_FILE:?Set the private PDS environment file}
+        required: true
+        format: raw
     volumes:
       - type: bind
         source: ${PDS_DATA_DIR:?Set the persistent PDS data directory}

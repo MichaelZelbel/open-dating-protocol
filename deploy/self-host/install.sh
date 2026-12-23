@@ -14,6 +14,15 @@ resume='false'
 initializing='false'
 configured='false'
 
+compose_is_recent_enough() {
+  # pds.env is handed to the container with env_file "format: raw", which needs Compose 2.30 or newer.
+  local version major minor
+  version="$(docker compose version --short 2>/dev/null)" || return 1
+  version="${version#v}"
+  IFS=. read -r major minor _ <<<"$version"
+  [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]] && (( major > 2 || (major == 2 && minor >= 30) ))
+}
+
 usage() {
   cat <<'EOF'
 Install a persistent Open Dating Protocol PDS on a Linux server with Docker.
@@ -54,6 +63,10 @@ for command in docker openssl systemctl python3 tar flock curl sha256sum setfacl
 done
 docker info >/dev/null 2>&1 || { echo 'Docker is not running.' >&2; exit 1; }
 docker compose version >/dev/null 2>&1 || { echo 'The Docker Compose plugin is required.' >&2; exit 1; }
+compose_is_recent_enough || {
+  echo "Docker Compose 2.30 or newer is required (this is $(docker compose version --short 2>/dev/null || echo unknown)); older versions change values in pds.env that contain \$, ' #' or quotes. Update the docker-compose-plugin package." >&2
+  exit 1
+}
 if [[ "$resume" == 'true' ]]; then
   if [[ ! -f "$BASE/compose.yaml" || ! -f "$CONFIG/deploy.env" || ! -f "$CONFIG/pds.env" || ! -d "$DATA" ]]; then
     echo 'No complete first-install configuration exists to resume.' >&2

@@ -71,18 +71,27 @@ fetch_apt_key() {
   rm -rf "$tmp" "$home"
 }
 
+compose_is_recent_enough() {
+  # pds.env is handed to the container with env_file "format: raw", which needs Compose 2.30 or newer.
+  local version major minor
+  version="$(docker compose version --short 2>/dev/null)" || return 1
+  version="${version#v}"
+  IFS=. read -r major minor _ <<<"$version"
+  [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]] && (( major > 2 || (major == 2 && minor >= 30) ))
+}
+
 missing_list() {
   local item
   for item in docker node npm caddy python3 systemctl curl setfacl useradd openssl flock tar sha256sum gpg dig; do
     command -v "$item" >/dev/null 2>&1 || printf '%s\n' "$item"
   done
-  if command -v docker >/dev/null 2>&1 && ! docker compose version >/dev/null 2>&1; then echo 'docker-compose-plugin'; fi
+  if command -v docker >/dev/null 2>&1 && ! compose_is_recent_enough; then echo 'docker-compose-plugin (2.30 or newer)'; fi
   if command -v node >/dev/null 2>&1 && [[ "$(node -p 'process.versions.node.split(".")[0]')" -lt 24 ]]; then echo 'node>=24'; fi
 }
 
 install_docker() {
-  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    log 'Docker with Compose is already installed.'
+  if command -v docker >/dev/null 2>&1 && compose_is_recent_enough; then
+    log 'Docker with Compose (2.30 or newer) is already installed.'
   else
     log 'Installing Docker Engine and the Compose plugin from Docker'"'"'s apt repository.'
     fetch_apt_key "https://download.docker.com/linux/${distro}/gpg" "$DOCKER_KEY_FPR" /etc/apt/keyrings/docker.gpg
