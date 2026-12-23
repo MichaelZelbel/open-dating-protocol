@@ -72,15 +72,21 @@ class RecoveryKeyDisplay(unittest.TestCase):
         self.assertLess(text.index('{ : >/dev/tty; }'), text.index('step "Register the app'))
 
     def test_the_cherry_seed_installer_refuses_without_a_terminal(self):
-        with tempfile.TemporaryDirectory() as temp:
-            result = subprocess.run(
-                ['setsid', 'bash', str(SEED), '--non-interactive', '--name', 'Demo', '--domain', 'dates.example.org',
-                 '--contact-email', 'ops@example.org', '--email-from', 'hello@example.org',
-                 '--smtp-url', 'smtps://u:p@smtp.example.org:465/', '--home-pds-host', 'pds.example.org',
-                 '--print-recovery-key-once', '--look', 'harbour', '--purpose', 'x'],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, cwd=temp)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn('no terminal', result.stderr + result.stdout)
+        # The installer wants root; a copy beside it (it finds its helper files by its own folder) skips only that check.
+        copy = SEED.with_name('.install-cherry-seed-test-copy.sh')
+        copy.write_text(SEED.read_text(encoding='utf-8').replace('[[ "${EUID:-$(id -u)}" -eq 0 ]] ||', 'true ||', 1), encoding='utf-8')
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                result = subprocess.run(
+                    ['setsid', 'bash', str(copy), '--non-interactive', '--name', 'Demo', '--domain', 'dates.example.org',
+                     '--contact-email', 'ops@example.org', '--email-from', 'hello@example.org',
+                     '--smtp-url', 'smtps://u:p@smtp.example.org:465/', '--home-pds-host', 'pds.example.org',
+                     '--print-recovery-key-once', '--look', 'harbour', '--purpose', 'x'],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, cwd=temp)
+        finally:
+            copy.unlink()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('no terminal', result.stderr)
 
 
 if __name__ == '__main__':
