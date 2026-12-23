@@ -26,8 +26,9 @@ Unattended runs pass the same answers as flags or ODP_* environment variables:
   --smtp-url URL          ODP_SMTP_URL           smtps://user:password@host:465/ (URL-encode special characters)
   --authority-email E     ODP_AUTHORITY_EMAIL    account email of the dating Space authority (default: contact)
   --recovery-did DID      ODP_AUTHORITY_RECOVERY_DID   public did:key of a recovery key you made elsewhere
-  --print-recovery-key-once   generate the recovery key here, print it once at the end of the
-                              questions, never store it (for unattended runs without --recovery-did)
+  --print-recovery-key-once   generate the recovery key here, show it once on the terminal (never in a log or
+                              on standard output), never store it. Needs a terminal; without one the
+                              installer stops before a key is made: use --recovery-did, or ssh -t
   --partner-id ID --partner-origin URL --partner-verify-url URL [--partner-secret S]
                           ODP_PARTNER_ID / _ORIGIN / _VERIFY_URL / _SECRET   one trusted app (secret is
                           generated when omitted and shown at the end)
@@ -344,6 +345,17 @@ until python3 "$self_host/home-preflight.py" "${preflight_args[@]}"; do
 done
 
 # ---- the recovery key: its private half never stays on this server --------------------------
+# The key is shown on the operator's terminal and nowhere else. Standard output often ends up in a log
+# (cloud-init, a CI run, `| tee`), so the key never goes there, in an interactive run or any other.
+recovery_terminal() { { : >/dev/tty; } 2>/dev/null; }
+show_recovery_key() {  # $1: the file holding the key
+  {
+    echo
+    echo '================ SAVE THIS RECOVERY KEY NOW. IT IS SHOWN ONCE AND ERASED. ================'
+    cat "$1"
+    echo '==========================================================================================='
+  } >/dev/tty
+}
 shown_key=''
 cleanup_key() { [[ -z "$shown_key" ]] || { shred -u "$shown_key" 2>/dev/null || rm -f "$shown_key"; shown_key=''; }; }
 trap cleanup_key EXIT
@@ -370,13 +382,12 @@ EOF
     die 'Give --recovery-did <public did:key> (made elsewhere), or --print-recovery-key-once to create one here and print it once.' 2
   fi
   if $generate; then
+    # Stop before any key exists when there is nowhere safe to show it.
+    recovery_terminal || die 'There is no terminal to show the recovery key on, and it must never be written to a log. Give --recovery-did <public did:key> (made elsewhere), or run this installer from a terminal (over ssh, use ssh -t).' 2
     [[ -d /dev/shm && -w /dev/shm ]] || die 'No memory-backed storage (/dev/shm) to hold the key; use --recovery-did instead.'
     shown_key="$(mktemp -u /dev/shm/odp-recovery.XXXXXXXX)"
     ODP_AUTHORITY_RECOVERY_DID="$(python3 "$self_host/make-recovery-key.py" "$shown_key")"
-    echo
-    echo '================ SAVE THIS RECOVERY KEY NOW. IT IS SHOWN ONCE AND ERASED. ================'
-    cat "$shown_key"
-    echo '==========================================================================================='
+    show_recovery_key "$shown_key"
     if $interactive; then
       reply=''
       until [[ "$reply" == 'saved' ]]; do read -r -p "Type 'saved' once it is stored somewhere other than this server: " reply; done

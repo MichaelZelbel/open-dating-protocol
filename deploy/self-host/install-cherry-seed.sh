@@ -36,7 +36,7 @@ Unattended runs pass the same answers as flags or CHERRY_SEED_* environment vari
   --home-accounts-host H CHERRY_SEED_HOME_ACCOUNTS_HOST   the home's admission service name (default accounts.<rest of pds name>)
   --home-name N         CHERRY_SEED_HOME_NAME      name members see for the home (default: the app's name)
   --authority-email E   CHERRY_SEED_AUTHORITY_EMAIL    home authority account email (default: contact)
-  --recovery-did DID | --print-recovery-key-once      the home's recovery key, as install-home.sh asks for it
+  --recovery-did DID | --print-recovery-key-once      the home's recovery key, shown once on the terminal only (never in a log), as install-home.sh asks
   --app-id ID           CHERRY_SEED_APP_ID         the id the app has at its home (default: the name as a slug)
   --app-port N --api-port N   CHERRY_SEED_APP_PORT / CHERRY_SEED_API_PORT   loopback ports (default 3000 and 54321)
   --server-ip IP        this server's public address, when it cannot be detected
@@ -226,6 +226,12 @@ CHERRY_SEED_API_PORT="${CHERRY_SEED_API_PORT:-54321}"
 
 if ! $interactive && [[ "$CHERRY_SEED_HOME" == local && ! -f "$home_config/authority.env" && -z "${CHERRY_SEED_RECOVERY_DID:-}" ]] && ! $print_key_once; then
   missing+=('--recovery-did (CHERRY_SEED_RECOVERY_DID) or --print-recovery-key-once, for the new home')
+fi
+if $print_key_once && ! $dry_run && [[ "$CHERRY_SEED_HOME" == local && ! -f "$home_config/authority.env" && -z "${CHERRY_SEED_RECOVERY_DID:-}" ]] &&
+   ! { : >/dev/tty; } 2>/dev/null; then
+  # Checked here, before anything is installed: the key is shown on a terminal only.
+  echo 'There is no terminal to show the home recovery key on, and it must never be written to a log. Give --recovery-did <public did:key> (CHERRY_SEED_RECOVERY_DID), or run this installer from a terminal (over ssh, use ssh -t).' >&2
+  exit 2
 fi
 if ((${#missing[@]})); then
   printf 'Missing answers (give them as flags or environment variables, or run without --non-interactive):\n' >&2
