@@ -116,12 +116,16 @@ function guardedRequest(url, { method, headers, payload, timeout }) {
   })
 }
 
+// An error made from a real HTTP answer of the server, as opposed to one made here (a refused address, a
+// timeout). The takeover check needs the difference: any answer means the server is alive.
+const answeredBy = error => Object.assign(error, { answered: true })
+
 async function readCapped(body, maxBytes) {
   const parts = []
   let size = 0
   for await (const part of body) {
     size += part.length
-    if (size > maxBytes) throw new HttpError(413, 'Response too large')
+    if (size > maxBytes) throw answeredBy(new HttpError(413, 'Response too large'))
     parts.push(part)
   }
   return Buffer.concat(parts)
@@ -142,17 +146,17 @@ export async function jfetch(url, { method, body, headers, token, raw, timeout =
     ? await guardedRequest(url, { method: verb, headers: h, payload, timeout })
     : await fetch(url, { method: verb, headers: h, body: payload, redirect: 'error', signal: AbortSignal.timeout(timeout) })
   const limit = maxBytes ?? (raw ? 64 * 1024 * 1024 : 16 * 1024 * 1024)
-  if (Number(response.headers.get('content-length')) > limit) throw new HttpError(413, 'Response too large')
+  if (Number(response.headers.get('content-length')) > limit) throw answeredBy(new HttpError(413, 'Response too large'))
   const bytes = await readCapped(response.body ?? [], limit)
   if (raw) {
-    if (!response.ok) throw new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status}`)
+    if (!response.ok) throw answeredBy(new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status}`))
     return { bytes, headers: response.headers }
   }
   const text = bytes.toString('utf8')
   let data
   try { data = text ? JSON.parse(text) : undefined } catch { data = { message: text.slice(0, 200) } }
   if (!response.ok) {
-    throw new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status} ${data?.error ?? ''} ${data?.message ?? ''}`.trim(), data?.error)
+    throw answeredBy(new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status} ${data?.error ?? ''} ${data?.message ?? ''}`.trim(), data?.error))
   }
   return data
 }
@@ -198,28 +202,36 @@ export function cidDigestHex(cid) {
 }
 export const blobMatchesCid = (cid, bytes) => cidDigestHex(cid) === sha256Hex(bytes)
 
-// Errors that mean "the primary home cannot be reached". Plain fetch gives a TypeError;
-// the guarded https client gives plain Errors with a system or TLS code.
-const NETWORK_CODES = new Set([
-  'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT',
-  'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
-  'SELF_SIGNED_CERT_IN_CHAIN', 'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID',
-])
-export function isPrimaryDownError(error) {
-  if (!error || error.plcLookup) return false
-  if (error.name === 'TimeoutError' || error.status >= 500) return true
-  const code = typeof error.code === 'string' ? error.code : ''
-  if (NETWORK_CODES.has(code) || code.startsWith('CERT_') || code.startsWith('ERR_TLS_') || code.startsWith('ERR_SSL_')) return true
-  // plain fetch (local test setups) reports connection failures as a TypeError
-  return error.name === 'TypeError'
+// What an error from a request to the primary home says about the home. The ONE classification used by the poller
+// (when an outage starts and ends) and by the takeover's own check.
+//   down      a refused or reset connection, an unreachable address, a name that does not resolve, a timeout:
+//             nothing answered
+//   answered  the home sent an HTTP answer (a 500 included) or failed in its TLS handshake: something is running
+//   unknown   anything else (a refused address, a PLC directory failure, a bug): says nothing about the home
+const DOWN_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'EPIPE'])
+const isTlsCode = code => /^(CERT_|ERR_TLS_|ERR_SSL_|DEPTH_ZERO_|UNABLE_TO_|SELF_SIGNED_)/.test(code)
+export function classifyConnectionError(error) {
+  if (!error || error.plcLookup) return { state: 'unknown' }
+  if (error.answered) return { state: 'answered', status: error.status }
+  const code = typeof error.code === 'string' ? error.code : (typeof error.cause?.code === 'string' ? error.cause.code : '')
+  if (isTlsCode(code)) return { state: 'answered', tls: code }
+  if (error.name === 'TimeoutError' || error.name === 'AbortError' || DOWN_CODES.has(code)) return { state: 'down', reason: error.name === 'TimeoutError' ? 'timeout' : (code || 'aborted') }
+  // plain fetch (local test setups) reports a refused connection as a TypeError without a usable code
+  if (error.name === 'TypeError' && !error.status) return { state: 'down', reason: 'connection failed' }
+  return { state: 'unknown' }
 }
 // What the status answer says about the primary. Failed syncs are counted honestly, but the
 // primary only counts as unreachable once a failure of the primary itself was seen.
 export function primaryStatus(e) {
   return { reachable: e.primary_down_since == null, unreachableSince: e.primary_down_since, consecutiveFailures: e.fail_count, lastError: e.last_error }
 }
+// The recorded outage starts at the first failed connection or timeout and ends at any answer of the home. An error
+// that says nothing about the home (the PLC directory, a bug) neither starts nor ends it.
 export function nextPrimaryDownSince(error, e, now) {
-  return isPrimaryDownError(error) ? (e.primary_down_since ?? now) : e.primary_down_since
+  const { state } = classifyConnectionError(error)
+  if (state === 'down') return e.primary_down_since ?? now
+  if (state === 'answered') return null
+  return e.primary_down_since
 }
 // Mark an error from the PLC directory so it is never counted as the primary being down.
 export async function asPlcLookup(promise) {

@@ -6,6 +6,7 @@ import { keypairFromHex, newRotationKey, pdsEndpoint, plcData, plcDocument, upda
 import { seal } from './seal.mjs'
 import { DATING_SPACE, ownerSpace } from './space-read.mjs'
 import { readCopy, sealedNames } from './store.mjs'
+import { assessCopy, checkTakeoverAllowed, describeCopy, probeSeveralTimes, withMemberLock } from './takeover-guard.mjs'
 
 const xrpc = (base, method) => `${base}/xrpc/${method}`
 const basic = password => `Basic ${Buffer.from(`admin:${password}`).toString('base64')}`
@@ -17,17 +18,20 @@ async function serviceJwt({ iss, aud, lxm, keypair }) {
   return `${input}.${b64u(await keypair.sign(Buffer.from(input)))}`
 }
 
-async function primaryReachable(ctx, e) {
-  try {
-    const doc = await plcDocument(ctx.config.plcUrl, e.did)
-    const origin = await assertPublicHttps(pdsEndpoint(doc), ctx.config.allowLocal)
-    await jfetch(`${origin}/xrpc/_health`, { timeout: 8000, guard: !ctx.config.allowLocal })
-    return true
-  } catch { return false }
+// Ask the primary home's health endpoint several times, spread over some seconds. Any answer at all (also a 500) means
+// something is running there; only failed connections and timeouts count as down. A problem with the PLC directory or
+// with the address in the identity is not an answer about the home, so it is thrown and stops the plan.
+async function probePrimary(ctx, e, doc) {
+  if (ctx.probePrimary) return ctx.probePrimary(e)
+  const origin = await assertPublicHttps(pdsEndpoint(doc), ctx.config.allowLocal)
+  return probeSeveralTimes(
+    () => jfetch(`${origin}/xrpc/_health`, { timeout: 8000, guard: !ctx.config.allowLocal }),
+    { count: 3, gapMs: ctx.config.probeGapSeconds * 1000 },
+  )
 }
 
 // What would a takeover do, and is it allowed right now? Changes nothing.
-export async function takeoverPlan(ctx, did, { force = false } = {}) {
+export async function takeoverPlan(ctx, did, { force = false, acceptOldCopy = false } = {}) {
   const { config, store } = ctx
   const e = store.get(did)
   if (!e || !['active', 'takeover-running'].includes(e.status)) throw new HttpError(409, 'No active standby enrollment for this identity', 'NotEnrolled')
@@ -41,8 +45,17 @@ export async function takeoverPlan(ctx, did, { force = false } = {}) {
   if (!data.rotationKeys.includes(e.rotation_did)) throw new HttpError(409, 'This standby no longer holds a rotation key for the identity', 'KeyMissing')
   // The takeover appends this home's own PDS key; refuse now rather than half-way through.
   if (!resuming && data.rotationKeys.length >= MAX_ROTATION_KEYS) throw new HttpError(409, `The PLC entry already holds ${MAX_ROTATION_KEYS} rotation keys; remove an unused one with the member recovery key first`, 'TooManyKeys')
-  const reachable = resuming ? false : await primaryReachable(ctx, e)
-  if (reachable && !force) throw new HttpError(409, 'The primary home answers its health check; refusing to take over (use force only if it is broken)', 'PrimaryAlive')
+  // A resumed takeover has already passed these checks and snapshotted its copy; only a fresh start is checked.
+  const now = ctx.now?.() ?? Date.now()
+  const limits = { now, minDownMs: config.minPrimaryDownMinutes * 60000, maxGapMs: config.maxCopyGapMinutes * 60000 }
+  let probe = null
+  let verdict
+  if (resuming) verdict = { copy: assessCopy(e, limits), downForMs: e.primary_down_since == null ? null : now - e.primary_down_since }
+  else {
+    probe = await probePrimary(ctx, e, doc)
+    verdict = checkTakeoverAllowed({ probe, e, force, acceptOldCopy, ...limits })
+  }
+  const reachable = probe ? probe.state !== 'down' : false
   const registry = (await jfetch(`${config.accountsOrigin}/v1/apps`)).apps
   const known = new Map(registry.map(app => [app.id, app.clientId]))
   const shared = JSON.parse(e.shared_apps)
@@ -50,12 +63,19 @@ export async function takeoverPlan(ctx, did, { force = false } = {}) {
   if (!known.has(e.app_id)) throw new HttpError(409, 'The enrolling app is not registered at this home', 'AppNotRegistered')
   // The enrolling app always keeps access, so the list is never empty (see spacePolicy).
   const allowedApps = takeoverAllowedApps(known, e.app_id, shared)
-  return { e, doc, data, reachable, allowedApps, skippedApps, handleLabel: (e.handle ?? 'member').split('.')[0] }
+  return { e, doc, data, reachable, probe, copy: verdict.copy, downForMs: verdict.downForMs, allowedApps, skippedApps, handleLabel: (e.handle ?? 'member').split('.')[0] }
 }
 
-export async function takeover(ctx, did, { force = false, log = () => {} } = {}) {
+// One run at a time per member: a second takeover or abort for the same member fails at once and changes nothing.
+// The lock dies with the process, so a run that was killed can be resumed by starting `run` again.
+export function takeover(ctx, did, options = {}) {
+  return withMemberLock(ctx.config.dataDir, did, () => takeoverLocked(ctx, did, options))
+}
+
+async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, log = () => {} } = {}) {
   const { config, store } = ctx
-  const plan = await takeoverPlan(ctx, did, { force })
+  const plan = await takeoverPlan(ctx, did, { force, acceptOldCopy })
+  log(describeCopy(plan.copy))
   const { e } = plan
   const signer = await keypairFromHex(unwrapSecret(config.keySecret, e.rotation_key))
   const state = e.takeover_state ? JSON.parse(e.takeover_state) : { step: 'start' }
@@ -201,7 +221,11 @@ function ceilingChecked(keys) {
 // Undo a takeover that stopped before the identity moved: give the identity back its
 // original signing key, remove the half-made account, and make the enrollment active again.
 // Once the identity points here (step `identity` or later) the only way is forward.
-export async function abortTakeover(ctx, did) {
+export function abortTakeover(ctx, did) {
+  return withMemberLock(ctx.config.dataDir, did, () => abortLocked(ctx, did))
+}
+
+async function abortLocked(ctx, did) {
   const { config, store } = ctx
   const e = store.get(did)
   if (!e || e.status !== 'takeover-running') throw new HttpError(409, 'No unfinished takeover for this identity', 'NotRunning')

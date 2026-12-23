@@ -147,6 +147,7 @@ class InstallShExistingInstallCheck(unittest.TestCase):
                 text = text.replace(old, new, 1)
             text = text.replace('[[ "${EUID:-$(id -u)}" -eq 0 ]] ||', 'true ||', 1)  # tests do not run as root
             script = root / 'install.sh'
+            (root / 'compose-version.sh').write_text((ROOT / 'deploy' / 'self-host' / 'compose-version.sh').read_text())
             script.write_text(text)
             if config_files is not None:
                 config = root / 'etc' / 'open-dating-protocol'
@@ -155,7 +156,7 @@ class InstallShExistingInstallCheck(unittest.TestCase):
                     (config / name).write_text('x\n')
             stub = root / 'bin'
             stub.mkdir()
-            (stub / 'docker').write_text('#!/bin/sh\ncase "$1" in info|compose) exit 0;; build) exit 99;; *) exit 1;; esac\n')  # never touch the real Docker: stop at the image build, which now replaces the pull
+            (stub / 'docker').write_text('#!/bin/sh\ncase "$1" in info) exit 0;; compose) echo 2.40.0; exit 0;; build) exit 99;; *) exit 1;; esac\n')  # never touch the real Docker: stop at the image build, which now replaces the pull
             (stub / 'docker').chmod(0o755)
             return subprocess.run(['bash', str(script), '--hostname', 'pds.example.org', '--contact', 'a@example.org',
                                    '--port', '31337'], capture_output=True, text=True, timeout=60,

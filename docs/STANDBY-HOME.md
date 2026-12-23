@@ -23,7 +23,7 @@ Every managed member has a **primary home** (for Cherishly, a Cherishly-run home
 
 **Intimate records are not copied in readable form.** The standby may read the profile Space only. The intimate Space is a different Space with a managed policy, and a standby that read it would hold sexual preferences in plaintext on a second home. That would add risk and no recovery value, because after a takeover the intimate Space must be re-created anyway with the app as its managing party. Instead the app reads the member's own intimate record as owner, encrypts it to a key only the app holds, and stores the ciphertext at the standby (`sealed/intimate`). After a takeover the app gets the ciphertext back, opens it and writes a fresh intimate Space on the new home. The standby can store it but never read it. The same mechanism carries any other record the app does not want a second home to read.
 
-**Takeover is an operator command, not automatic.** The primary can look dead and not be dead (an outage, a network split, a bad deploy). An automatic takeover would then create two live homes for one identity: edits made on the primary after the last sync are lost or forked, and the primary's own rotation key and the standby's would both be rewriting the PLC entry. The 72-hour override limits the damage but does not remove it. So the standby only reports: the status call returns `primary.reachable` and `primary.unreachableSince`, and `takeover-cli.mjs run` refuses while the primary answers its health check unless `--force` is given. If an operator later wants automation, the safe shape is: the standby alerts the app, the app confirms with its own checks (it can read the primary's health and the PLC log), and only then triggers takeover through a new, authenticated call. Not built.
+**Takeover is an operator command, not automatic.** The primary can look dead and not be dead (an outage, a network split, a bad deploy). An automatic takeover would then create two live homes for one identity: edits made on the primary after the last sync are lost or forked, and the primary's own rotation key and the standby's would both be rewriting the PLC entry. The 72-hour override limits the damage but does not remove it. So the standby only reports: the status call returns `primary.reachable` and `primary.unreachableSince`, and `takeover-cli.mjs run` refuses in three cases unless the operator says otherwise: the primary answers at all (see section 5), this standby's own polling has not seen it down for 30 minutes, or the copy was old when the home went down. If an operator later wants automation, the safe shape is: the standby alerts the app, the app confirms with its own checks (it can read the primary's health and the PLC log), and only then triggers takeover through a new, authenticated call. Not built.
 
 **Handles change.** After a takeover the member's handle moves to the standby's domain (`river.pds-b...`). The old handle belonged to the dead home's domain and cannot be proven any more. Apps must identify members by DID.
 
@@ -97,6 +97,8 @@ Optional, for records the standby must not read: `PUT /enrollments/{did}/sealed/
 
 ### 2. Live copy and status
 
+The standby keeps two times per member. `last_synced_at` is when the copy's content last changed (a member who changes nothing for weeks has an old one and a perfectly current copy). `last_ok_at` is when a poll last compared the copy with the home and found it current; the takeover uses that one to judge the age of the copy. The copy also holds the member's public repository, so an unchanged Space revision is not enough: each poll also compares the public repository's latest revision (`com.atproto.sync.getLatestCommit`) with the one in the copy, does a full sync when it moved, and moves `last_ok_at` forward only when the copy matches (or the home has no public repository for the account and the copy never held one). A revision that cannot be read leaves `last_ok_at` where it was. A home that was installed before `last_ok_at` existed gets it filled in from the last check that did not fail.
+
 The standby polls each active enrollment (default every 60 s): a Space credential from the primary home named in the DID document, a MAC-authenticated `getLatestCommit` probe, and when the revision moved, `listRecords`, `listBlobs` and `getBlob` (every blob checked against its CID) plus the public repository CAR. Changes made by any app or the member are picked up; no app has to notify the standby. An app may force it:
 
 * `POST /enrollments/{did}/sync` with `{}` runs a sync now and returns the status.
@@ -111,6 +113,8 @@ The standby polls each active enrollment (default every 60 s): a Space credentia
  "sealed":["intimate"],
  "primary":{"reachable":true,"unreachableSince":null,"consecutiveFailures":0,"lastError":null}}
 ```
+
+`primary.unreachableSince` starts at the first failed connection or timeout and ends at any answer of the home (an HTTP error answer or a failed TLS handshake included: something is running there). A failure of the PLC directory, or any error that says nothing about the home, neither starts nor ends it. The takeover's own probe uses the same classification.
 
 `copy.digest` is the SHA-256 of the sorted lines `collection/rkey sha256(canonicalJson(value))`. The app computes the same over the member's own `listRecords` (`contentDigest` in `app-client.mjs`) and compares: equal means the standby holds exactly what the primary holds.
 
@@ -145,11 +149,18 @@ The operator, on the standby host with the service environment:
 
 ```text
 node takeover-cli.mjs list
-node takeover-cli.mjs plan <did>        # shows what would happen; changes nothing
-node takeover-cli.mjs run  <did>        # refuses while the primary answers its health check
-node takeover-cli.mjs run  <did> --force
+node takeover-cli.mjs plan <did>        # shows what would happen and the age of the copy; changes nothing
+node takeover-cli.mjs run  <did>        # refuses unless the primary is down, was down long enough and the copy is current
+node takeover-cli.mjs run  <did> --force            # the primary answers (maybe broken) or was not down long enough
+node takeover-cli.mjs run  <did> --accept-old-copy  # the copy was not current when the home went down
 node takeover-cli.mjs abort <did>       # only if a run stopped before step 4
 ```
+
+**Is the primary dead?** `run` and `plan` ask the primary's health endpoint three times, a few seconds apart (`ODP_STANDBY_PROBE_GAP_SECONDS`, default 4). Any HTTP answer, also a 500, means something is running there: alive but maybe broken, and that needs `--force`. A TLS failure counts the same way. Only refused or reset connections, unreachable addresses, names that do not resolve and timeouts count as down. If the PLC directory cannot be read, or the address in the identity is refused, the plan stops with that error: not knowing is never "dead". Without `--force` the standby's own polling must also have recorded the home as down (`primary_down_since`) for at least `ODP_STANDBY_MIN_PRIMARY_DOWN_MINUTES` (default 30; a lab sets it low).
+
+**How old is the copy?** `plan` and `run` show when the content last changed, when the copy was last confirmed current, and how many minutes that lies before the home went down. If more than `ODP_STANDBY_MAX_COPY_GAP_MINUTES` (default 15) the copy is old: edits the member made in between may be lost, and `run` refuses until `--accept-old-copy` is given. `--force` does not accept an old copy. A copy whose confirmation time is unknown (no successful poll since an upgrade, while the home was already down) counts as old.
+
+**One run at a time.** `run` and `abort` take an exclusive lock for the member (a small SQLite file `locks/<hash>.lock.sqlite` in the standby's data directory, held by an open transaction for the whole run). A second `run` or `abort` for the same member fails at once with "Another takeover or abort for this member is running" and changes nothing. The operating system drops the lock when the process ends, even when it is killed, so a run that died can be resumed by starting `run` again (a resumed run is not checked again for the state of the home).
 
 `--force` is only for a primary that is broken, not dead: step 1 below changes the identity's signing key, which stops the old home's repository verifying against its DID document until `abort` (or the member's key) puts it back. `run` first marks the enrollment as taking over, so the poller stops touching its copy, and works from a private snapshot of the copy.
 
@@ -206,7 +217,7 @@ Every other app finds the profile by resolving the DID: the PLC entry now names 
 * **Cherishly itself.** Nothing was changed in the app. The contract and `app-client.mjs` are what the app builds against. The app side of the new-home directory republish uses the same endpoints the lab used with its fictional adult-eligibility adapter.
 * **The public PLC directory and public hosts.** The lab's PLC is the same software at the commit the lab pins, but the public service adds rate limits and its own operational behaviour. The first real enrollment should be with a throwaway test identity created for the purpose, never a synthetic identity pushed to the public directory.
 * **Real TLS, DNS and the real Open Dating home.** The lab terminates TLS with a one-day certificate and a private name server. The production routing (`/v1/standby/*` on the accounts host) has not been exercised on the live home.
-* **Automatic failover**, concurrent takeovers, a primary that comes back after a takeover, and a takeover interrupted and resumed (the steps are designed to resume; the lab runs them once).
+* **Automatic failover**, a primary that comes back after a takeover, and the steps of a takeover interrupted and resumed in the lab (the steps are designed to resume; the lab runs them once; the lock and the checks before a run are unit tested with real processes).
 * **Large profiles.** Copies are held whole and replaced atomically; media is capped at 64 MiB per blob, and the whole public repository at 64 MiB.
 * **Standby-side backup of the standby.** The standby's data directory is itself unbacked-up working state; losing it loses only a copy.
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { asPlcLookup, isPrimaryDownError, nextPrimaryDownSince, primaryStatus, spacePolicy, takeoverAllowedApps } from './common.mjs'
+import { asPlcLookup, classifyConnectionError, nextPrimaryDownSince, primaryStatus, spacePolicy, takeoverAllowedApps } from './common.mjs'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import http from 'node:http'
@@ -88,20 +88,49 @@ test('a takeover always lists the enrolling app and never publishes with an empt
 
 test('only failures of the primary count as the primary being down, not the PLC directory', async () => {
   const withCode = code => Object.assign(new Error(code), { code })
-  for (const code of ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE']) {
-    assert.equal(isPrimaryDownError(withCode(code)), true, code)
+  const state = error => classifyConnectionError(error).state
+  for (const code of ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT']) {
+    assert.equal(state(withCode(code)), 'down', code)
   }
-  assert.equal(isPrimaryDownError(Object.assign(new Error('t'), { name: 'TimeoutError' })), true)
-  assert.equal(isPrimaryDownError(new TypeError('fetch failed')), true)
-  assert.equal(isPrimaryDownError(Object.assign(new Error('x'), { status: 502 })), true)
-  assert.equal(isPrimaryDownError(Object.assign(new Error('x'), { status: 404 })), false)
-  assert.equal(isPrimaryDownError(new Error('some bug')), false)
+  // a server with a bad certificate is running: it answered
+  for (const code of ['CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE']) {
+    assert.equal(state(withCode(code)), 'answered', code)
+  }
+  assert.equal(state(Object.assign(new Error('t'), { name: 'TimeoutError' })), 'down')
+  assert.equal(state(new TypeError('fetch failed')), 'down')
+  // any HTTP answer, a 500 included, means the home is running
+  assert.equal(state(Object.assign(new Error('x'), { status: 502, answered: true })), 'answered')
+  assert.equal(state(Object.assign(new Error('x'), { status: 404, answered: true })), 'answered')
+  assert.equal(state(new Error('some bug')), 'unknown')
   // a PLC directory outage is a TypeError from plain fetch, and must not count
   await assert.rejects(asPlcLookup(Promise.reject(new TypeError('fetch failed'))))
   const tagged = await asPlcLookup(Promise.reject(new TypeError('fetch failed'))).catch(e => e)
-  assert.equal(isPrimaryDownError(tagged), false)
+  assert.equal(state(tagged), 'unknown')
   const taggedTimeout = await asPlcLookup(Promise.reject(Object.assign(new Error('t'), { name: 'TimeoutError' }))).catch(e => e)
-  assert.equal(isPrimaryDownError(taggedTimeout), false)
+  assert.equal(state(taggedTimeout), 'unknown')
+})
+
+test('the recorded outage starts at a failed connection or timeout and ends at any answer', async () => {
+  const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+  const answer500 = Object.assign(new Error('HTTP 500'), { status: 500, answered: true })
+  const badCert = Object.assign(new Error('expired'), { code: 'CERT_HAS_EXPIRED' })
+  const plc = await asPlcLookup(Promise.reject(new TypeError('fetch failed'))).catch(e => e)
+  const MIN = 60_000
+  let row = { primary_down_since: null }
+  // thirty minutes of error answers do not start an outage
+  for (let i = 0; i < 30; i += 1) row = { ...row, primary_down_since: nextPrimaryDownSince(answer500, row, i * MIN) }
+  assert.equal(row.primary_down_since, null)
+  // the outage starts at the first failed connection afterwards, not 30 minutes earlier
+  row = { ...row, primary_down_since: nextPrimaryDownSince(refused, row, 31 * MIN) }
+  assert.equal(row.primary_down_since, 31 * MIN)
+  // a PLC failure neither ends nor starts it
+  assert.equal(nextPrimaryDownSince(plc, row, 40 * MIN), 31 * MIN)
+  assert.equal(nextPrimaryDownSince(plc, { primary_down_since: null }, 40 * MIN), null)
+  // an unknown error changes nothing either
+  assert.equal(nextPrimaryDownSince(new Error('some bug'), row, 41 * MIN), 31 * MIN)
+  // any answer from the home, an error answer or a bad certificate, ends it
+  assert.equal(nextPrimaryDownSince(answer500, row, 42 * MIN), null)
+  assert.equal(nextPrimaryDownSince(badCert, row, 42 * MIN), null)
 })
 
 test('a truncated tag on a wrapped secret is refused', () => {

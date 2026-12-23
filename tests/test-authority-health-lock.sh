@@ -37,9 +37,6 @@ for script in deploy/self-host/authority-health-generic.sh deploy/authority-serv
     bash "$ROOT/$script"
   )
   [[ ! -s "$STUB_LOG" ]] || { echo "FAIL: $script restarted the service while the lock was held" >&2; exit 1; }
-  # The production script mails and writes under /run when the service stays down, so the
-  # "nobody holds the lock" half runs on the generic script only.
-  [[ "$script" == deploy/self-host/* ]] || { echo "ok: $script"; continue; }
   # nobody holds the lock and the service is down: the check must restart it (and then fail)
   if bash "$ROOT/$script"; then echo "FAIL: $script should report an unrecovered service" >&2; exit 1; fi
   grep -q 'restart odp-authority-service.service' "$STUB_LOG" || { echo "FAIL: $script did not restart a dead service" >&2; exit 1; }

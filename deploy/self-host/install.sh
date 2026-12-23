@@ -7,6 +7,8 @@ DATA='/var/lib/open-dating-protocol/pds'
 DATA_PARENT='/var/lib/open-dating-protocol'
 BACKUPS='/var/backups/open-dating-protocol'
 SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=compose-version.sh
+source "$SOURCE/compose-version.sh"
 hostname=''
 contact=''
 port='31338'
@@ -54,6 +56,7 @@ for command in docker openssl systemctl python3 tar flock curl sha256sum setfacl
 done
 docker info >/dev/null 2>&1 || { echo 'Docker is not running.' >&2; exit 1; }
 docker compose version >/dev/null 2>&1 || { echo 'The Docker Compose plugin is required.' >&2; exit 1; }
+require_recent_compose
 if [[ "$resume" == 'true' ]]; then
   if [[ ! -f "$BASE/compose.yaml" || ! -f "$CONFIG/deploy.env" || ! -f "$CONFIG/pds.env" || ! -d "$DATA" ]]; then
     echo 'No complete first-install configuration exists to resume.' >&2
@@ -165,6 +168,7 @@ install -m 0755 "$SOURCE/spaces-migration-status.py" "$BASE/spaces-migration-sta
 install -m 0755 "$SOURCE/backup.sh" "$BASE/backup.sh"
 install -m 0755 "$SOURCE/verify-backup.sh" "$BASE/verify-backup.sh"
 install -m 0755 "$SOURCE/tls-ask.py" "$BASE/tls-ask.py"
+install -m 0755 "$SOURCE/odp-alert.py" "$BASE/odp-alert.py"
 docker compose --env-file "$CONFIG/deploy.env" -f "$BASE/compose.yaml" config --quiet
 docker compose --env-file "$CONFIG/deploy.env" -f "$BASE/compose.yaml" up --detach
 if [[ "$resume" == 'true' ]]; then
@@ -183,6 +187,7 @@ setfacl -m u:odp-tls-ask:r-- "$CONFIG/pds-hostname" "$DATA/account.sqlite"
 for file in "$DATA/account.sqlite-wal" "$DATA/account.sqlite-shm"; do
   [[ ! -f "$file" ]] || setfacl -m u:odp-tls-ask:r-- "$file"
 done
+install -m 0644 "$SOURCE/systemd/odp-alert@.service" /etc/systemd/system/odp-alert@.service
 install -m 0644 "$SOURCE/systemd/odp-pds-health.service" /etc/systemd/system/odp-pds-health.service
 install -m 0644 "$SOURCE/systemd/odp-pds-health.timer" /etc/systemd/system/odp-pds-health.timer
 install -m 0644 "$SOURCE/systemd/odp-pds-backup.service" /etc/systemd/system/odp-pds-backup.service

@@ -22,9 +22,18 @@ export function loadConfig(env = process.env, { admin = false } = {}) {
     keySecret: env.ODP_STANDBY_KEY_SECRET || '',
     pollSeconds: Number(env.ODP_STANDBY_POLL_SECONDS || 60),
     memberEmailDomain: env.ODP_STANDBY_MEMBER_EMAIL_DOMAIN || 'members.invalid',
+    // A takeover without --force needs the standby's own polling to have seen the primary down this long.
+    minPrimaryDownMinutes: Number(env.ODP_STANDBY_MIN_PRIMARY_DOWN_MINUTES ?? 30),
+    // A copy last confirmed current more than this long before the primary went down is "old" (--accept-old-copy).
+    maxCopyGapMinutes: Number(env.ODP_STANDBY_MAX_COPY_GAP_MINUTES ?? 15),
+    // Pause between the connection attempts of the takeover's own check of the primary (three attempts).
+    probeGapSeconds: Number(env.ODP_STANDBY_PROBE_GAP_SECONDS ?? 4),
     allowLocal,
   }
   if (!Number.isFinite(config.pollSeconds) || config.pollSeconds < 1) throw new Error('ODP_STANDBY_POLL_SECONDS must be a number of seconds, 1 or more')
+  for (const [name, value] of [['ODP_STANDBY_MIN_PRIMARY_DOWN_MINUTES', config.minPrimaryDownMinutes], ['ODP_STANDBY_MAX_COPY_GAP_MINUTES', config.maxCopyGapMinutes], ['ODP_STANDBY_PROBE_GAP_SECONDS', config.probeGapSeconds]]) {
+    if (!Number.isFinite(value) || value < 0) throw new Error(`${name} must be a number, 0 or more`)
+  }
   if (config.keySecret.length < 16) throw new Error('Set ODP_STANDBY_KEY_SECRET to a random value of at least 16 characters; it wraps the rotation keys on disk')
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(config.pds)) throw new Error('The PDS admin endpoint must be loopback')
   if (new URL(config.accountsOrigin).protocol !== 'https:') throw new Error('ODP_STANDBY_ACCOUNTS_ORIGIN must be https')

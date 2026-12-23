@@ -1,5 +1,6 @@
 [Unit]
 Description=Check Open Dating Protocol account service health
+OnFailure=odp-alert@%n.service
 
 [Service]
 Type=oneshot

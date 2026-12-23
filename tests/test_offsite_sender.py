@@ -126,14 +126,71 @@ ODP_OFFSITE_KNOWN_HOSTS={self.root / 'known-hosts'}
         self.assertIn('already accepted', repeated.stdout)
         self.assertEqual((self.root / 'ssh-runs').read_text().splitlines(), [expected, expected])
 
-    def test_pending_ciphertext_cannot_be_sent_to_a_different_peer(self):
+    def test_pending_ciphertext_is_never_sent_to_a_different_peer_but_is_replaced(self):
         self.assertEqual(self.send().returncode, 255)
+        old_digest = self.sha(self.state / 'offsite-pending' / 'archive.age')
         self.configure('new-peer.example')
-        changed_route = self.send()
-        self.assertNotEqual(changed_route.returncode, 0)
-        self.assertIn('different peer or recipient', changed_route.stderr)
+        changed = self.send()
+        self.assertEqual(changed.returncode, 0, changed.stderr)
+        # One line says the old copy was dropped.
+        self.assertEqual(changed.stdout.count('setting aside the waiting encrypted copy'), 1)
+        # The old copy was encrypted for the old destination: it never reached the new one.
+        runs = (self.root / 'ssh-runs').read_text().splitlines()
+        self.assertEqual(runs[0], old_digest)
+        self.assertEqual(len(runs), 2)
+        self.assertNotEqual(runs[1], old_digest)
+        self.assertEqual((self.root / 'ssh-hosts').read_text().split(), ['peer.example', 'new-peer.example'])
+        self.assertEqual((self.root / 'age-runs').read_bytes(), b'run\nrun\n')
+        # A fresh copy was made from the local backup, which is untouched, and nothing is left waiting.
+        self.assertTrue(self.archive.exists())
+        self.assertFalse((self.state / 'offsite-pending').exists())
+        self.assertEqual(sorted(p.name for p in self.state.glob('.offsite-*')), [])
+
+    def test_the_old_copy_is_kept_aside_until_a_fresh_one_is_accepted_and_never_piles_up(self):
+        self.assertEqual(self.send().returncode, 255)
+        old_digest = self.sha(self.state / 'offsite-pending' / 'archive.age')
+        aside = self.state / 'offsite-superseded'
+        # the destination changes to one that is unreachable: the new transfer fails
+        self.configure('down.example')
+        (self.root / 'down').write_text('', encoding='utf-8')
+        failed = self.send()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(self.sha(aside / 'archive.age'), old_digest, 'the old copy is moved aside, not deleted')
+        pending = self.state / 'offsite-pending'
+        self.assertTrue(pending.exists(), 'a fresh copy for the new destination is waiting')
+        self.assertNotEqual(self.sha(pending / 'archive.age'), old_digest)
+        # a further change while the transfer keeps failing replaces the copy aside: one directory, not a pile
+        self.configure('down.second-example')
+        self.assertNotEqual(self.send().returncode, 0)
+        self.assertEqual(sorted(p.name for p in self.state.iterdir() if p.name.startswith('offsite-superseded')), ['offsite-superseded'])
+        self.assertEqual(sorted(p.name for p in self.state.glob('.offsite-*')), [])
+        # a destination that works accepts a fresh copy, and only then is the copy aside deleted
+        self.configure('new-peer.example')
+        accepted = self.send()
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertFalse(aside.exists())
+        self.assertFalse(pending.exists())
+        runs = (self.root / 'ssh-runs').read_text().splitlines()
+        self.assertEqual(runs.count(old_digest), 1, 'the old copy was sent once, to the old destination, and never again')
+        self.assertEqual((self.root / 'ssh-hosts').read_text().split(), ['peer.example', 'new-peer.example'])
+
+    def test_a_damaged_pending_record_is_still_refused(self):
+        self.assertEqual(self.send().returncode, 255)
+        (self.state / 'offsite-pending' / 'delivery').write_text('garbage\n', encoding='utf-8')
+        refused = self.send()
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('damaged', refused.stderr)
         self.assertEqual((self.root / 'ssh-runs').read_text().count('\n'), 1)
         self.assertTrue((self.state / 'offsite-pending' / 'archive.age').exists())
+
+    def test_a_pending_copy_for_the_same_destination_is_kept(self):
+        self.assertEqual(self.send().returncode, 255)
+        digest = self.sha(self.state / 'offsite-pending' / 'archive.age')
+        again = self.send()
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertNotIn('setting aside', again.stdout)
+        self.assertEqual((self.root / 'ssh-runs').read_text().splitlines(), [digest, digest])
+        self.assertEqual((self.root / 'age-runs').read_bytes(), b'run\n')
 
     def extra(self, name, host, recipient='age1second'):
         self.configure(host, self.root / 'offsite-backup.d' / f'{name}.env', recipient)
@@ -224,9 +281,9 @@ class OffsiteSenderInstallerTests(unittest.TestCase):
             path.mkdir()
         source = self.root / 'source'
         (source / 'systemd').mkdir(parents=True)
-        for name in ('offsite-send.sh', 'health.sh'):
+        for name in ('offsite-send.sh', 'health.sh', 'odp-alert.py'):
             (source / name).write_text('#!/bin/sh\n', encoding='utf-8')
-        for name in ('odp-pds-offsite.service', 'odp-pds-offsite.timer'):
+        for name in ('odp-pds-offsite.service', 'odp-pds-offsite.timer', 'odp-alert@.service'):
             (source / 'systemd' / name).write_text('[Unit]\n', encoding='utf-8')
         text = (INSTALLER.read_text(encoding='utf-8')
                 .replace('/etc/open-dating-protocol', str(self.config))

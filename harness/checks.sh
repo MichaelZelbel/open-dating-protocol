@@ -44,7 +44,7 @@ static() {
   bash -n deploy/self-host/offsite-send.sh deploy/self-host/install-offsite-sender.sh deploy/self-host/install-offsite-receiver.sh
   bash -n deploy/self-host/install-home.sh deploy/self-host/check-home-port.sh deploy/self-host/authority-health-generic.sh
   bash -n deploy/self-host/install-authority.sh deploy/self-host/install-production-authority.sh
-  bash -n deploy/self-host/install-prerequisites.sh
+  bash -n deploy/self-host/install-prerequisites.sh deploy/self-host/compose-version.sh
   bash deploy/self-host/install-prerequisites.sh --help | grep -q 'Docker Engine'
   bash deploy/self-host/install-home.sh --help | grep -q 'one trusted app'
   python3 -m py_compile deploy/self-host/home-preflight.py deploy/self-host/make-recovery-key.py
@@ -94,6 +94,8 @@ unit() {
     n="$(printf '%s\n' "$out" | sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p' | tail -1)"
     total=$((total + ${n:-0}))
   }
+  # takeover-plan.test.mjs loads the PLC libraries of the standby service
+  (cd deploy/standby-service && npm ci --omit=dev --ignore-scripts >/dev/null)
   run_node deploy/standby-service/*.test.mjs
   run_node deploy/cherry-seed/*.test.mjs
   run_node tools/account-migration/migrate.test.mjs

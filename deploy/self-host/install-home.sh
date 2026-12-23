@@ -5,6 +5,8 @@ source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 self_host="$source_dir/deploy/self-host"
 default_settings=/root/odp-home.env
 default_partners=/root/odp-partners.json
+# Exists from the moment this installer generates the partner key until a run has told the operator about it.
+partner_key_pending="$default_partners.key-not-yet-given"
 
 usage() {
   cat <<'EOF'
@@ -26,8 +28,9 @@ Unattended runs pass the same answers as flags or ODP_* environment variables:
   --smtp-url URL          ODP_SMTP_URL           smtps://user:password@host:465/ (URL-encode special characters)
   --authority-email E     ODP_AUTHORITY_EMAIL    account email of the dating Space authority (default: contact)
   --recovery-did DID      ODP_AUTHORITY_RECOVERY_DID   public did:key of a recovery key you made elsewhere
-  --print-recovery-key-once   generate the recovery key here, print it once at the end of the
-                              questions, never store it (for unattended runs without --recovery-did)
+  --print-recovery-key-once   generate the recovery key here, show it once on the terminal (never in a log or
+                              on standard output), never store it. Needs a terminal; without one the
+                              installer stops before a key is made: use --recovery-did, or ssh -t
   --partner-id ID --partner-origin URL --partner-verify-url URL [--partner-secret S]
                           ODP_PARTNER_ID / _ORIGIN / _VERIFY_URL / _SECRET   one trusted app (secret is
                           generated when omitted and shown at the end)
@@ -51,6 +54,29 @@ EOF
 umask 022
 die() { printf '%s\n' "$1" >&2; exit "${2:-1}"; }
 log() { printf '==> %s\n' "$*"; }
+# The partner file of an earlier run is reused. Partner settings given again are fine when they match it (a run that
+# stopped early, repeated with the same command); when they differ the run is refused, and if that earlier run's
+# generated key has not been given to the app yet, the refusal says so.
+reuse_partner_file() {
+  if [[ -n "${ODP_PARTNER_ID:-}" ]] && ! python3 - "$default_partners" <<'PY'
+import json, os, sys
+partners = json.load(open(sys.argv[1]))
+entry = partners.get(os.environ['ODP_PARTNER_ID']) if isinstance(partners, dict) else None
+if not isinstance(entry, dict):
+    sys.exit(1)
+for key, name in (('origin', 'ODP_PARTNER_ORIGIN'), ('verifyUrl', 'ODP_PARTNER_VERIFY_URL'), ('secret', 'ODP_PARTNER_SECRET')):
+    if os.environ.get(name) and entry.get(key) != os.environ[name]:
+        sys.exit(1)
+PY
+  then
+    if [[ -e "$partner_key_pending" ]]; then
+      echo "Note: the partner key an earlier run generated has not been given to the app yet. It is in $default_partners (mode 600, readable by root only)." >&2
+    fi
+    die "$default_partners already exists with other settings than the ones given; pass --partners-file, give the same settings, or remove it." 2
+  fi
+  log "Using the trusted app configuration already in $default_partners."
+}
+
 
 # ---- arguments: flags beat environment variables beat the settings file --------------------
 declare -A given=()
@@ -208,10 +234,11 @@ fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 with os.fdopen(fd, 'w') as handle:
     json.dump({os.environ['ODP_PARTNER_ID']: partner}, handle, indent=2); handle.write('\n')
 PY
+      # A run that stops before the end must not make the operator forget that this key has to be given to the app.
+      if [[ "$partner_secret_generated" == yes ]]; then install -m 0600 /dev/null "$partner_key_pending"; fi
     fi
   else
-    [[ -z "${ODP_PARTNER_ID:-}" ]] || die "$default_partners already exists; pass --partners-file or remove it before giving --partner-id." 2
-    log "Using the trusted app configuration already in $default_partners."
+    reuse_partner_file
   fi
 fi
 
@@ -343,7 +370,44 @@ until python3 "$self_host/home-preflight.py" "${preflight_args[@]}"; do
   resolvectl flush-caches >/dev/null 2>&1 || true  # a negative DNS answer may still be cached
 done
 
+# Tells the operator that the generated partner key must be given to the app. It is repeated by every run
+# until one has finished, so a run that stopped half-way cannot make it forgotten. The key itself is printed
+# only to a terminal; into a log it would be copied everywhere, so there only the file holding it is named.
+announce_partner_key() {
+  [[ -e "$partner_key_pending" && "$ODP_PARTNERS_FILE" == "$default_partners" && -f "$default_partners" ]] || return 0
+  local id secret
+  { read -r id; read -r secret; } < <(python3 - "$default_partners" <<'PY'
+import json, sys
+partners = json.load(open(sys.argv[1]))
+name, partner = next((n, p) for n, p in partners.items() if p.get('type') == 'http-adult')
+print(name); print(partner['secret'])
+PY
+)
+  echo
+  echo "Configure the app '${id}' with the shared key this installer generated. This home sends it in the"
+  echo "X-ODP-Partner-Key header when it calls the app's age-check endpoint, and the app must reject calls without it."
+  if [[ -t 1 ]]; then
+    echo "  X-ODP-Partner-Key: ${secret}"
+    echo "(Also stored in $default_partners, readable by root only.)"
+  else
+    echo "The key is not printed here because this output is not a terminal. Read it as root from the \"secret\" field of"
+    echo "$default_partners (mode 600)."
+  fi
+  rm -f "$partner_key_pending"
+}
+
 # ---- the recovery key: its private half never stays on this server --------------------------
+# The key is shown on the operator's terminal and nowhere else. Standard output often ends up in a log
+# (cloud-init, a CI run, `| tee`), so the key never goes there, in an interactive run or any other.
+recovery_terminal() { { : >/dev/tty; } 2>/dev/null; }
+show_recovery_key() {  # $1: the file holding the key
+  {
+    echo
+    echo '================ SAVE THIS RECOVERY KEY NOW. IT IS SHOWN ONCE AND ERASED. ================'
+    cat "$1"
+    echo '==========================================================================================='
+  } >/dev/tty
+}
 shown_key=''
 cleanup_key() { [[ -z "$shown_key" ]] || { shred -u "$shown_key" 2>/dev/null || rm -f "$shown_key"; shown_key=''; }; }
 trap cleanup_key EXIT
@@ -370,13 +434,12 @@ EOF
     die 'Give --recovery-did <public did:key> (made elsewhere), or --print-recovery-key-once to create one here and print it once.' 2
   fi
   if $generate; then
+    # Stop before any key exists when there is nowhere safe to show it.
+    recovery_terminal || die 'There is no terminal to show the recovery key on, and it must never be written to a log. Give --recovery-did <public did:key> (made elsewhere), or run this installer from a terminal (over ssh, use ssh -t).' 2
     [[ -d /dev/shm && -w /dev/shm ]] || die 'No memory-backed storage (/dev/shm) to hold the key; use --recovery-did instead.'
     shown_key="$(mktemp -u /dev/shm/odp-recovery.XXXXXXXX)"
     ODP_AUTHORITY_RECOVERY_DID="$(python3 "$self_host/make-recovery-key.py" "$shown_key")"
-    echo
-    echo '================ SAVE THIS RECOVERY KEY NOW. IT IS SHOWN ONCE AND ERASED. ================'
-    cat "$shown_key"
-    echo '==========================================================================================='
+    show_recovery_key "$shown_key"
     if $interactive; then
       reply=''
       until [[ "$reply" == 'saved' ]]; do read -r -p "Type 'saved' once it is stored somewhere other than this server: " reply; done
@@ -568,12 +631,7 @@ else
   echo "  https://${ODP_PDS_HOST} does not answer yet. Caddy requests the certificate on the first visit;"
   echo '  this needs the DNS records to point here and ports 80 and 443 open to the internet.'
 fi
-if [[ -n "$partner_secret_generated" ]]; then
-  echo
-  echo "Configure the app '${ODP_PARTNER_ID}' with this shared key. This home sends it in the X-ODP-Partner-Key header"
-  echo "when it calls the app's age-check endpoint, and the app must reject calls without it (also stored in $ODP_PARTNERS_FILE):"
-  echo "  X-ODP-Partner-Key: ${ODP_PARTNER_SECRET}"
-fi
+announce_partner_key
 echo
 echo 'Still yours to do: send one real password-reset email before announcing the home, and set up the'
 echo 'off-host encrypted backup (install-offsite-sender.sh / install-offsite-receiver.sh on another machine).'

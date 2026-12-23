@@ -52,7 +52,7 @@ export async function openReader({ pds, did, space, key, clientId, kem, guard = 
       guard, body: { space, credentialKey: keypair.did(), clientAttestation: attestation(key, clientId, did) },
     })
   } catch (error) {
-    if ([400, 401, 403].includes(error.status)) throw new HttpError(403, `Not an allowed reader of ${space}`, 'NotAllowedReader')
+    if ([400, 401, 403].includes(error.status)) throw Object.assign(new HttpError(403, `Not an allowed reader of ${space}`, 'NotAllowedReader'), { answered: true })
     throw error
   }
   const headers = async () => (await createSpaceSigHeaders({

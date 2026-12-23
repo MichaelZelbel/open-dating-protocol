@@ -12,11 +12,15 @@ DATA=/var/lib/open-dating-protocol
 for command in docker npm node python3 systemctl setfacl curl; do
   command -v "$command" >/dev/null || { echo "Missing $command" >&2; exit 1; }
 done
+# The PDS is recreated below with the new Compose file, which reads pds.env raw: check before anything is changed.
+source "$SOURCE/deploy/self-host/compose-version.sh"
+require_recent_compose
 for file in pds.env deploy.env authority.env admission.env resend-send-key; do
   [[ -f "$CONFIG/$file" ]] || { echo "Missing $CONFIG/$file" >&2; exit 1; }
   [[ "$(stat -c %a "$CONFIG/$file")" == 600 ]] || { echo "$file must be mode 600" >&2; exit 1; }
 done
 [[ -f "$PDS/compose.yaml" && -d "$DATA/pds" ]] || { echo 'Install the PDS first.' >&2; exit 1; }
+install -m 0644 "$SOURCE/deploy/self-host/compose.yaml" "$PDS/compose.yaml"
 
 python3 - "$CONFIG/pds.env" "$CONFIG/resend-send-key" <<'PY'
 from pathlib import Path
@@ -51,6 +55,12 @@ install -m 0755 "$SOURCE/deploy/self-host/verify-backup.sh" "$PDS/verify-backup.
 install -m 0755 "$SOURCE/deploy/self-host/health.sh" "$PDS/health.sh"
 install -m 0755 "$SOURCE/deploy/self-host/spaces-migration-status.py" "$PDS/spaces-migration-status.py"
 install -m 0755 "$SOURCE/deploy/self-host/tls-ask.py" "$PDS/tls-ask.py"
+install -m 0755 "$SOURCE/deploy/self-host/odp-alert.py" "$PDS/odp-alert.py"
+# One mail path for every failing check: odp-alert@.service, named by OnFailure= in each unit.
+for unit in odp-alert@.service odp-pds-health.service odp-pds-backup.service; do
+  install -m 0644 "$SOURCE/deploy/self-host/systemd/$unit" /etc/systemd/system/
+done
+systemctl daemon-reload
 systemctl cat odp-pds-tls-ask.service >/dev/null 2>&1 || {
   echo 'The TLS permission unit is absent; run deploy/self-host/install.sh --resume first.' >&2; exit 1;
 }
