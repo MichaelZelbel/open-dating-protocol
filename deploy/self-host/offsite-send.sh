@@ -69,6 +69,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# A waiting copy is encrypted for the destination it was made for. When the recipient, host, user or host
+# key was changed on purpose, that copy can never go to the new destination, and keeping it would block
+# every later copy: drop it (the local backup it came from is still there) and make a fresh one below.
+# Only a well-formed record of another route is dropped; anything damaged is still refused further down.
+if [[ -d "$pending" && ! -L "$pending" && -f "$pending/delivery" ]]; then
+  old_route='' old_name='' old_source='' old_digest='' old_extra=''
+  read -r old_route old_name old_source old_digest old_extra <"$pending/delivery" || true
+  if [[ "$old_route" =~ ^[0-9a-f]{64}$ && "$old_route" != "$route" && -z "$old_extra" &&
+        "$old_name" =~ ^odp-pds-[0-9]{8}T[0-9]{6}Z\.tar\.gz\.age$ &&
+        "$old_source" =~ ^[0-9a-f]{64}$ && "$old_digest" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "The destination changed: dropping the waiting encrypted copy $old_name made for the old one; a new copy is made for ${ODP_OFFSITE_HOST}."
+    retired="$(mktemp -d "$STATE/.offsite-dropped.XXXXXX")"
+    mv -T -- "$pending" "$retired"
+    sync -f "$STATE"
+    cleanup_spool "$retired"
+    retired=''
+  fi
+fi
+
 if [[ ! -e "$pending" && ! -L "$pending" ]]; then
   archive="$(find "$BACKUPS" -maxdepth 1 -type f -name 'odp-pds-*.tar.gz' -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)"
   [[ -n "$archive" && -f "$archive.sha256" ]] || { echo 'No complete local backup.' >&2; exit 1; }
@@ -100,7 +119,7 @@ fi
 
 [[ -d "$pending" && ! -L "$pending" ]] || { echo 'Invalid pending backup directory.' >&2; exit 1; }
 read -r pending_route name source_digest digest extra <"$pending/delivery"
-[[ "$pending_route" == "$route" ]] || { echo 'Pending backup belongs to a different peer or recipient.' >&2; exit 1; }
+[[ "$pending_route" == "$route" ]] || { echo 'Pending backup record is damaged or belongs to a different peer or recipient; it was not sent.' >&2; exit 1; }
 [[ -z "$extra" && "$name" =~ ^odp-pds-[0-9]{8}T[0-9]{6}Z\.tar\.gz\.age$ &&
    "$source_digest" =~ ^[0-9a-f]{64}$ && "$digest" =~ ^[0-9a-f]{64}$ && "$(checksum "$pending/archive.age")" == "$digest" ]] || {
   echo 'Pending encrypted backup checksum or delivery record failed.' >&2; exit 1;
