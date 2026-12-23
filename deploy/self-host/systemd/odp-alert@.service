@@ -1,0 +1,6 @@
+[Unit]
+Description=Tell this home's contact that %i failed
+
+[Service]
+Type=oneshot
+ExecStart=/opt/open-dating-protocol-pds/odp-alert.py notify %i

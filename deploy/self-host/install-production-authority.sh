@@ -51,6 +51,12 @@ install -m 0755 "$SOURCE/deploy/self-host/verify-backup.sh" "$PDS/verify-backup.
 install -m 0755 "$SOURCE/deploy/self-host/health.sh" "$PDS/health.sh"
 install -m 0755 "$SOURCE/deploy/self-host/spaces-migration-status.py" "$PDS/spaces-migration-status.py"
 install -m 0755 "$SOURCE/deploy/self-host/tls-ask.py" "$PDS/tls-ask.py"
+install -m 0755 "$SOURCE/deploy/self-host/odp-alert.py" "$PDS/odp-alert.py"
+# One mail path for every failing check: odp-alert@.service, named by OnFailure= in each unit.
+for unit in odp-alert@.service odp-pds-health.service odp-pds-backup.service; do
+  install -m 0644 "$SOURCE/deploy/self-host/systemd/$unit" /etc/systemd/system/
+done
+systemctl daemon-reload
 systemctl cat odp-pds-tls-ask.service >/dev/null 2>&1 || {
   echo 'The TLS permission unit is absent; run deploy/self-host/install.sh --resume first.' >&2; exit 1;
 }

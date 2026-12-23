@@ -63,6 +63,7 @@ if [[ -n "$name" ]]; then install -d -m 0700 -o root -g root "$CONFIG/offsite-ba
 install -m 0644 "$host_key_file" "$known_file"
 install -m 0755 "$SOURCE/offsite-send.sh" "$PDS/offsite-send.sh"
 install -m 0755 "$SOURCE/health.sh" "$PDS/health.sh"
+install -m 0755 "$SOURCE/odp-alert.py" "$PDS/odp-alert.py"
 {
   printf 'ODP_OFFSITE_RECIPIENT=%q\n' "$recipient"
   printf 'ODP_OFFSITE_HOST=%q\n' "$host"
@@ -70,6 +71,7 @@ install -m 0755 "$SOURCE/health.sh" "$PDS/health.sh"
   printf 'ODP_OFFSITE_SSH_KEY=%q\n' "$key_file"
   printf 'ODP_OFFSITE_KNOWN_HOSTS=%q\n' "$known_file"
 } | install -m 0600 /dev/stdin "$env_file"
+install -m 0644 "$SOURCE/systemd/odp-alert@.service" /etc/systemd/system/
 install -m 0644 "$SOURCE/systemd/odp-pds-offsite.service" /etc/systemd/system/
 install -m 0644 "$SOURCE/systemd/odp-pds-offsite.timer" /etc/systemd/system/
 systemctl daemon-reload

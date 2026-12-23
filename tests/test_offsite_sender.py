@@ -224,9 +224,9 @@ class OffsiteSenderInstallerTests(unittest.TestCase):
             path.mkdir()
         source = self.root / 'source'
         (source / 'systemd').mkdir(parents=True)
-        for name in ('offsite-send.sh', 'health.sh'):
+        for name in ('offsite-send.sh', 'health.sh', 'odp-alert.py'):
             (source / name).write_text('#!/bin/sh\n', encoding='utf-8')
-        for name in ('odp-pds-offsite.service', 'odp-pds-offsite.timer'):
+        for name in ('odp-pds-offsite.service', 'odp-pds-offsite.timer', 'odp-alert@.service'):
             (source / 'systemd' / name).write_text('[Unit]\n', encoding='utf-8')
         text = (INSTALLER.read_text(encoding='utf-8')
                 .replace('/etc/open-dating-protocol', str(self.config))

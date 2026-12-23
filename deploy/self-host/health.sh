@@ -1,8 +1,48 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-exec 9>/run/odp-pds.lock
-flock -w 30 9
+# State that must survive from one run to the next lives under /run (it is cleared by a reboot).
+LOCK="${ODP_PDS_LOCK:-/run/odp-pds.lock}"
+STATE="${ODP_HEALTH_STATE:-/run}"
+LOCK_SEEN="$STATE/odp-pds-health.lock-seen"
+REPAIRS="$STATE/odp-pds-health.repairs"
+
+# The nightly backup holds this lock on purpose, so a held lock is no failure: skip quietly. A lock
+# held for more than about an hour is a hung backup, and that is a real failure.
+exec 9>"$LOCK"
+if ! flock -n 9; then
+  now="$(date -u +%s)"
+  since="$(cat "$LOCK_SEEN" 2>/dev/null || true)"
+  if [[ ! "$since" =~ ^[0-9]+$ ]]; then
+    printf '%s\n' "$now" >"$LOCK_SEEN"
+    exit 0
+  fi
+  if (( now - since > ${ODP_HEALTH_LOCK_LIMIT:-3600} )); then
+    echo 'The PDS lock has been held for over an hour; the backup is probably hung.' >&2
+    exit 1
+  fi
+  exit 0
+fi
+rm -f "$LOCK_SEEN"
+
+# A repair is not a pass: the check fails when it had to repair the container again and again.
+# The first repair is normal (exit 0); a second one in a row, with no healthy check between, fails.
+repaired() {
+  local count
+  count="$(cat "$REPAIRS" 2>/dev/null || true)"
+  [[ "$count" =~ ^[0-9]+$ ]] || count=0
+  count=$((count + 1))
+  printf '%s\n' "$count" >"$REPAIRS"
+  if (( count >= 2 )); then
+    echo "The PDS container needed a repair $count times in a row without a healthy check in between." >&2
+    exit 1
+  fi
+  exit 0
+}
+healthy() {
+  rm -f "$REPAIRS"
+  exit 0
+}
 
 CONFIG='/etc/open-dating-protocol/deploy.env'
 COMPOSE='/opt/open-dating-protocol-pds/compose.yaml'
@@ -14,7 +54,7 @@ fi
 if ! docker inspect odp-pds >/dev/null 2>&1; then
   echo 'PDS container is missing; recreating it from the pinned deployment.'
   docker compose --env-file "$CONFIG" -f "$COMPOSE" up --detach
-  exit 0
+  repaired
 fi
 
 state="$(docker inspect --format '{{.State.Status}}' odp-pds)"
@@ -45,7 +85,7 @@ case "$state:$health" in
             exit 1
           fi
         done
-        exit 0
+        healthy
       fi
     fi
     echo 'PDS or Spaces endpoint failed its check; restarting the PDS container only.'
@@ -60,3 +100,4 @@ case "$state:$health" in
     docker compose --env-file "$CONFIG" -f "$COMPOSE" up --detach
     ;;
 esac
+repaired

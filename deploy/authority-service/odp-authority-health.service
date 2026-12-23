@@ -1,6 +1,8 @@
 [Unit]
 Description=Check Open Dating Protocol account service health
+OnFailure=odp-alert@%n.service
 
 [Service]
 Type=oneshot
 ExecStart=/opt/open-dating-protocol-admission/health.sh
+ExecStartPost=-/opt/open-dating-protocol-pds/odp-alert.py clear %n
