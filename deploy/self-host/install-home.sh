@@ -5,6 +5,8 @@ source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 self_host="$source_dir/deploy/self-host"
 default_settings=/root/odp-home.env
 default_partners=/root/odp-partners.json
+# Exists from the moment this installer generates the partner key until a run has told the operator about it.
+partner_key_pending="$default_partners.key-not-yet-given"
 
 usage() {
   cat <<'EOF'
@@ -209,6 +211,8 @@ fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 with os.fdopen(fd, 'w') as handle:
     json.dump({os.environ['ODP_PARTNER_ID']: partner}, handle, indent=2); handle.write('\n')
 PY
+      # A run that stops before the end must not make the operator forget that this key has to be given to the app.
+      if [[ "$partner_secret_generated" == yes ]]; then install -m 0600 /dev/null "$partner_key_pending"; fi
     fi
   else
     [[ -z "${ODP_PARTNER_ID:-}" ]] || die "$default_partners already exists; pass --partners-file or remove it before giving --partner-id." 2
@@ -343,6 +347,32 @@ until python3 "$self_host/home-preflight.py" "${preflight_args[@]}"; do
   read -r -p 'Fix them, then press Enter to check again (Ctrl-C stops; your answers are saved): ' _
   resolvectl flush-caches >/dev/null 2>&1 || true  # a negative DNS answer may still be cached
 done
+
+# Tells the operator that the generated partner key must be given to the app. It is repeated by every run
+# until one has finished, so a run that stopped half-way cannot make it forgotten. The key itself is printed
+# only to a terminal; into a log it would be copied everywhere, so there only the file holding it is named.
+announce_partner_key() {
+  [[ -e "$partner_key_pending" && "$ODP_PARTNERS_FILE" == "$default_partners" && -f "$default_partners" ]] || return 0
+  local id secret
+  { read -r id; read -r secret; } < <(python3 - "$default_partners" <<'PY'
+import json, sys
+partners = json.load(open(sys.argv[1]))
+name, partner = next((n, p) for n, p in partners.items() if p.get('type') == 'http-adult')
+print(name); print(partner['secret'])
+PY
+)
+  echo
+  echo "Configure the app '${id}' with the shared key this installer generated. This home sends it in the"
+  echo "X-ODP-Partner-Key header when it calls the app's age-check endpoint, and the app must reject calls without it."
+  if [[ -t 1 ]]; then
+    echo "  X-ODP-Partner-Key: ${secret}"
+    echo "(Also stored in $default_partners, readable by root only.)"
+  else
+    echo "The key is not printed here because this output is not a terminal. Read it as root from the \"secret\" field of"
+    echo "$default_partners (mode 600)."
+  fi
+  rm -f "$partner_key_pending"
+}
 
 # ---- the recovery key: its private half never stays on this server --------------------------
 # The key is shown on the operator's terminal and nowhere else. Standard output often ends up in a log
@@ -579,12 +609,7 @@ else
   echo "  https://${ODP_PDS_HOST} does not answer yet. Caddy requests the certificate on the first visit;"
   echo '  this needs the DNS records to point here and ports 80 and 443 open to the internet.'
 fi
-if [[ -n "$partner_secret_generated" ]]; then
-  echo
-  echo "Configure the app '${ODP_PARTNER_ID}' with this shared key. This home sends it in the X-ODP-Partner-Key header"
-  echo "when it calls the app's age-check endpoint, and the app must reject calls without it (also stored in $ODP_PARTNERS_FILE):"
-  echo "  X-ODP-Partner-Key: ${ODP_PARTNER_SECRET}"
-fi
+announce_partner_key
 echo
 echo 'Still yours to do: send one real password-reset email before announcing the home, and set up the'
 echo 'off-host encrypted backup (install-offsite-sender.sh / install-offsite-receiver.sh on another machine).'
