@@ -13,6 +13,7 @@ block. Nothing is installed or changed on this machine.
 """
 
 import argparse
+import ipaddress
 import json
 import os
 import re
@@ -99,6 +100,15 @@ def spf_note(domain, warnings):
                         'spam. Add the SPF record your mail provider documents.')
 
 
+def is_loopback(host):
+    if host.lower() == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def check_smtp(url, email_from, problems, notes, warnings):
     parsed = urllib.parse.urlparse(url)
     host = parsed.hostname
@@ -119,9 +129,13 @@ def check_smtp(url, email_from, problems, notes, warnings):
             if not secure and client.has_extn('starttls'):
                 client.starttls(context=ssl.create_default_context())
                 client.ehlo()
-            elif not secure and user:
-                warnings.append(f'Mail: {host}:{port} does not offer STARTTLS, so the SMTP password '
-                                'would travel unencrypted.')
+            elif not secure and user and not is_loopback(host):
+                # Never sign in over a plain connection: the password would travel unencrypted. Only a mail
+                # relay on this same machine may skip TLS.
+                problems.append(f'Mail: {host}:{port} does not offer STARTTLS, so signing in would send the SMTP '
+                                'password unencrypted. It was not tried. Use an smtps:// address or a server '
+                                'with STARTTLS.')
+                return
             if user:
                 client.login(user, password)
         notes.append(f'Mail ok: connected to {host}:{port}' + (' and signed in' if user else ''))

@@ -107,6 +107,57 @@ class SmtpTests(unittest.TestCase):
         self.assertIn("cannot use", problems[0])
 
 
+class PlainSmtpClient:
+    """A mail server that is not on this machine and offers no STARTTLS."""
+    logins = []
+
+    def __init__(self, host, port, timeout=None):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def ehlo(self):
+        pass
+
+    def has_extn(self, name):
+        return False
+
+    def login(self, user, password):
+        PlainSmtpClient.logins.append(user)
+
+
+class SmtpWithoutTlsTests(unittest.TestCase):
+    def check(self, url):
+        problems, notes, warnings = [], [], []
+        PlainSmtpClient.logins = []
+        with mock.patch.object(MODULE, "spf_note"), mock.patch.object(MODULE.smtplib, "SMTP", PlainSmtpClient):
+            MODULE.check_smtp(url, "no-reply@example.org", problems, notes, warnings)
+        return problems, notes, warnings
+
+    def test_no_starttls_on_a_remote_server_is_a_problem_and_nobody_signs_in(self):
+        problems, notes, warnings = self.check("smtp://u:secret@mail.example.org:587/")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("STARTTLS", problems[0])
+        self.assertNotIn("secret", problems[0])
+        self.assertEqual(PlainSmtpClient.logins, [])
+        self.assertFalse(any("signed in" in note for note in notes))
+
+    def test_a_relay_on_this_machine_may_skip_tls(self):
+        for host in ("127.0.0.1", "localhost", "[::1]"):
+            problems, notes, _ = self.check(f"smtp://u:secret@{host}:25/")
+            self.assertEqual(problems, [], host)
+            self.assertEqual(PlainSmtpClient.logins, ["u"], host)
+
+    def test_a_name_that_merely_starts_like_localhost_is_remote(self):
+        problems, _, _ = self.check("smtp://u:secret@localhost.example.org:25/")
+        self.assertEqual(len(problems), 1)
+        self.assertEqual(PlainSmtpClient.logins, [])
+
+
 class PartnerTests(unittest.TestCase):
     PARTNER = {"type": "http-adult", "origin": "https://app.example.org",
                "verifyUrl": "https://app.example.org/odp/verify-adult", "secret": "x" * 40}
