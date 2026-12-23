@@ -97,7 +97,7 @@ Optional, for records the standby must not read: `PUT /enrollments/{did}/sealed/
 
 ### 2. Live copy and status
 
-The standby keeps two times per member. `last_synced_at` is when the copy's content last changed (a member who changes nothing for weeks has an old one and a perfectly current copy). `last_ok_at` is when a poll last compared the copy with the home and found it current; the takeover uses that one to judge the age of the copy. A home that was installed before `last_ok_at` existed gets it filled in from the last check that did not fail.
+The standby keeps two times per member. `last_synced_at` is when the copy's content last changed (a member who changes nothing for weeks has an old one and a perfectly current copy). `last_ok_at` is when a poll last compared the copy with the home and found it current; the takeover uses that one to judge the age of the copy. The copy also holds the member's public repository, so an unchanged Space revision is not enough: each poll also compares the public repository's latest revision (`com.atproto.sync.getLatestCommit`) with the one in the copy, does a full sync when it moved, and moves `last_ok_at` forward only when the copy matches (or the home has no public repository for the account and the copy never held one). A revision that cannot be read leaves `last_ok_at` where it was. A home that was installed before `last_ok_at` existed gets it filled in from the last check that did not fail.
 
 The standby polls each active enrollment (default every 60 s): a Space credential from the primary home named in the DID document, a MAC-authenticated `getLatestCommit` probe, and when the revision moved, `listRecords`, `listBlobs` and `getBlob` (every blob checked against its CID) plus the public repository CAR. Changes made by any app or the member are picked up; no app has to notify the standby. An app may force it:
 
@@ -113,6 +113,8 @@ The standby polls each active enrollment (default every 60 s): a Space credentia
  "sealed":["intimate"],
  "primary":{"reachable":true,"unreachableSince":null,"consecutiveFailures":0,"lastError":null}}
 ```
+
+`primary.unreachableSince` starts at the first failed connection or timeout and ends at any answer of the home (an HTTP error answer or a failed TLS handshake included: something is running there). A failure of the PLC directory, or any error that says nothing about the home, neither starts nor ends it. The takeover's own probe uses the same classification.
 
 `copy.digest` is the SHA-256 of the sorted lines `collection/rkey sha256(canonicalJson(value))`. The app computes the same over the member's own `listRecords` (`contentDigest` in `app-client.mjs`) and compares: equal means the standby holds exactly what the primary holds.
 

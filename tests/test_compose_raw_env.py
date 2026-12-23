@@ -11,7 +11,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = ROOT / 'deploy' / 'self-host' / 'compose.yaml'
 INSTALL = ROOT / 'deploy' / 'self-host' / 'install.sh'
+HELPER = ROOT / 'deploy' / 'self-host' / 'compose-version.sh'
 PREREQUISITES = ROOT / 'deploy' / 'self-host' / 'install-prerequisites.sh'
+PRODUCTION = ROOT / 'deploy' / 'self-host' / 'install-production-authority.sh'
 
 
 def function_source(path, name):
@@ -44,7 +46,7 @@ class RawEnvFile(unittest.TestCase):
 
 
 class ComposeVersionCheck(unittest.TestCase):
-    def check(self, version, path=INSTALL):
+    def check(self, version, path=HELPER):
         with tempfile.TemporaryDirectory() as temp:
             stub = Path(temp) / 'docker'
             stub.write_text(f'#!/bin/sh\necho "{version}"\n', encoding='utf-8')
@@ -55,14 +57,31 @@ class ComposeVersionCheck(unittest.TestCase):
 
     @unittest.skipIf(os.name == 'nt', 'bash only')
     def test_only_2_30_or_newer_passes(self):
-        for path in (INSTALL, PREREQUISITES):
+        for path in (HELPER,):
             for version, expected in (('2.29.9', False), ('v2.29.7', False), ('2.30.0', True), ('v2.40.1', True),
                                       ('5.5.1', True), ('1.29.2', False), ('', False), ('garbage', False)):
                 self.assertEqual(self.check(version, path), expected, f'{path.name} {version}')
 
     def test_the_installer_stops_with_a_clear_message(self):
-        text = INSTALL.read_text(encoding='utf-8')
+        text = HELPER.read_text(encoding='utf-8')
         self.assertIn('Docker Compose 2.30 or newer is required', text)
+        self.assertIn('require_recent_compose', INSTALL.read_text(encoding='utf-8'))
+
+    def test_one_shared_check_and_no_copy_of_it(self):
+        for path in (INSTALL, PREREQUISITES, PRODUCTION):
+            text = path.read_text(encoding='utf-8')
+            self.assertIn('compose-version.sh', text, path.name)
+            self.assertNotIn('compose_is_recent_enough() {', text, path.name)
+
+    def test_the_production_installer_checks_and_installs_the_new_compose_file_before_changing_anything(self):
+        text = PRODUCTION.read_text(encoding='utf-8')
+        check = text.index('require_recent_compose')
+        install = text.index('deploy/self-host/compose.yaml" "$PDS/compose.yaml"')
+        recreate = text.index('up --detach --force-recreate --no-deps pds')
+        first_change = min(text.index('python3 - "$CONFIG/pds.env"'), text.index('install -m 0755 "$SOURCE/deploy/self-host/backup.sh"'))
+        self.assertLess(check, first_change)
+        self.assertLess(install, first_change)
+        self.assertLess(install, recreate)
 
 
 if __name__ == '__main__':

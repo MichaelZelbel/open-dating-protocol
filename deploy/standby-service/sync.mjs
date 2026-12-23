@@ -13,6 +13,27 @@ const MAX_TOTAL_BYTES = 256 * 1024 * 1024
 const MAX_RECORD_BYTES = 16 * 1024 * 1024
 
 
+// The copy also holds the member's public repository (repo.car), so an unchanged Space revision alone does not
+// make it current. A cheap request for the public repository's latest revision settles it:
+//   current  the revision is the one the copy holds
+//   moved    it differs: a full sync fetches the new repository
+//   none     the home has no public repository for this account and the copy never held one (a 4xx answer)
+//   unknown  it could not be read (a failed connection, a 5xx, or no repository although the copy has one):
+//            the copy is not confirmed current on that basis
+export async function publicRepoState(pds, did, e, { guard = false } = {}) {
+  let latest
+  try {
+    latest = await jfetch(`${pds}/xrpc/com.atproto.sync.getLatestCommit?${new URLSearchParams({ did })}`, { guard })
+  } catch (error) {
+    const clientError = error.answered && error.status >= 400 && error.status < 500
+    return clientError && !e.last_repo_rev ? 'none' : 'unknown'
+  }
+  if (typeof latest?.rev !== 'string') return 'unknown'
+  return latest.rev === e.last_repo_rev ? 'current' : 'moved'
+}
+// Only a state that says the copy matches the home moves the "confirmed current" time (last_ok_at) forward.
+export const confirmedPatch = (state, now) => (state === 'current' || state === 'none' ? { last_ok_at: now } : {})
+
 // One task at a time per member inside this process, so a poll can never write a copy
 // back after a removal or acknowledgement deleted it.
 const queues = new Map()
@@ -47,8 +68,11 @@ async function syncLocked(ctx, did, { force, allowPending, activate }) {
     let rev = null
     try { rev = (await reader.commit()).commit?.rev ?? null } catch (error) { if (error.status === 403) throw error }
     if (!force && rev && rev === e.last_rev) {
-      store.update(did, { last_checked_at: now, last_ok_at: now, fail_count: 0, last_error: null, primary_down_since: null })
-      return { changed: false, rev }
+      const publicRepo = await publicRepoState(pds, did, e, { guard })
+      if (publicRepo !== 'moved') {
+        store.update(did, { last_checked_at: now, ...confirmedPatch(publicRepo, now), fail_count: 0, last_error: null, primary_down_since: null })
+        return { changed: false, rev, publicRepo }
+      }
     }
     const dir = store.dir(did)
     const records = (await reader.records(MAX_RECORDS)).map(({ collection, rkey, value }) => ({ collection, rkey, value }))
@@ -76,6 +100,8 @@ async function syncLocked(ctx, did, { force, allowPending, activate }) {
     // The public repository holds little for a dating member, but a takeover restores it too.
     let repoCar = null
     let repoRev = e.last_repo_rev
+    // Does the copy now match the home's public repository? Only then is it "confirmed current".
+    let publicRepo = 'unknown'
     try {
       const latest = await jfetch(`${pds}/xrpc/com.atproto.sync.getLatestCommit?${new URLSearchParams({ did })}`, { guard })
       if (latest.rev !== e.last_repo_rev) {
@@ -83,7 +109,11 @@ async function syncLocked(ctx, did, { force, allowPending, activate }) {
         repoCar = bytes
         repoRev = latest.rev
       }
-    } catch { /* the public repository is optional */ }
+      publicRepo = 'current'
+    } catch (error) {
+      // the public repository is optional: an account without one is current, a repository that could not be read is not confirmed
+      if (error.answered && error.status >= 400 && error.status < 500 && !e.last_repo_rev) publicRepo = 'none'
+    }
     // The Space's archive lets a takeover import the Space in one step; the records above stay the fallback.
     // It is kept only when the Space's revision is known and unchanged since the first read of this sync, so it can
     // never describe a different revision than the records beside it.
@@ -103,7 +133,7 @@ async function syncLocked(ctx, did, { force, allowPending, activate }) {
     if (!current || !(current.status === 'active' || (allowPending && current.status === 'pending'))) return { skipped: 'enrollment changed during the sync' }
     writeCopy(dir, { records, blobs, repoCar, spaceStar, manifest })
     store.update(did, {
-      last_rev: rev, last_repo_rev: repoRev, last_synced_at: now, last_checked_at: now, last_ok_at: now, record_count: records.length,
+      last_rev: rev, last_repo_rev: repoRev, last_synced_at: now, last_checked_at: now, ...confirmedPatch(publicRepo, now), record_count: records.length,
       blob_count: manifestBlobs.length, byte_count: total, digest, fail_count: 0, last_error: null, primary_down_since: null,
       handle: (doc.alsoKnownAs?.find(a => a.startsWith('at://')) ?? '').slice(5) || e.handle, primary_pds: pds,
       // The first copy of an enrollment turns it active in the same locked step, so an expiry

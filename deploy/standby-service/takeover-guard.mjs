@@ -2,13 +2,10 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { HttpError } from './common.mjs'
+import { HttpError, classifyConnectionError } from './common.mjs'
 
 // Everything that decides whether a takeover may start, and the lock that keeps two takeovers
 // for one member apart. No network, no PLC, so it is tested on its own (takeover-guard.test.mjs).
-
-const DOWN_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'EPIPE'])
-const isTlsCode = code => /^(CERT_|ERR_TLS_|ERR_SSL_|DEPTH_ZERO_|UNABLE_TO_|SELF_SIGNED_)/.test(code)
 
 // What one health request to the primary home tells us.
 //   ok        the home answered with a success status
@@ -17,13 +14,9 @@ const isTlsCode = code => /^(CERT_|ERR_TLS_|ERR_SSL_|DEPTH_ZERO_|UNABLE_TO_|SELF
 //   down      only a refused or reset connection, an unreachable address, an unresolvable name or a timeout
 // Anything else (a refusal of the address itself, a bug) is thrown: not knowing is never "the home is dead".
 export function classifyProbeError(error) {
-  if (error?.answered) return { state: 'answered', status: error.status }
-  const code = typeof error?.code === 'string' ? error.code : (typeof error?.cause?.code === 'string' ? error.cause.code : '')
-  if (isTlsCode(code)) return { state: 'answered', tls: code }
-  if (error?.name === 'TimeoutError' || error?.name === 'AbortError' || DOWN_CODES.has(code)) return { state: 'down', reason: error.name === 'TimeoutError' ? 'timeout' : (code || 'aborted') }
-  // plain fetch (local test setups) reports a refused connection as a TypeError without a usable code
-  if (error?.name === 'TypeError' && !error.status) return { state: 'down', reason: 'connection failed' }
-  throw error
+  const result = classifyConnectionError(error)
+  if (result.state === 'unknown') throw error
+  return result
 }
 
 // Probe `count` times, `gapMs` apart. One answer of any kind stops the probing: the home is alive.

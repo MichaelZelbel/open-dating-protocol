@@ -12,11 +12,15 @@ DATA=/var/lib/open-dating-protocol
 for command in docker npm node python3 systemctl setfacl curl; do
   command -v "$command" >/dev/null || { echo "Missing $command" >&2; exit 1; }
 done
+# The PDS is recreated below with the new Compose file, which reads pds.env raw: check before anything is changed.
+source "$SOURCE/deploy/self-host/compose-version.sh"
+require_recent_compose
 for file in pds.env deploy.env authority.env admission.env resend-send-key; do
   [[ -f "$CONFIG/$file" ]] || { echo "Missing $CONFIG/$file" >&2; exit 1; }
   [[ "$(stat -c %a "$CONFIG/$file")" == 600 ]] || { echo "$file must be mode 600" >&2; exit 1; }
 done
 [[ -f "$PDS/compose.yaml" && -d "$DATA/pds" ]] || { echo 'Install the PDS first.' >&2; exit 1; }
+install -m 0644 "$SOURCE/deploy/self-host/compose.yaml" "$PDS/compose.yaml"
 
 python3 - "$CONFIG/pds.env" "$CONFIG/resend-send-key" <<'PY'
 from pathlib import Path

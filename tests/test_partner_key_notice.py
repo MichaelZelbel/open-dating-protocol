@@ -84,5 +84,60 @@ class PartnerKeyNotice(unittest.TestCase):
         self.assertGreater(text.rindex('announce_partner_key'), text.index('Public HTTPS'))
 
 
+def reuse_source():
+    text = HOME.read_text(encoding='utf-8')
+    return re.search(r'^reuse_partner_file\(\) \{\n.*?^\}\n', text, re.S | re.M).group(0)
+
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'needs Linux')
+class RepeatedRunWithTheSamePartner(unittest.TestCase):
+    """The first run stopped early; the operator repeats the same command, with --partner-id this time."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.partners = root / 'odp-partners.json'
+        self.partners.write_text(json.dumps({'first-app': {
+            'type': 'http-adult', 'origin': 'https://app.example.org',
+            'verifyUrl': 'https://app.example.org/verify', 'secret': SECRET}}), encoding='utf-8')
+        self.pending = root / 'odp-partners.json.key-not-yet-given'
+        self.pending.write_text('', encoding='utf-8')
+
+    def run_reuse(self, **given):
+        env = {**os.environ, 'ODP_PARTNER_ID': '', 'ODP_PARTNER_ORIGIN': '', 'ODP_PARTNER_VERIFY_URL': '', 'ODP_PARTNER_SECRET': '', **given}
+        script = (f'die() {{ printf "%s\\n" "$1" >&2; exit "${{2:-1}}"; }}\nlog() {{ printf "==> %s\\n" "$*"; }}\n'
+                  f'default_partners={self.partners}; partner_key_pending={self.pending}\n{reuse_source()}\nreuse_partner_file\necho CONTINUED')
+        return subprocess.run(['bash', '-c', script], env=env, capture_output=True, text=True, check=False)
+
+    def test_the_same_settings_reuse_the_file_and_the_run_goes_on(self):
+        result = self.run_reuse(ODP_PARTNER_ID='first-app', ODP_PARTNER_ORIGIN='https://app.example.org',
+                                ODP_PARTNER_VERIFY_URL='https://app.example.org/verify')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('CONTINUED', result.stdout)
+        self.assertTrue(self.pending.exists(), 'the key still has to be announced at the end of a finished run')
+
+    def test_no_partner_flags_at_all_also_goes_on(self):
+        self.assertIn('CONTINUED', self.run_reuse().stdout)
+
+    def test_different_settings_are_refused_but_the_open_key_is_still_mentioned(self):
+        result = self.run_reuse(ODP_PARTNER_ID='first-app', ODP_PARTNER_ORIGIN='https://other.example.org')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('CONTINUED', result.stdout)
+        self.assertIn('already exists', result.stderr)
+        self.assertIn('has not been given to the app yet', result.stderr)
+        self.assertNotIn(SECRET, result.stderr + result.stdout)
+
+    def test_a_different_id_is_refused_and_without_a_marker_nothing_is_said_about_a_key(self):
+        self.pending.unlink()
+        result = self.run_reuse(ODP_PARTNER_ID='second-app')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('has not been given', result.stderr)
+
+    def test_a_given_secret_must_match_too(self):
+        self.assertNotEqual(self.run_reuse(ODP_PARTNER_ID='first-app', ODP_PARTNER_SECRET='z' * 40).returncode, 0)
+        self.assertEqual(self.run_reuse(ODP_PARTNER_ID='first-app', ODP_PARTNER_SECRET=SECRET).returncode, 0)
+
+
 if __name__ == '__main__':
     unittest.main()

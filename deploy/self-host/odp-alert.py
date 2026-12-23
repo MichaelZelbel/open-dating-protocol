@@ -135,9 +135,10 @@ def notify(unit):
 
 
 def clear(unit):
+    # Ending an incident must never be the reason a healthy check fails.
     try:
         (STATE_DIR / f'{unit}.incident').unlink()
-    except FileNotFoundError:
+    except OSError:
         pass
     return 0
 

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+# shellcheck source=compose-version.sh
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/compose-version.sh"
 
 # Install everything a complete ODP home needs that a fresh server lacks:
 # Docker Engine with the Compose plugin, Node 24, Caddy, Python 3 and the small
@@ -69,15 +71,6 @@ fetch_apt_key() {
   [[ -s "$dest.new" ]] || { rm -rf "$tmp" "$home" "$dest.new"; die "Could not export key $fpr."; }
   chmod 0644 "$dest.new"; mv "$dest.new" "$dest"
   rm -rf "$tmp" "$home"
-}
-
-compose_is_recent_enough() {
-  # pds.env is handed to the container with env_file "format: raw", which needs Compose 2.30 or newer.
-  local version major minor
-  version="$(docker compose version --short 2>/dev/null)" || return 1
-  version="${version#v}"
-  IFS=. read -r major minor _ <<<"$version"
-  [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]] && (( major > 2 || (major == 2 && minor >= 30) ))
 }
 
 missing_list() {

@@ -213,6 +213,13 @@ class Incidents(unittest.TestCase):
         self.write_env(f'smtp://user:{SECRET.replace(" ", "%20").replace("#", "%23").replace(chr(34), "%22")}@127.0.0.1:{self.box.server_address[1]}')
         self.assertEqual(ALERT.read_env(self.env_file)['PDS_EMAIL_SMTP_URL'].count('$$'), 1)
 
+    def test_clearing_never_fails_even_when_the_marker_cannot_be_removed(self):
+        self.run_alert('notify', 'odp-pds-health.service')
+        incident = self.state / 'odp-pds-health.service.incident'
+        incident.unlink()
+        incident.mkdir()  # unlink raises IsADirectoryError / PermissionError, which must not escape
+        self.assertEqual(self.run_alert('clear', 'odp-pds-health.service').returncode, 0)
+
     def test_a_bad_unit_name_is_refused(self):
         for unit in ('../etc/passwd', 'x', 'a b.service', 'a\nb.service'):
             self.assertEqual(self.run_alert('notify', unit).returncode, 2)
@@ -228,13 +235,20 @@ class Incidents(unittest.TestCase):
 class Wiring(unittest.TestCase):
     UNITS = ('odp-pds-health.service', 'odp-pds-backup.service', 'odp-pds-offsite.service')
 
-    def test_every_check_unit_alerts_on_failure_and_clears_on_success(self):
+    def test_every_check_unit_alerts_on_failure(self):
         paths = [SELF_HOST / 'systemd' / name for name in self.UNITS]
         paths.append(ROOT / 'deploy' / 'authority-service' / 'odp-authority-health.service')
         for path in paths:
-            text = path.read_text(encoding='utf-8')
-            self.assertIn('OnFailure=odp-alert@%n.service', text, path.name)
-            self.assertIn('odp-alert.py clear %n', text, path.name)
+            self.assertIn('OnFailure=odp-alert@%n.service', path.read_text(encoding='utf-8'), path.name)
+
+    def test_backup_and_offsite_end_the_incident_on_success_but_the_health_checks_do_it_themselves(self):
+        for name in ('odp-pds-backup.service', 'odp-pds-offsite.service'):
+            self.assertIn('odp-alert.py clear %n', (SELF_HOST / 'systemd' / name).read_text(encoding='utf-8'), name)
+        # a health check exits 0 for "starting", a held lock and a first repair: only a healthy answer may end the incident
+        for path in (SELF_HOST / 'systemd' / 'odp-pds-health.service', ROOT / 'deploy' / 'authority-service' / 'odp-authority-health.service'):
+            self.assertNotIn('ExecStartPost', path.read_text(encoding='utf-8'), path.name)
+        for path in (SELF_HOST / 'health.sh', SELF_HOST / 'authority-health-generic.sh', ROOT / 'deploy' / 'authority-service' / 'health.sh'):
+            self.assertIn('odp-alert.py', path.read_text(encoding='utf-8'), path.name)
 
     def test_the_template_unit_runs_the_script_for_its_instance(self):
         text = (SELF_HOST / 'systemd' / 'odp-alert@.service').read_text(encoding='utf-8')

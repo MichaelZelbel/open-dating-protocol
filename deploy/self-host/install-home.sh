@@ -54,6 +54,29 @@ EOF
 umask 022
 die() { printf '%s\n' "$1" >&2; exit "${2:-1}"; }
 log() { printf '==> %s\n' "$*"; }
+# The partner file of an earlier run is reused. Partner settings given again are fine when they match it (a run that
+# stopped early, repeated with the same command); when they differ the run is refused, and if that earlier run's
+# generated key has not been given to the app yet, the refusal says so.
+reuse_partner_file() {
+  if [[ -n "${ODP_PARTNER_ID:-}" ]] && ! python3 - "$default_partners" <<'PY'
+import json, os, sys
+partners = json.load(open(sys.argv[1]))
+entry = partners.get(os.environ['ODP_PARTNER_ID']) if isinstance(partners, dict) else None
+if not isinstance(entry, dict):
+    sys.exit(1)
+for key, name in (('origin', 'ODP_PARTNER_ORIGIN'), ('verifyUrl', 'ODP_PARTNER_VERIFY_URL'), ('secret', 'ODP_PARTNER_SECRET')):
+    if os.environ.get(name) and entry.get(key) != os.environ[name]:
+        sys.exit(1)
+PY
+  then
+    if [[ -e "$partner_key_pending" ]]; then
+      echo "Note: the partner key an earlier run generated has not been given to the app yet. It is in $default_partners (mode 600, readable by root only)." >&2
+    fi
+    die "$default_partners already exists with other settings than the ones given; pass --partners-file, give the same settings, or remove it." 2
+  fi
+  log "Using the trusted app configuration already in $default_partners."
+}
+
 
 # ---- arguments: flags beat environment variables beat the settings file --------------------
 declare -A given=()
@@ -215,8 +238,7 @@ PY
       if [[ "$partner_secret_generated" == yes ]]; then install -m 0600 /dev/null "$partner_key_pending"; fi
     fi
   else
-    [[ -z "${ODP_PARTNER_ID:-}" ]] || die "$default_partners already exists; pass --partners-file or remove it before giving --partner-id." 2
-    log "Using the trusted app configuration already in $default_partners."
+    reuse_partner_file
   fi
 fi
 

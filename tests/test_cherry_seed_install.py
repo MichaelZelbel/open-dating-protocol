@@ -147,6 +147,7 @@ class InstallShExistingInstallCheck(unittest.TestCase):
                 text = text.replace(old, new, 1)
             text = text.replace('[[ "${EUID:-$(id -u)}" -eq 0 ]] ||', 'true ||', 1)  # tests do not run as root
             script = root / 'install.sh'
+            (root / 'compose-version.sh').write_text((ROOT / 'deploy' / 'self-host' / 'compose-version.sh').read_text())
             script.write_text(text)
             if config_files is not None:
                 config = root / 'etc' / 'open-dating-protocol'

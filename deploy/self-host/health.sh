@@ -39,8 +39,13 @@ repaired() {
   fi
   exit 0
 }
+# Only a check that found everything healthy ends the alert incident. "Starting", a held lock and a first repair
+# also exit 0, but nothing was healthy then, so the incident stays open and no second mail follows an hour later.
+# Ending the incident can never make this check fail, whatever happens to the alert script.
 healthy() {
   rm -f "$REPAIRS"
+  local alert=/opt/open-dating-protocol-pds/odp-alert.py
+  if [[ -x "$alert" ]]; then "$alert" clear odp-pds-health.service >/dev/null 2>&1 || true; fi
   exit 0
 }
 

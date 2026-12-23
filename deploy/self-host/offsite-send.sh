@@ -48,6 +48,7 @@ source "$CONFIG"
 [[ -f "$ODP_OFFSITE_SSH_KEY" && -f "$ODP_OFFSITE_KNOWN_HOSTS" ]] || exit 1
 
 pending="$STATE/offsite-pending$suffix"
+superseded="$STATE/offsite-superseded$suffix"
 completed="$STATE/offsite-last-delivery$suffix"
 checksum() { sha256sum -- "$1" | cut -d' ' -f1; }
 route="$(printf '%s\n' "$ODP_OFFSITE_RECIPIENT" "$ODP_OFFSITE_USER" "$ODP_OFFSITE_HOST" "$(checksum "$ODP_OFFSITE_KNOWN_HOSTS")" | sha256sum | cut -d' ' -f1)"
@@ -61,6 +62,16 @@ cleanup_spool() {
     rmdir -- "$1"
   fi
 }
+# Deletes the encrypted copy kept aside for an old destination, if there is one.
+drop_superseded() {
+  if [[ -d "$superseded" && ! -L "$superseded" ]]; then
+    local gone
+    gone="$(mktemp -d "$STATE/.offsite-dropped.XXXXXX")"
+    mv -T -- "$superseded" "$gone"
+    sync -f "$STATE"
+    cleanup_spool "$gone"
+  fi
+}
 cleanup() {
   cleanup_spool "$staging"
   cleanup_spool "$retired"
@@ -70,21 +81,21 @@ cleanup() {
 trap cleanup EXIT
 
 # A waiting copy is encrypted for the destination it was made for. When the recipient, host, user or host
-# key was changed on purpose, that copy can never go to the new destination, and keeping it would block
-# every later copy: drop it (the local backup it came from is still there) and make a fresh one below.
-# Only a well-formed record of another route is dropped; anything damaged is still refused further down.
+# key was changed on purpose, that copy can never go to the new destination, and keeping it in place would
+# block every later copy. It is moved aside (one place per destination, a name the pending logic never reads),
+# a fresh copy is made below, and the old one is deleted only after the new destination accepted a fresh copy:
+# local archives expire, and the new transfer may fail. It is never sent anywhere.
+# Only a well-formed record of another route is moved; anything damaged is still refused further down.
 if [[ -d "$pending" && ! -L "$pending" && -f "$pending/delivery" ]]; then
   old_route='' old_name='' old_source='' old_digest='' old_extra=''
   read -r old_route old_name old_source old_digest old_extra <"$pending/delivery" || true
   if [[ "$old_route" =~ ^[0-9a-f]{64}$ && "$old_route" != "$route" && -z "$old_extra" &&
         "$old_name" =~ ^odp-pds-[0-9]{8}T[0-9]{6}Z\.tar\.gz\.age$ &&
         "$old_source" =~ ^[0-9a-f]{64}$ && "$old_digest" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "The destination changed: dropping the waiting encrypted copy $old_name made for the old one; a new copy is made for ${ODP_OFFSITE_HOST}."
-    retired="$(mktemp -d "$STATE/.offsite-dropped.XXXXXX")"
-    mv -T -- "$pending" "$retired"
+    echo "The destination changed: setting aside the waiting encrypted copy $old_name made for the old one (it is never sent); a new copy is made for ${ODP_OFFSITE_HOST}."
+    drop_superseded
+    mv -T -- "$pending" "$superseded"
     sync -f "$STATE"
-    cleanup_spool "$retired"
-    retired=''
   fi
 fi
 
@@ -101,6 +112,7 @@ if [[ ! -e "$pending" && ! -L "$pending" ]]; then
     read -r last_route last_name last_source _ <"$completed"
     if [[ "$last_route" == "$route" && "$last_name" == "$name" ]]; then
       [[ "$last_source" == "$source_digest" ]] || { echo 'Backup name already sent with different content.' >&2; exit 1; }
+      drop_superseded
       echo "Encrypted off-host backup already accepted: $name (${ODP_OFFSITE_HOST})"
       exit 0
     fi
@@ -141,6 +153,8 @@ sync -f "$STATE"
 retired="$(mktemp -d "$STATE/.offsite-complete.XXXXXX")"
 mv -T -- "$pending" "$retired"
 sync -f "$STATE"
+# A fresh copy was accepted by the current destination: the copy kept aside for an old one is no longer needed.
+drop_superseded
 echo "Encrypted off-host backup accepted: $name (${ODP_OFFSITE_HOST})"
 }
 

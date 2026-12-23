@@ -46,7 +46,7 @@ The dating app must verify its own signed-in user and age/consent from trusted s
 
 The old way still works: fill a copy of `home.example.env` and `partners.example.json`, set mode 600, and run `sudo bash deploy/self-host/install-home.sh /root/odp-home.env`. The installer rewrites that file with the values it generated; a copy of your original stays beside it as `*.before-installer`.
 
-If a run stops before its end, the next run reminds you that the partner key it generated has to be given to the app, until one run has finished. The key is printed only when the output is a terminal; into a log the installer names the file (`/root/odp-partners.json`, mode 600) that holds it instead.
+If a run stops before its end, the next run reminds you that the partner key it generated has to be given to the app, until one run has finished. Repeating the same command with `--partner-id` (and the same origin and check address) reuses the file and goes on; different settings are refused, and the refusal still says that the generated key has not been given to the app. The key is printed only when the output is a terminal; into a log the installer names the file (`/root/odp-partners.json`, mode 600) that holds it instead.
 
 `pds.env` is read by Docker Compose in raw form (`format: raw`), so a password containing `$`, ` #` or quotes arrives in the container exactly as written; this needs Docker Compose 2.30 or newer.
 

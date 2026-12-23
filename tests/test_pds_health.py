@@ -54,6 +54,10 @@ class PdsHealth(unittest.TestCase):
         self.env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', STUB_DIR=str(self.stub),
                         ODP_PDS_LOCK=str(self.lock), ODP_HEALTH_STATE=str(root))
         self.root = root
+        self.alert_calls = root / 'alert-calls'
+        self.alert = opt / 'odp-alert.py'
+        self.alert.write_text(f'#!/bin/sh\necho "$*" >>{self.alert_calls}\n', encoding='utf-8')
+        self.alert.chmod(0o755)
         self.set_container('running', 'healthy')
 
     def set_container(self, state, health):
@@ -103,6 +107,38 @@ class PdsHealth(unittest.TestCase):
             self.assertIn('hung', result.stderr)
         self.assertEqual(self.run_health().returncode, 0)
         self.assertFalse(seen.exists())
+
+    def cleared(self):
+        return self.alert_calls.read_text(encoding='utf-8').split('\n')[:-1] if self.alert_calls.exists() else []
+
+    def test_only_a_really_healthy_check_ends_the_incident(self):
+        self.assertEqual(self.run_health().returncode, 0)
+        self.assertEqual(self.cleared(), ['clear odp-pds-health.service'])
+
+    def test_starting_a_held_lock_and_a_first_repair_do_not_end_it(self):
+        self.set_container('running', 'starting')
+        self.assertEqual(self.run_health().returncode, 0)
+        self.set_container('running', 'unhealthy')
+        self.assertEqual(self.run_health().returncode, 0)
+        with open(self.lock, 'w') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(self.run_health().returncode, 0)
+        self.assertEqual(self.cleared(), [])
+        # the second repair in a row fails, still without ending anything
+        self.assertEqual(self.run_health().returncode, 1)
+        self.assertEqual(self.cleared(), [])
+
+    def test_ending_the_incident_can_never_make_a_healthy_check_fail(self):
+        self.alert.unlink()
+        self.assertEqual(self.run_health().returncode, 0)
+        self.alert.write_text('#!/bin/sh\nexit 1\n', encoding='utf-8')
+        self.alert.chmod(0o755)
+        self.assertEqual(self.run_health().returncode, 0)
+
+    def test_the_unit_no_longer_ends_the_incident_by_itself(self):
+        unit = (SCRIPT.parent / 'systemd' / 'odp-pds-health.service').read_text(encoding='utf-8')
+        self.assertNotIn('ExecStartPost', unit)
+        self.assertIn('OnFailure=odp-alert@%n.service', unit)
 
 
 if __name__ == '__main__':

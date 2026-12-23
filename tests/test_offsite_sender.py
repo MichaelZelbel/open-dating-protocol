@@ -133,7 +133,7 @@ ODP_OFFSITE_KNOWN_HOSTS={self.root / 'known-hosts'}
         changed = self.send()
         self.assertEqual(changed.returncode, 0, changed.stderr)
         # One line says the old copy was dropped.
-        self.assertEqual(changed.stdout.count('dropping the waiting encrypted copy'), 1)
+        self.assertEqual(changed.stdout.count('setting aside the waiting encrypted copy'), 1)
         # The old copy was encrypted for the old destination: it never reached the new one.
         runs = (self.root / 'ssh-runs').read_text().splitlines()
         self.assertEqual(runs[0], old_digest)
@@ -145,6 +145,34 @@ ODP_OFFSITE_KNOWN_HOSTS={self.root / 'known-hosts'}
         self.assertTrue(self.archive.exists())
         self.assertFalse((self.state / 'offsite-pending').exists())
         self.assertEqual(sorted(p.name for p in self.state.glob('.offsite-*')), [])
+
+    def test_the_old_copy_is_kept_aside_until_a_fresh_one_is_accepted_and_never_piles_up(self):
+        self.assertEqual(self.send().returncode, 255)
+        old_digest = self.sha(self.state / 'offsite-pending' / 'archive.age')
+        aside = self.state / 'offsite-superseded'
+        # the destination changes to one that is unreachable: the new transfer fails
+        self.configure('down.example')
+        (self.root / 'down').write_text('', encoding='utf-8')
+        failed = self.send()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(self.sha(aside / 'archive.age'), old_digest, 'the old copy is moved aside, not deleted')
+        pending = self.state / 'offsite-pending'
+        self.assertTrue(pending.exists(), 'a fresh copy for the new destination is waiting')
+        self.assertNotEqual(self.sha(pending / 'archive.age'), old_digest)
+        # a further change while the transfer keeps failing replaces the copy aside: one directory, not a pile
+        self.configure('down.second-example')
+        self.assertNotEqual(self.send().returncode, 0)
+        self.assertEqual(sorted(p.name for p in self.state.iterdir() if p.name.startswith('offsite-superseded')), ['offsite-superseded'])
+        self.assertEqual(sorted(p.name for p in self.state.glob('.offsite-*')), [])
+        # a destination that works accepts a fresh copy, and only then is the copy aside deleted
+        self.configure('new-peer.example')
+        accepted = self.send()
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertFalse(aside.exists())
+        self.assertFalse(pending.exists())
+        runs = (self.root / 'ssh-runs').read_text().splitlines()
+        self.assertEqual(runs.count(old_digest), 1, 'the old copy was sent once, to the old destination, and never again')
+        self.assertEqual((self.root / 'ssh-hosts').read_text().split(), ['peer.example', 'new-peer.example'])
 
     def test_a_damaged_pending_record_is_still_refused(self):
         self.assertEqual(self.send().returncode, 255)
@@ -160,7 +188,7 @@ ODP_OFFSITE_KNOWN_HOSTS={self.root / 'known-hosts'}
         digest = self.sha(self.state / 'offsite-pending' / 'archive.age')
         again = self.send()
         self.assertEqual(again.returncode, 0, again.stderr)
-        self.assertNotIn('dropping', again.stdout)
+        self.assertNotIn('setting aside', again.stdout)
         self.assertEqual((self.root / 'ssh-runs').read_text().splitlines(), [digest, digest])
         self.assertEqual((self.root / 'age-runs').read_bytes(), b'run\n')
 
