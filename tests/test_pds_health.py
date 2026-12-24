@@ -52,7 +52,8 @@ class PdsHealth(unittest.TestCase):
         self.script = script
         self.lock = root / 'pds.lock'
         self.env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', STUB_DIR=str(self.stub),
-                        ODP_PDS_LOCK=str(self.lock), ODP_HEALTH_STATE=str(root))
+                        ODP_PDS_LOCK=str(self.lock), ODP_HEALTH_STATE=str(root),
+                        ODP_HEALTH_LOCK_WAIT='1')
         self.root = root
         self.alert_calls = root / 'alert-calls'
         self.alert = opt / 'odp-alert.py'
@@ -94,6 +95,19 @@ class PdsHealth(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, '')
         self.assertLess(time.time() - started, 10)
+
+    def test_the_account_check_that_takes_the_lock_for_a_moment_does_not_keep_this_one_from_running(self):
+        # Both timers fire in the same second; the other check lets go again well under a second later.
+        self.env['ODP_HEALTH_LOCK_WAIT'] = '10'
+        seen = self.root / 'odp-pds-health.lock-seen'
+        seen.write_text(f'{int(time.time()) - 4000}\n')
+        other = subprocess.Popen(['flock', str(self.lock), 'sleep', '1'])
+        time.sleep(0.3)
+        result = self.run_health()
+        other.wait()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(seen.exists())
+        self.assertEqual(self.cleared(), ['clear odp-pds-health.service'])
 
     def test_a_lock_held_for_over_an_hour_is_a_failure_and_a_release_forgets_it(self):
         seen = self.root / 'odp-pds-health.lock-seen'

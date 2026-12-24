@@ -26,7 +26,7 @@ cat >"$tmp/bin/sleep" <<'STUB'
 exit 0
 STUB
 chmod +x "$tmp"/bin/*
-export PATH="$tmp/bin:$PATH" STUB_LOG="$tmp/restarts" ODP_PDS_LOCK="$tmp/pds.lock"
+export PATH="$tmp/bin:$PATH" STUB_LOG="$tmp/restarts" ODP_PDS_LOCK="$tmp/pds.lock" ODP_HEALTH_LOCK_WAIT=1
 
 for script in deploy/self-host/authority-health-generic.sh deploy/authority-service/health.sh; do
   : >"$STUB_LOG"
