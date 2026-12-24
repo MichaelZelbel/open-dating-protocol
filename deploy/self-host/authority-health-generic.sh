@@ -10,7 +10,7 @@ clear_alert() {
   if [[ -x "$alert" ]]; then "$alert" clear odp-authority-health.service >/dev/null 2>&1 || true; fi
 }
 exec 9>"${ODP_PDS_LOCK:-/run/odp-pds.lock}"
-flock -n 9 || exit 0
+flock -w "${ODP_HEALTH_LOCK_WAIT:-20}" 9 || exit 0
 if curl --silent --fail --max-time 3 http://127.0.0.1:31342/health >/dev/null; then
   clear_alert
   exit 0

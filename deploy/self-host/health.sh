@@ -9,8 +9,10 @@ REPAIRS="$STATE/odp-pds-health.repairs"
 
 # The nightly backup holds this lock on purpose, so a held lock is no failure: skip quietly. A lock
 # held for more than about an hour is a hung backup, and that is a real failure.
+# The account service check takes the same lock for a moment, and both timers can fire in the same second
+# every time, so wait for it first: without that this check never ran and reported a hung backup.
 exec 9>"$LOCK"
-if ! flock -n 9; then
+if ! flock -w "${ODP_HEALTH_LOCK_WAIT:-20}" 9; then
   now="$(date -u +%s)"
   since="$(cat "$LOCK_SEEN" 2>/dev/null || true)"
   if [[ ! "$since" =~ ^[0-9]+$ ]]; then
