@@ -7,7 +7,7 @@ select t.user('00000000-0000-4000-8000-0000000000d1', 'dan@test.invalid', 'Dan')
 select t.as_user('00000000-0000-4000-8000-0000000000d1');
 set local role authenticated;
 select public.finish_wizard('{"kind":"single","me":{"gender":"man"},"partners":[]}',
-  t.light(array['women'], array['dating'], array['vrchat'], 'Dan in VR'));
+  t.listing(array['women'], array['dating'], array['vrchat'], 'Dan in VR'));
 select set_config('t.dhh', public.my_account() ->> 'household_id', false);
 reset role;
 
@@ -18,7 +18,7 @@ select t.ok((select public and file_size_limit = 1048576 and allowed_mime_types 
 select t.as_user('00000000-0000-4000-8000-0000000000a1');
 set local role authenticated;
 select public.finish_wizard('{"kind":"single","me":{"gender":"woman"},"partners":[]}',
-  t.light(array['men'], array['dating'], array['vrchat'], 'Anna in VR'));
+  t.listing(array['men'], array['dating'], array['vrchat'], 'Anna in VR'));
 select set_config('t.ahh', public.my_account() ->> 'household_id', false);
 select t.refused($q$select public.set_picture('photo')$q$, 'no_picture', 'no picture before an upload');
 select t.refused($q$insert into storage.objects (bucket_id, name, owner) values ('pictures', current_setting('t.dhh') || '/picture.webp', auth.uid())$q$,

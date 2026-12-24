@@ -1,11 +1,5 @@
 /**
- * Cherishly's own values for what other apps built from this code base set themselves.
- * The server's twin is `supabase/functions/_shared/brand-defaults.ts`; the open-source export
- * replaces both with stand-ins that leave every value unset.
+ * Values an app can build in for itself. Every one is unset here, so each comes from the settings
+ * (see docs/self-host.md). The server's twin is `supabase/functions/_shared/brand-defaults.ts`.
  */
-export const BRAND: Partial<{ appId: string; appName: string; pdsUrl: string; spaceUri: string }> = {
-  appId: "cherishly",
-  appName: "Cherishly",
-  pdsUrl: "https://pds.opendatingprotocol.com",
-  spaceUri: "at://did:plc:d3dxmnets3bsqzyrkuja6alw/space/com.opendatingprotocol.datingSpace/main",
-};
+export const BRAND: Partial<{ appId: string; appName: string; pdsUrl: string; spaceUri: string }> = {};

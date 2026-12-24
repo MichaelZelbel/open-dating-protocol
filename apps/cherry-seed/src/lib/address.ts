@@ -19,6 +19,17 @@ export function hasBrokenEncoding(pathname: string): boolean {
   return decodeOrNull(pathname) === null;
 }
 
+// A shared Together card address with broken encoding is not a wrong page: the person was sent a
+// link, so it opens the plain Cherishly card (the card page without a code, and the card picture
+// for a code that matches nothing). On togethertest.org that link is /c/<card>, and the server and
+// the browser must both read it as that same page. Every other address gets the not-found path.
+export function safeAddressPath(pathname: string): string {
+  if (pathname.startsWith("/together/c/")) return "/together/c/";
+  if (pathname.startsWith("/c/")) return "/c/";
+  if (pathname.startsWith("/together/card/")) return "/together/card/plain.png";
+  return BAD_ADDRESS_PATH;
+}
+
 /** The request with a broken-encoded path replaced by the unmatched path; otherwise unchanged. */
 export function withSafeAddress(request: Request): Request {
   const raw = request.url;
@@ -28,5 +39,5 @@ export function withSafeAddress(request: Request): Request {
   const end = raw.slice(pathStart).search(/[?#]/);
   const path = end < 0 ? raw.slice(pathStart) : raw.slice(pathStart, pathStart + end);
   if (!hasBrokenEncoding(path)) return request;
-  return new Request(raw.slice(0, pathStart) + BAD_ADDRESS_PATH, request);
+  return new Request(raw.slice(0, pathStart) + safeAddressPath(path), request);
 }

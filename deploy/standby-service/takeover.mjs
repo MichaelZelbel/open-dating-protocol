@@ -4,8 +4,8 @@ import path from 'node:path'
 import { HttpError, assertPublicHttps, b64u, contentDigest, jfetch, spacePolicy, takeoverAllowedApps, unwrapSecret, wrapSecret } from './common.mjs'
 import { keypairFromHex, newRotationKey, pdsEndpoint, plcData, plcDocument, updatePlc } from './plc.mjs'
 import { seal } from './seal.mjs'
-import { DATING_SPACE, ownerSpace } from './space-read.mjs'
-import { readCopy, sealedNames } from './store.mjs'
+import { CHAT_SPACE, DATING_SPACE, chatSpace, ownerSpace } from './space-read.mjs'
+import { readChats, readCopy, sealedNames } from './store.mjs'
 import { assessCopy, checkTakeoverAllowed, describeCopy, probeSeveralTimes, withMemberLock } from './takeover-guard.mjs'
 
 const xrpc = (base, method) => `${base}/xrpc/${method}`
@@ -72,7 +72,7 @@ export function takeover(ctx, did, options = {}) {
   return withMemberLock(ctx.config.dataDir, did, () => takeoverLocked(ctx, did, options))
 }
 
-async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, log = () => {} } = {}) {
+async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, skipChats = false, log = () => {} } = {}) {
   const { config, store } = ctx
   const plan = await takeoverPlan(ctx, did, { force, acceptOldCopy })
   log(describeCopy(plan.copy))
@@ -85,7 +85,7 @@ async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, 
   save({})
   // The alpha PDS refuses createSpace and record writes on a deactivated account, so the
   // private Space is restored after activation; the public repository goes in before.
-  const order = ['start', 'temp-key', 'account', 'public', 'identity', 'activated', 'restored']
+  const order = ['start', 'temp-key', 'account', 'public', 'identity', 'activated', 'restored', 'chats']
   const done = step => order.indexOf(state.step) >= order.indexOf(step)
   const live = store.dir(did)
   const dir = `${live}.takeover`
@@ -99,6 +99,8 @@ async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, 
         // A sync swapping the directory mid-copy can mix two generations without an error.
         const copied = readCopy(`${dir}.partial`)
         if (contentDigest(copied.records) !== copied.manifest.digest || copied.manifest.blobs.some(b => !fs.existsSync(path.join(`${dir}.partial`, 'blobs', b.cid)))) throw new Error('The copy changed while it was snapshotted')
+        const copiedChats = readChats(`${dir}.partial`)
+        if (copiedChats && contentDigest(copiedChats.records) !== copiedChats.manifest.digest) throw new Error('The chat copy changed while it was snapshotted')
         break
       } catch (error) {
         if (attempt === 4) throw error
@@ -141,6 +143,11 @@ async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, 
       const label = plan.handleLabel.replace(/[^a-z0-9-]/g, '').slice(0, 30) || 'member'
       const candidates = state.handle ? [state.handle] : [`${label}.${config.pdsHostname}`, `${label}-${did.slice(-4)}.${config.pdsHostname}`]
       save({ attempted: true })
+      // The member's own address (given at enrolment) lets them sign in here with a mailed reset code. If this home
+      // refuses it (for instance another account already uses it), the account is made with the invented address
+      // as before, so the takeover itself never depends on it. The address is never logged.
+      const invented = `member-${did.slice(-8)}@${config.memberEmailDomain}`
+      let memberEmail = e.member_email ? unwrapSecret(config.keySecret, e.member_email) : null
       let failure
       for (const handle of candidates) {
         const { code } = await jfetch(xrpc(config.pds, 'com.atproto.server.createInviteCode'), {
@@ -151,12 +158,18 @@ async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, 
         try {
           session = await jfetch(xrpc(config.pds, 'com.atproto.server.createAccount'), {
             headers: { authorization: `Bearer ${jwt}` },
-            body: { did, handle, email: `member-${did.slice(-8)}@${config.memberEmailDomain}`, password, inviteCode: code },
+            body: { did, handle, email: memberEmail ?? invented, password, inviteCode: code },
           })
-          save({ step: 'account', handle })
+          save({ step: 'account', handle, memberEmail: memberEmail ? 'used' : (e.member_email ? 'refused' : 'none') })
           break
         } catch (error) {
           failure = error
+          if (memberEmail && !/handle/i.test(error.message)) {
+            log('Home: this home refused the member email; creating the account with an invented address instead')
+            memberEmail = null
+            candidates.splice(candidates.indexOf(handle) + 1, 0, handle)
+            continue
+          }
           if (!/handle/i.test(error.message)) break
         }
       }
@@ -195,6 +208,16 @@ async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, 
     const restored = await restore(ctx, { did, auth: { authorization: `Bearer ${active.accessJwt}` }, dir, records, manifest, allowedApps: plan.allowedApps, log })
     save({ step: 'restored', restored: { ...restored, publicRepo: state.publicRepo } })
   }
+  // The chats come back after the profile, so a failure here leaves a takeover that can be run again (it resumes at
+  // this step) without touching what is already restored.
+  if (!done('chats')) {
+    const active = await signIn()
+    // --skip-chats hands the credentials over without the chats (the copy stays until the app acknowledges), for a
+    // chat restore that keeps failing; the result then says `skipped`.
+    const chats = skipChats ? { restored: false, skipped: true, records: 0 }
+      : await restoreChats(ctx, { did, auth: { authorization: `Bearer ${active.accessJwt}` }, dir, log, chatState: e.chat_state })
+    save({ step: 'chats', chats })
+  }
 
   const doc = await plcDocument(config.plcUrl, did)
   if (new URL(pdsEndpoint(doc)).origin !== new URL(config.publicPds).origin) throw new Error('The identity does not point at this home after the update')
@@ -203,7 +226,7 @@ async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, 
   const sealed = sealedNames(dir)
   const result = {
     did, handle, pds: config.publicPds, completedAt: Date.now(), sealedCredentials,
-    restored: state.restored, skippedApps: plan.skippedApps, sealedRecords: sealed, copyRev: manifest.rev, copySyncedAt: manifest.syncedAt,
+    restored: state.restored, chats: state.chats, memberEmail: state.memberEmail ?? 'none', skippedApps: plan.skippedApps, sealedRecords: sealed, copyRev: manifest.rev, copySyncedAt: manifest.syncedAt,
   }
   store.update(did, { status: 'taken-over', takeover_result: JSON.stringify(result), takeover_state: null })
   try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* the snapshot is removed again on acknowledgement */ }
@@ -264,6 +287,80 @@ async function restorePublicRepo(ctx, { auth, dir, log }) {
     log(`Public repository not restored: ${error.message}`)
     return false
   }
+}
+
+// The chat Space comes back with its records unchanged. Its policy names no app at all (`publicRead` false): only the
+// owner, signed in through any app, reads it. The apps the profile is shared with are not named, and neither is the
+// enrolling app, which reaches the Space as the owner's session. A backup chosen later is added by the owner's app.
+// Nothing here logs a record or its content: only counts.
+export async function restoreChats(ctx, { did, auth, dir, log, chatState = null }) {
+  const { config } = ctx
+  const copy = readChats(dir)
+  // No chat copy means the member had no chat Space this backup could read: nothing to restore, no empty Space made.
+  if (!copy) return { restored: false, records: 0 }
+  const space = chatSpace(did)
+  try {
+    await jfetch(xrpc(config.pds, 'com.atproto.space.createSpace'), { headers: auth, body: { spaceType: CHAT_SPACE, skey: 'chats', policy: spacePolicy([]) } })
+  } catch (error) {
+    // A resumed takeover finds the Space already created.
+    if (error.status !== 409 && error.status !== 400) throw error
+  }
+  const list = async () => {
+    const out = []
+    let cursor
+    for (let pages = 0; ; pages += 1) {
+      const query = new URLSearchParams({ space, repo: did, limit: '100', ...(cursor ? { cursor } : {}) })
+      const page = await jfetch(`${xrpc(config.pds, 'com.atproto.space.listRecords')}?${query}`, { headers: auth })
+      out.push(...page.records.map(({ collection, rkey, value }) => ({ collection, rkey, value })))
+      if (!page.cursor) return out
+      if (page.cursor === cursor || !page.records.length || pages >= 5000) throw new Error('The new home does not stop paging')
+      cursor = page.cursor
+    }
+  }
+  let imported = false
+  if (copy.starFile) {
+    try {
+      await jfetch(xrpc(config.pds, 'com.atproto.space.importRepo'), { headers: { ...auth, 'content-type': 'application/vnd.dasl.star' }, body: fs.readFileSync(copy.starFile), timeout: 300000 })
+      imported = true
+      log('Chat Space archive imported')
+    } catch (error) {
+      log(`Chat Space archive not imported, restoring the records one by one: ${String(error.message).slice(0, 120)}`)
+    }
+  }
+  const same = (a, b) => contentDigest([a]) === contentDigest([b])
+  const held = new Map((await list()).map(r => [`${r.collection}/${r.rkey}`, r]))
+  let written = 0
+  for (const record of copy.records) {
+    const there = held.get(`${record.collection}/${record.rkey}`)
+    if (there && same(there, record)) continue
+    // One slow answer must not undo a long restore: three tries per record.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await jfetch(xrpc(config.pds, 'com.atproto.space.putRecord'), { headers: auth, body: { space, repo: did, collection: record.collection, rkey: record.rkey, validate: false, record: record.value } })
+        break
+      } catch (error) {
+        if (attempt === 3 || (error.status && error.status < 500 && error.status !== 429)) throw error
+        await new Promise(resolve => setTimeout(resolve, 1000 * attempt))
+      }
+    }
+    written += 1
+  }
+  const expected = new Set(copy.records.map(r => `${r.collection}/${r.rkey}`))
+  let removed = 0
+  for (const [key, item] of held) {
+    if (expected.has(key)) continue
+    await jfetch(xrpc(config.pds, 'com.atproto.space.deleteRecord'), { headers: auth, body: { space, repo: did, collection: item.collection, rkey: item.rkey } })
+    removed += 1
+  }
+  // Complete or visible failure: the new Space must hold exactly the copy.
+  const final = await list()
+  if (final.length !== copy.records.length || contentDigest(final) !== contentDigest(copy.records)) {
+    throw new Error(`The restored chat Space does not match the copy (${final.length} records, expected ${copy.records.length}); run the takeover again`)
+  }
+  log(`Chat Space restored: ${final.length} records`)
+  // The age of what came back, so nobody calls an old copy fresh: `copyState` is `failed` when the last attempt to
+  // refresh the copy had failed.
+  return { restored: true, records: final.length, imported, written, removed, digest: contentDigest(final), copyRev: copy.manifest.rev, copySyncedAt: copy.manifest.syncedAt, copyState: chatState }
 }
 
 async function restore(ctx, { did, auth, dir, records, manifest, allowedApps, log }) {

@@ -7,7 +7,7 @@ import { BAD_ADDRESS_PATH, withSafeAddress } from "./address";
 import { getRouter } from "../router";
 
 describe("addresses with broken percent-encoding", () => {
-  it.each(["/invite/ab%zz", "/profile/%", "/%E0%A4%A"])(
+  it.each(["/join/ab%zz", "/profile%", "/%E0%A4%A"])(
     "the server request for %s is swapped for the unmatched path",
     (path) => {
       const request = new Request(`https://cherishly.love${path}`, { method: "GET" });
@@ -17,7 +17,7 @@ describe("addresses with broken percent-encoding", () => {
     },
   );
 
-  it.each(["/invite/abc", "/invite/a%20b", "/together?x=%zz", "/"])(
+  it.each(["/join/abc", "/join/a%20b", "/signin?x=%zz", "/"])(
     "a well-formed address %s is left alone",
     (path) => {
       const request = new Request(`https://cherishly.love${path}`);
@@ -30,7 +30,7 @@ describe("addresses with broken percent-encoding", () => {
     expect(router.matchRoutes(BAD_ADDRESS_PATH).at(-1)?.routeId).toBe(rootRouteId);
   });
 
-  it.each(["/invite/ab%zz", "/profile/%"])("the router reads %s as not found", (path) => {
+  it.each(["/join/ab%zz", "/profile%"])("the router reads %s as not found", (path) => {
     const router = getRouter();
     router.update({ ...router.options, history: createMemoryHistory({ initialEntries: [path] }) });
     expect(router.latestLocation.pathname).toBe(BAD_ADDRESS_PATH);

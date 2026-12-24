@@ -1,11 +1,18 @@
 import { appName } from "@/config/settings";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChatAvatar, MessageText, timeOf } from "@/components/Chat";
+import { EarlierChatPage } from "@/components/EarlierChat";
 import { SafetyActions } from "@/components/SafetyActions";
 import { markRead, readMessages, sendMessage } from "@/lib/cherishly/api";
+import { bringInMyChats } from "@/lib/open-dating/chat-import";
 import { LIKE_KIND_LABEL } from "@/protocol/matching";
-import { MESSAGE_MAX } from "@/protocol/rules";
+import {
+  FICTIONAL_SAMPLE_REFUSAL,
+  isEarlierChat,
+  MADE_UP_NOTICE,
+  MESSAGE_MAX,
+} from "@/protocol/rules";
 import type { ConversationView, MessageView } from "@/protocol/types";
 import { useDemo, useRequireSignIn } from "@/state/demo";
 
@@ -16,14 +23,55 @@ export const Route = createFileRoute("/chats/$conversationId")({
       { name: "description", content: "A conversation between two profiles." },
     ],
   }),
-  component: Conversation,
+  component: ChatPage,
 });
 
 const POLL_MS = 3000;
 
+export function ChatPage() {
+  const { conversationId } = Route.useParams();
+  const { me, now } = useDemo();
+  const allowed = useRequireSignIn();
+  if (!isEarlierChat(conversationId)) return <Conversation />;
+  if (!allowed || !me)
+    return (
+      <main id="main" className="pl-page">
+        <div className="pl-loading" aria-busy="true">
+          <p>Opening the chat&hellip;</p>
+        </div>
+      </main>
+    );
+  return (
+    <EarlierChatPage key={conversationId} chatId={conversationId} me={me.person_id} now={now} />
+  );
+}
+
+/**
+ * What stands between the messages of a chat that has lines from another app: above the first line of
+ * each app where it began, and where both can write again since when. By the place of the message
+ * below it; `messages.length` is the end.
+ */
+function cutsOf(messages: MessageView[], joinedAt: string | undefined, more: boolean) {
+  const cuts = new Map<number, string>();
+  const here = appName();
+  messages.forEach((m, i) => {
+    const from = m.from ?? here;
+    const before = i === 0 ? here : (messages[i - 1]?.from ?? here);
+    if (from !== before) cuts.set(i, `From ${from}`);
+  });
+  if (joinedAt) {
+    const since = Date.parse(joinedAt);
+    const i = messages.findIndex((m) => !m.from && Date.parse(m.at) >= since);
+    // when it is above what is shown so far, it comes with the older messages
+    if (i !== 0 || !more)
+      cuts.set(i < 0 ? messages.length : i, `Now on ${here}. You can write to each other again.`);
+  }
+  return cuts;
+}
+
 // One conversation. New messages arrive by asking the database every few seconds for those after
 // the last one shown, while the page is visible; the profile reads them as they come.
-function Conversation() {
+export function Conversation() {
   const { conversationId } = Route.useParams();
   const { me, now, notify } = useDemo();
   const allowed = useRequireSignIn();
@@ -37,8 +85,13 @@ function Conversation() {
   const last = useRef<string | null>(null);
   const list = useRef<HTMLOListElement>(null);
   const stick = useRef(true);
+  /** which state of the older history is on screen */
+  const history = useRef<number | undefined>(undefined);
 
-  const adopt = useCallback((add: MessageView[], where: "end" | "start") => {
+  // `moveMarker` is true only for what the database returned in order (the first page and the
+  // poll): a message I just sent shows in the list but must not move the marker past one the other
+  // person sent a moment before, or the next poll would skip it.
+  const adopt = useCallback((add: MessageView[], where: "end" | "start", moveMarker = false) => {
     if (add.length === 0) return;
     setMessages((old) => {
       const seen = new Set(old.map((m) => m.id));
@@ -46,49 +99,64 @@ function Conversation() {
       const next = where === "end" ? [...old, ...fresh] : [...fresh, ...old];
       return next.sort((a, b) => a.seq - b.seq);
     });
-    if (where === "end") last.current = add[add.length - 1]?.id ?? last.current;
+    if (where === "end" && moveMarker) last.current = add[add.length - 1]?.id ?? last.current;
   }, []);
+
+  const showNewest = useCallback(
+    (r: { conversation: ConversationView; messages: MessageView[] }) => {
+      setConv(r.conversation);
+      history.current = r.conversation.history;
+      setMore(r.messages.length >= 50);
+      last.current = r.messages.at(-1)?.id ?? null;
+      setMessages(r.messages);
+      void markRead(conversationId);
+    },
+    [conversationId],
+  );
 
   // first page
   useEffect(() => {
     if (!allowed) return;
     let alive = true;
+    bringInMyChats();
     void readMessages(conversationId, { limit: 50 }).then((r) => {
       if (!alive) return;
       if (!r.ok) return setMissing(r.error);
-      setConv(r.conversation);
-      setMore(r.messages.length >= 50);
-      last.current = r.messages.at(-1)?.id ?? null;
-      setMessages(r.messages);
-      void markRead(conversationId);
+      showNewest(r);
     });
     return () => {
       alive = false;
     };
-  }, [allowed, conversationId]);
+  }, [allowed, conversationId, showNewest]);
 
-  // what is new, every few seconds while visible
+  // what is new, every few seconds while visible, and once right after a send
   const loaded = conv !== null;
+  const poll = useCallback(async () => {
+    if (document.visibilityState !== "visible") return;
+    const r = await readMessages(conversationId, last.current ? { after: last.current } : {});
+    if (!r.ok) return;
+    if (r.conversation.history !== history.current) {
+      // lines from another app came in, among those shown already: read the page again
+      const again = await readMessages(conversationId, { limit: 50 });
+      if (again.ok) showNewest(again);
+      return;
+    }
+    setConv(r.conversation);
+    if (r.messages.length) {
+      adopt(r.messages, "end", true);
+      if (r.messages.some((m) => !m.mine)) void markRead(conversationId);
+    }
+  }, [conversationId, adopt, showNewest]);
   useEffect(() => {
     if (!allowed || !loaded) return;
-    const tick = async () => {
-      if (document.visibilityState !== "visible") return;
-      const r = await readMessages(conversationId, last.current ? { after: last.current } : {});
-      if (!r.ok) return;
-      setConv(r.conversation);
-      if (r.messages.length) {
-        adopt(r.messages, "end");
-        if (r.messages.some((m) => !m.mine)) void markRead(conversationId);
-      }
-    };
-    const t = window.setInterval(() => void tick(), POLL_MS);
-    const onVisible = () => void tick();
+    const t = window.setInterval(() => void poll(), POLL_MS);
+    const onVisible = () => void poll();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.clearInterval(t);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [allowed, loaded, conversationId, adopt]);
+  }, [allowed, loaded, poll]);
 
   // keep the newest message in view, unless the reader scrolled up to read older ones
   useLayoutEffect(() => {
@@ -117,6 +185,7 @@ function Conversation() {
     setText("");
     stick.current = true;
     adopt([r.message], "end");
+    void poll();
   };
 
   if (missing) {
@@ -142,6 +211,8 @@ function Conversation() {
     );
   }
   const len = text.trim().length;
+  const cuts = cutsOf(messages, conv.joined_at, more);
+  const cut = (i: number) => (cuts.has(i) ? <li className="pl-msg-cut">{cuts.get(i)}</li> : null);
 
   return (
     <main id="main" className="pl-page pl-chatpage">
@@ -154,7 +225,9 @@ function Conversation() {
           <h1>{conv.other.display_name}</h1>
           <p className="pl-tags">
             <span className="pl-tag">{LIKE_KIND_LABEL[conv.kind ?? "date"]}</span>
-            {conv.other.example ? <span className="pl-tag pl-tag-example">Example</span> : null}
+            {conv.other.example ? (
+              <span className="pl-tag pl-tag-example">Fictional sample</span>
+            ) : null}
           </p>
         </div>
       </header>
@@ -185,22 +258,41 @@ function Conversation() {
               You matched. Say hello, and say what you would like to do together.
             </li>
           ) : null}
-          {messages.map((m) => (
-            <li key={m.id} className={`pl-msg ${m.mine ? "is-mine" : "is-theirs"}`}>
-              <p className="pl-msg-text">
-                <MessageText text={m.text} />
-              </p>
-              <p className="pl-msg-meta">
-                <span>{m.mine ? (m.person_id === me.person_id ? "You" : m.author) : m.author}</span>
-                {m.knock_id ? <span className="pl-via pl-via-like">sent with the like</span> : null}
-                {m.via === "assistant" ? <span className="pl-via">via assistant</span> : null}
-                <time dateTime={m.at}>{timeOf(m.at, now)}</time>
-              </p>
-            </li>
+          {messages.map((m, i) => (
+            <Fragment key={m.id}>
+              {cut(i)}
+              <li className={`pl-msg ${m.mine ? "is-mine" : "is-theirs"}`}>
+                <p className="pl-msg-text">
+                  <MessageText text={m.text} />
+                </p>
+                <p className="pl-msg-meta">
+                  <span>
+                    {/* without a person: somebody who is no longer in the profile wrote it */}
+                    {!m.mine
+                      ? m.author
+                      : !m.person_id
+                        ? "Your side"
+                        : m.person_id === me.person_id
+                          ? "You"
+                          : m.author}
+                  </span>
+                  {m.like_id ? (
+                    <span className="pl-via pl-via-like">sent with the like</span>
+                  ) : null}
+                  {m.via === "assistant" ? <span className="pl-via">via assistant</span> : null}
+                  <time dateTime={m.at}>{timeOf(m.at, now)}</time>
+                </p>
+              </li>
+            </Fragment>
           ))}
+          {cut(messages.length)}
         </ol>
 
-        {conv.closed ? (
+        {conv.other.example ? (
+          <p className="pl-chat-closed">
+            {MADE_UP_NOTICE}. {FICTIONAL_SAMPLE_REFUSAL}
+          </p>
+        ) : conv.closed ? (
           <p className="pl-chat-closed">This conversation is closed.</p>
         ) : (
           <form className="pl-composer" onSubmit={(e) => void send(e)} noValidate>

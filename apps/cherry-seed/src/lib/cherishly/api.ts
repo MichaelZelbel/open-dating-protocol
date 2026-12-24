@@ -1,13 +1,17 @@
+import { matchesListingTarget } from "@/lib/space-address";
 // What the app (the people door) asks of its database, from the browser, as the signed-in person.
 // Sign-up and sign-in are Supabase Auth; everything else is a Postgres function that checks the
 // protocol's rules itself (rpc.ts). Every answer is { ok: true, ... } or a refusal in plain words.
 import { appName, PROVIDER_LABEL, type SignInProvider } from "@/config/settings";
 import { plainText } from "@/lib/plain";
+import { confirmAddress, safeNext } from "@/lib/auth-next";
 import {
+  dropPermission,
   LAB_ENABLED,
   OwnerSpaceRequired,
   requireOwnerSpace,
   restoreSpace,
+  type SpaceConnection,
 } from "@/lib/open-dating/auth";
 import {
   assertPortableOwner,
@@ -16,15 +20,40 @@ import {
   savePortableProfile,
   validTiming,
 } from "@/lib/open-dating/bridge";
-import { ProfileInterestsChanged } from "@/lib/open-dating/space";
+import { ProfileInterestsChanged, type RecordValue } from "@/lib/open-dating/space";
+import { AccountRefused, accountShut, type DatingAccount } from "@/lib/open-dating/own-account";
+import {
+  deleteChats,
+  deleteProfile,
+  endSpaces,
+  removeOurListing,
+  stopReadingChats,
+  stopSharing,
+} from "@/lib/open-dating/account-space";
+import { accountHomes } from "@/lib/open-dating/connect-account";
+import { profileWithAnswers, withoutFoundIds } from "@/lib/open-dating/found-profile";
 import { withSampleMedia } from "@/lib/open-dating/sample-media";
 import { readOwnerMedia } from "@/lib/open-dating/owner-media";
-import type { Action, HouseholdInputData, LightInputData } from "@/protocol/actions";
+import { copyChatsSoon } from "@/lib/open-dating/chat-copies";
+import type { Action, HouseholdInputData, ListingInputData } from "@/protocol/actions";
+import { profileOf } from "@/protocol/ops";
+import type { ReportKind } from "@/protocol/report-kinds";
 import { ProtocolError } from "@/protocol/rules";
-import type { AppChoices, ConversationView, Light, MessageView, State } from "@/protocol/types";
+import type {
+  AppChoices,
+  ConversationView,
+  EarlierChat,
+  EarlierLine,
+  Listing,
+  MessageView,
+  State,
+} from "@/protocol/types";
 import { runAfterSave } from "@/extensions/registry";
 import { TERMS_VERSION } from "@/lib/legal";
+import { BREACHED, PASSWORD_MIN } from "@/lib/password";
 import { db } from "./client";
+import { clearLocalLeftovers } from "./local-leftovers";
+import { queuesCheck } from "./check-queue";
 import { withIntimateTags, withoutIntimateTags } from "./intimate-tags";
 import { actionToRpc, call, type Rpc } from "./rpc";
 
@@ -34,18 +63,26 @@ export { myIntimateTags, saveIntimateTags, type IntimateTagSettings } from "./in
 export type Me = {
   person_id: string;
   name: string;
-  email: string;
+  /** null for an account made in another app (Telegram), which has no address anyone reads */
+  email: string | null;
+  /** the app such an account signs in with ("Telegram") */
+  signed_in_with?: string;
   age: number;
   /** false until the person has given their name, age and consent (they signed in with a code) */
   finished: boolean;
   household_id: string | null;
   has_assistant_key: boolean;
-  /** emails about knocks, open doors and messages */
+  /** emails about likes, open doors and messages */
   email_notifications: boolean;
   /** unread chat messages, all conversations together */
   unread: number;
   /** Only for the owner of a profile that is hidden while it is looked at. */
   held?: { at: string; reason: string; closed: boolean };
+  /** Only for the owner of a profile that waits for its automatic check, so others cannot see it yet. */
+  checking?: true;
+  /** Only for someone whose own dating account was not read here yet: until then nobody sees them and
+   * they see nobody (0107_earlier_chats.sql). */
+  reading?: true;
 };
 
 export type Fail = { ok: false; code: string; error: string };
@@ -86,9 +123,11 @@ function origin(): string {
 
 // ---- reading -----------------------------------------------------------------------------------
 
-export async function loadStreet(
+export async function loadBrowse(
   onEarly?: (state: State, me: Me | null, profilesReady: boolean) => void,
-): Promise<Done<{ state: State; me: Me | null }>> {
+): Promise<
+  { ok: true; state: State; me: Me | null } | (Fail & { partial?: { state: State; me: Me } })
+> {
   type OdpLink = {
     household_id: string;
     did: string;
@@ -99,30 +138,35 @@ export async function loadStreet(
     cover_kind?: PictureKind | null;
     imported?: boolean;
   };
-  type Street = {
+  type Browse = {
     state: State;
     me: Me | null;
     odp_links?: OdpLink[];
     odp_member_keys?: { household_id: string; person_id: string; member_key: string }[];
-    odp_sample_ids?: string[] };
-  const readStreet = () => attempt(async () => {
-    const [street, choices] = await Promise.all([
-      call<Street>(rpc, "street_view", {}),
-      // A database that predates app_choices offers today's choices: no choices on the state.
-      call<AppChoices>(rpc, "app_choices", {}).catch((e: unknown) => {
-        if (e instanceof ProtocolError && e.code === "function_missing") return undefined;
-        throw e;
-      }),
-    ]);
-    const state: State = { ...withoutIntimateTags(street.state), ...(choices ? { choices } : {}) };
-    return { ...street, state };
-  });
+    odp_sample_ids?: string[];
+  };
+  const readBrowse = () =>
+    attempt(async () => {
+      const [browse, choices] = await Promise.all([
+        call<Browse>(rpc, "browse_view", {}),
+        // A database that predates app_choices offers today's choices: no choices on the state.
+        call<AppChoices>(rpc, "app_choices", {}).catch((e: unknown) => {
+          if (e instanceof ProtocolError && e.code === "function_missing") return undefined;
+          throw e;
+        }),
+      ]);
+      const state: State = {
+        ...withoutIntimateTags(browse.state),
+        ...(choices ? { choices } : {}),
+      };
+      return { ...browse, state };
+    });
   // Without a Space connection of their own, visitors see only server-allowlisted fictional
   // samples. Their profile words come from Space; the original demo portraits are bundled art.
-  const sampleOnly = (street: Street): State => {
-    const ids = new Set(street.odp_sample_ids ?? []);
+  const sampleOnly = (browse: Browse): State => {
+    const ids = new Set(browse.odp_sample_ids ?? []);
     const households = withSampleMedia(
-      street.state.households
+      browse.state.households
         .filter((h) => h.example && ids.has(h.id))
         .map(({ odp_did: _unread, ...h }) => ({
           ...h,
@@ -135,15 +179,15 @@ export async function loadStreet(
     );
     const visible = new Set(households.map((h) => h.id));
     return {
-      ...street.state,
+      ...browse.state,
       households,
-      lights: street.state.lights.filter(
+      listings: browse.state.listings.filter(
         (l) => visible.has(l.household_id) && l.status === "on" && validTiming(l.when),
       ),
-      knocks: [],
+      likes: [],
     };
   };
-  let r = await readStreet();
+  let r = await readBrowse();
   if (!r.ok) return r;
   // The database holds the latest projection of the owner's Space profile. Show that profile as
   // soon as the first, short RPC returns; the slower Space verification and other profiles follow.
@@ -157,9 +201,9 @@ export async function loadStreet(
         ? {
             ...preview,
             households: [...preview.households, own],
-            lights: [
-              ...preview.lights,
-              ...r.value.state.lights.filter((l) => l.household_id === own.id),
+            listings: [
+              ...preview.listings,
+              ...r.value.state.listings.filter((l) => l.household_id === own.id),
             ],
           }
         : preview,
@@ -174,7 +218,10 @@ export async function loadStreet(
       (item) => !item.space_uri && !firstSamples.has(item.household_id),
     );
     // Already-projected profiles and demo profiles need no owner session in the browser.
-    const connection = LAB_ENABLED || hasLegacyLinks ? await restoreSpace() : null;
+    const connection =
+      LAB_ENABLED || hasLegacyLinks
+        ? await restoreSpace({ makeAccount: Boolean(r.value.me.household_id) })
+        : null;
     const ownId = r.value.me.household_id;
     if (
       connection?.ownerSpace &&
@@ -182,10 +229,14 @@ export async function loadStreet(
       (r.value.odp_links ?? []).some((item) => item.household_id === ownId && !item.space_uri)
     ) {
       // Opening the owner session may have moved the live link into the private Space.
-      r = await readStreet();
+      r = await readBrowse();
       if (!r.ok) return r;
       if (!r.value.me) throw new Error(`${appName()} account session ended during Space refresh`);
     }
+    let sharedReadFailed = false;
+    // the member's own Space could not be opened: only their own profile is affected, not the profiles
+    // of others the server already projected
+    let ownReadFailed = false;
     const { odp_links, odp_sample_ids } = r.value;
     const hasSharedImports = (odp_links ?? []).some(
       (item) => !item.space_uri && !(odp_sample_ids ?? []).includes(item.household_id),
@@ -197,15 +248,22 @@ export async function loadStreet(
       !LAB_ENABLED &&
       (connection.did !== lastSpaceIndexDid || Date.now() - lastSpaceIndexSync > 30_000)
     ) {
-      const { data, error } = await db().functions.invoke("odp-bind", {
-        body: { operation: "sync", delegationToken: await connection.delegationToken() },
-      });
-      if (error || !data?.ok) throw new Error("Could not refresh the dating Space index");
-      lastSpaceIndexSync = Date.now();
-      lastSpaceIndexDid = connection.did;
-      r = await readStreet();
-      if (!r.ok) return r;
-      if (!r.value.me) throw new Error(`${appName()} account session ended during Space refresh`);
+      try {
+        const { data, error } = await db().functions.invoke("odp-bind", {
+          body: { operation: "sync", delegationToken: await connection.delegationToken() },
+        });
+        if (error || !data?.ok) throw new Error("Could not refresh the dating Space index");
+        lastSpaceIndexSync = Date.now();
+        lastSpaceIndexDid = connection.did;
+      } catch (error) {
+        console.warn("Could not refresh the dating Space index", error);
+        sharedReadFailed = true;
+      }
+      if (!sharedReadFailed) {
+        r = await readBrowse();
+        if (!r.ok) return r;
+        if (!r.value.me) throw new Error(`${appName()} account session ended during Space refresh`);
+      }
     }
     const { me } = r.value;
     const links = r.value.odp_links ?? [];
@@ -249,13 +307,32 @@ export async function loadStreet(
       ),
     };
     const legacy = links.filter((link) => !link.space_uri && !samples.has(link.household_id));
-    const reader = connection && legacy.length ? await connection.reader().catch(() => null) : null;
-    for (const link of reader ? legacy : []) {
+    // The words of a profile in the old shared Space never passed the text check, so only the
+    // profile's own people read them in their browser; everyone else sees what the server projected.
+    const ownLegacy = legacy.filter((link) => link.household_id === me.household_id);
+    const reader =
+      !sharedReadFailed && connection && ownLegacy.length
+        ? await connection.reader().catch((error: unknown) => {
+            console.warn("Could not open the dating Space", error);
+            ownReadFailed = true;
+            return null;
+          })
+        : null;
+    for (const link of legacy) {
       // The server already checked and projected the operator-held samples. Its allowlist and
       // media read-through are available to every visitor, including a connected member. Reading
       // ten sample Spaces again in this browser delayed every page and could empty Browse.
       const household = state.households.find((h) => h.id === link.household_id);
-      if (!household?.people[0] || !reader) continue;
+      if (!household?.people[0]) continue;
+      // The database decides who may be seen: a household whose listing it did not hand over (a
+      // like names it, Browse would not show it) never gets one written in from its Space record.
+      if (!state.listings.some((l) => l.household_id === household.id)) continue;
+      if (link.household_id !== me.household_id) {
+        // what the server projected stands, unless the index refresh failed and it may be stale
+        if (!sharedReadFailed) valid.add(household.id);
+        continue;
+      }
+      if (!reader) continue;
       try {
         const rkey = link.listing_uri.split("/").at(-1) ?? "self";
         const [profile, listing] = await Promise.all([
@@ -268,7 +345,7 @@ export async function loadStreet(
           profile["$type"] !== "com.opendatingprotocol.profile" ||
           listing["$type"] !== "com.opendatingprotocol.listing" ||
           listing["status"] !== "on" ||
-          listing["profile"] !== link.profile_uri ||
+          !matchesListingTarget(listing["profile"], link.profile_uri) ||
           listing["createdBy"] !== "https://cherishly.love" ||
           !validTiming(listing["timing"])
         )
@@ -292,7 +369,9 @@ export async function loadStreet(
         const blob = first?.["image"] as Record<string, unknown> | undefined;
         const ref = blob?.["ref"] as Record<string, unknown> | undefined;
         const cid = typeof ref?.["$link"] === "string" ? ref["$link"] : null;
-        if (cid) {
+        // A picture read straight from the shared Space never passed the picture check, so only the
+        // profile's own people see it here; everyone else's pictures come through the server's gate.
+        if (cid && household.id === r.value.me.household_id) {
           const key = `${link.did}:${cid}`;
           picture = spacePortraits.get(key) ?? "";
           if (!picture) {
@@ -337,13 +416,21 @@ export async function loadStreet(
     state = {
       ...state,
       households: [...state.households.filter((h) => valid.has(h.id)), ...sampleState.households],
-      lights: [...state.lights.filter((l) => valid.has(l.household_id)), ...sampleState.lights],
-      knocks: state.knocks.filter(
+      listings: [
+        ...state.listings.filter((l) => valid.has(l.household_id)),
+        ...sampleState.listings,
+      ],
+      likes: state.likes.filter(
         (k) => valid.has(k.from_household_id) && valid.has(k.to_household_id),
       ),
     };
     // Applicable profiles can appear while their optional, viewer-specific details are checked.
-    onEarly?.(state, me, true);
+    onEarly?.(state, me, !(sharedReadFailed || ownReadFailed));
+    if (sharedReadFailed || ownReadFailed)
+      return {
+        ...fail("space_read", "Could not read dating profiles from their Space. Try again."),
+        partial: { state, me },
+      };
     return { ok: true, state: await withIntimateTags(state, me.person_id), me };
   } catch (error) {
     console.error(error);
@@ -356,30 +443,47 @@ export async function loadStreet(
 export async function runAction(action: Action): Promise<Done> {
   const { fn, args } = actionToRpc(action);
   const r = await attempt(() => call(rpc, fn, args));
-  if (r.ok && PROFILE_TEXT_ACTIONS.has(action.type)) runAfterSave();
+  if (r.ok && queuesCheck(fn)) runAfterSave();
+  // a yes opens a chat, with the like's words as its first message
+  if (r.ok && fn === "answer_like") copyChatsSoon();
   return r.ok ? { ok: true } : r;
 }
 
 export type FinishInput = {
   household?: HouseholdInputData | undefined;
-  light: LightInputData;
-  edit_light_id?: string | undefined;
+  listing: ListingInputData;
+  edit_listing_id?: string | undefined;
   self_tags?: { tags?: string[] | undefined; interests?: string[] | undefined };
   tag_baseline?: Record<string, { tags: string[]; interests: string[] }>;
+  /** the answers came out of the profile in the member's own account, which stays as it is */
+  keep_profile?: true;
 };
 
-/** Creates the account's profile, or with `edit_light_id` saves the profile editor, in one call. */
-export async function finishWizard(input: FinishInput): Promise<Done<{ light: Light }>> {
+/** The refusal for a second profile; the wizard sends the person to the one there is (My profile). */
+const HAS_PROFILE = fail(
+  "has_profile",
+  "Your account has a profile already, and an account has one. Change it in My profile.",
+);
+
+/** Creates the account's profile, or with `edit_listing_id` saves the profile editor, in one call. */
+export async function finishWizard(input: FinishInput): Promise<Done<{ listing: Listing }>> {
   let importedOwnerKey: string | null = null;
   let importedConnection: NonNullable<Awaited<ReturnType<typeof restoreSpace>>> | null = null;
+  let importedProfile: RecordValue | null = null;
   try {
-    const current = await call<{ state: State; me: Me | null }>(rpc, "street_view", {});
+    const current = await call<{ state: State; me: Me | null }>(rpc, "browse_view", {});
     if (!current.me) return fail("space_auth", `Sign in to ${appName()} first.`);
+    // An account has one profile: creating a second is refused before anything is written, so a
+    // retry of a profile that was made already cannot rewrite its Space records first.
+    if (!input.edit_listing_id && profileOf(current.state, current.me.household_id))
+      return HAS_PROFILE;
     const connection = await restoreSpace();
     if (!connection)
       return fail(
         "space_auth",
-        "Your profile could not be prepared right now. Your answers are saved here. Try again later.",
+        accountShut(
+          "Your profile could not be prepared right now. Your answers are saved here. Try again later.",
+        ),
       );
     requireOwnerSpace(connection);
     const { data: linked, error: linkError } = await db().rpc("my_odp_link");
@@ -397,6 +501,8 @@ export async function finishWizard(input: FinishInput): Promise<Done<{ light: Li
         );
       importedOwnerKey = selectedKey;
       importedConnection = connection;
+      if (input.household && !input.keep_profile)
+        importedProfile = profileWithAnswers(existing, input.household, current.me, selectedKey);
     } else await savePortableProfile(input, current.me, current.state);
   } catch (error) {
     if (error instanceof OwnerSpaceRequired) return fail("owner_space_required", error.message);
@@ -408,12 +514,13 @@ export async function finishWizard(input: FinishInput): Promise<Done<{ light: Li
     );
   }
   const r = await attempt(() =>
-    call<Light>(rpc, "finish_wizard", {
-      p_household: input.household ?? null,
-      p_light: input.light,
-      p_edit_light_id: input.edit_light_id ?? null,
+    call<Listing>(rpc, "finish_wizard", {
+      p_household: input.household ? withoutFoundIds(input.household) : null,
+      p_listing: input.listing,
+      p_edit_listing_id: input.edit_listing_id ?? null,
     }),
   );
+  if (!r.ok && r.code === "has_profile") return HAS_PROFILE;
   if (!r.ok)
     return fail(
       "space_partial",
@@ -423,18 +530,25 @@ export async function finishWizard(input: FinishInput): Promise<Done<{ light: Li
     );
   runAfterSave();
   try {
+    if (importedConnection && importedProfile)
+      await importedConnection.space.putRawRecord(
+        importedConnection.did,
+        "com.opendatingprotocol.profile",
+        importedProfile,
+      );
     if (importedConnection)
       await importedConnection.space.saveListing(importedConnection.did, r.value);
     await bindPortableProfile(importedOwnerKey ?? undefined);
     if (importedConnection) sessionStorage.removeItem(`odp_import_owner:${importedConnection.did}`);
   } catch (error) {
     console.error(error);
+    if (error instanceof AccountRefused) return fail("space_link", error.message);
     return fail(
       "space_link",
       `Your profile was saved, but ${appName()} could not finish setting it up. Try again.`,
     );
   }
-  return { ok: true, light: r.value };
+  return { ok: true, listing: r.value };
 }
 
 // ---- accounts ---------------------------------------------------------------------------------
@@ -443,8 +557,8 @@ export type SignUpData = {
   email: string;
   password: string;
   name: string;
-  age: number;
-  adult: boolean;
+  /** YYYY-MM-DD; the database refuses under 18 and keeps it, so the age follows birthdays */
+  birth_date: string;
   consent: boolean;
 };
 
@@ -454,6 +568,8 @@ function authFail(
     message?: string | undefined;
     status?: number | undefined;
     code?: string | undefined;
+    /** a weak password's reasons: "length", "characters" or "pwned" */
+    reasons?: string[] | undefined;
   } | null,
 ): Fail {
   const m = (e?.message ?? "").toLowerCase();
@@ -469,8 +585,13 @@ function authFail(
     );
   if (code === "user_already_exists" || m.includes("already registered"))
     return fail("email_taken", "There is already an account with that email. Sign in instead.");
+  if ((code === "weak_password" || m.includes("password should")) && e?.reasons?.includes("pwned"))
+    return fail("weak_password", BREACHED);
   if (code === "weak_password" || m.includes("password should"))
-    return fail("weak_password", "Choose a longer password: at least 8 characters.");
+    return fail(
+      "weak_password",
+      `Choose a longer password: at least ${PASSWORD_MIN} characters. A few words in a row work well.`,
+    );
   if (code === "same_password")
     return fail("same_password", "That is your current password. Choose a new one.");
   if (e?.status === 429 || m.includes("rate limit") || code.includes("rate_limit"))
@@ -483,7 +604,7 @@ function authFail(
   if (m.includes("database error"))
     return fail(
       "bad_input",
-      `${appName()} could not make this account. Check your name and age, and both ticks.`,
+      `${appName()} could not make this account. Check your name, your date of birth and the tick.`,
     );
   if (!e?.status) return NETWORK;
   return fail("auth", "That did not work. Try again in a moment.");
@@ -492,25 +613,25 @@ function authFail(
 /**
  * Makes a login. Supabase sends one email to confirm the address; the person is signed in once they
  * open its link. An invite token (from a partner's link) travels with the account and is used at
- * the first sign-in.
+ * the first sign-in. `next` is the page the link leads on to (a result they asked to keep, say).
  */
 export async function signUp(
   d: SignUpData,
   inviteToken?: string,
   extraData?: Record<string, string>,
   captchaToken?: string,
+  next?: string,
 ): Promise<Done<{ email: string }>> {
   try {
     const { data, error } = await db().auth.signUp({
       email: d.email.trim().toLowerCase(),
       password: d.password,
       options: {
-        emailRedirectTo: `${origin()}/auth/confirm`,
+        emailRedirectTo: confirmAddress(origin(), next),
         ...(captchaToken ? { captchaToken } : {}),
         data: {
           name: d.name.trim(),
-          age: d.age,
-          adult: d.adult,
+          birth_date: d.birth_date,
           consent: d.consent,
           terms: TERMS_VERSION,
           ...(inviteToken ? { invite_token: inviteToken } : {}),
@@ -528,13 +649,17 @@ export async function signUp(
   }
 }
 
-export async function resendConfirmation(email: string, captchaToken?: string): Promise<Done> {
+export async function resendConfirmation(
+  email: string,
+  captchaToken?: string,
+  next?: string,
+): Promise<Done> {
   try {
     const { error } = await db().auth.resend({
       type: "signup",
       email: email.trim().toLowerCase(),
       options: {
-        emailRedirectTo: `${origin()}/auth/confirm`,
+        emailRedirectTo: confirmAddress(origin(), next),
         ...(captchaToken ? { captchaToken } : {}),
       },
     });
@@ -561,12 +686,25 @@ export async function signIn(
   }
 }
 
-/** Sends a six-digit code to the address; a new address gets an unfinished account. */
-export async function requestSignInCode(email: string, captchaToken?: string): Promise<Done> {
+/**
+ * Sends a six-digit code to the address; a new address gets an unfinished account. For a new
+ * address Supabase sends its "Confirm signup" email, whose link leads to the confirmation page like
+ * a sign-up's (`next`, where the sign-in began, travels in its path). Without a redirect the link
+ * would fall back to the site's root, where an email link's code is not taken.
+ */
+export async function requestSignInCode(
+  email: string,
+  captchaToken?: string,
+  next?: string,
+): Promise<Done> {
   try {
     const { error } = await db().auth.signInWithOtp({
       email: email.trim().toLowerCase(),
-      options: { shouldCreateUser: true, ...(captchaToken ? { captchaToken } : {}) },
+      options: {
+        shouldCreateUser: true,
+        emailRedirectTo: confirmAddress(origin(), next),
+        ...(captchaToken ? { captchaToken } : {}),
+      },
     });
     return error ? authFail(error) : { ok: true };
   } catch {
@@ -595,8 +733,8 @@ export async function verifySignInCode(email: string, code: string): Promise<Don
 
 /** Leaves for the provider's own page; it comes back to /signin on this site, with the session or an error. */
 export async function signInWithProvider(provider: SignInProvider, next: string): Promise<Done> {
-  const back =
-    next.startsWith("/") && !next.startsWith("//") ? `?next=${encodeURIComponent(next)}` : "";
+  const safe = safeNext(next);
+  const back = safe ? `?next=${encodeURIComponent(safe)}` : "";
   const failed = fail(
     "provider_failed",
     `We could not reach ${PROVIDER_LABEL[provider]} just now. Try again, or use your email.`,
@@ -622,16 +760,15 @@ export async function myIdentities(): Promise<string[]> {
   }
 }
 
-export type FinishSignUpData = { name: string; age: number; consent: boolean };
+export type FinishSignUpData = { name: string; birth_date: string; consent: boolean };
 
 /** Gives the details a code sign-in did not bring; the database refuses anything short of an adult's consent. */
 export async function finishSignUp(d: FinishSignUpData): Promise<Done> {
   const r = await attempt(() =>
     call(rpc, "finish_sign_up", {
       p_name: d.name.trim(),
-      p_age: d.age,
-      // giving an age of 18 or more is the confirmation that you are an adult
-      p_adult: true,
+      // the database refuses a date under 18 and keeps it (0088)
+      p_birth_date: d.birth_date,
       p_consent: d.consent,
       p_terms: TERMS_VERSION,
     }),
@@ -642,21 +779,38 @@ export async function finishSignUp(d: FinishSignUpData): Promise<Done> {
 export async function signOut(): Promise<Done> {
   try {
     await db().auth.signOut({ scope: "local" });
+    await clearLocalLeftovers();
     return { ok: true };
   } catch {
     return NETWORK;
   }
 }
 
-/** Ends every session of this person, on every device. */
+/**
+ * Ends every session of this person, on every device. When the server could not end the others
+ * (no connection, a server error), this device is still signed out, and the answer says that the
+ * others are not yet: ending them needs a session, so the person signs in again and repeats it.
+ */
 export async function signOutEverywhere(): Promise<Done> {
   try {
     const { error } = await db().auth.signOut({ scope: "global" });
-    if (error) await db().auth.signOut({ scope: "local" });
-    return { ok: true };
+    if (!error) {
+      await clearLocalLeftovers();
+      return { ok: true };
+    }
   } catch {
-    return NETWORK;
+    // the same as a refusal: this device is signed out below all the same
   }
+  try {
+    await db().auth.signOut({ scope: "local" });
+  } catch {
+    // the session is taken off this device even when the server cannot be told
+  }
+  await clearLocalLeftovers();
+  return fail(
+    "others_signed_in",
+    "You are signed out on this device, but your other devices could not be signed out yet. Sign in again and choose Sign out everywhere once more.",
+  );
 }
 
 export async function requestPasswordReset(email: string, captchaToken?: string): Promise<Done> {
@@ -708,42 +862,261 @@ export async function clearPendingInvite(): Promise<void> {
   }
 }
 
-/** Removes the person from the street, then their login and everything kept with it. */
-export async function deleteAccount(
-  householdId?: string | null,
-): Promise<Done<{ warning?: string }>> {
-  let soleHousehold: string | null = null;
-  const source = await attempt(() => call<{ state: State; me: Me | null }>(rpc, "street_view", {}));
-  if (!source.ok) return source;
-  const ownId = source.value.me?.household_id;
-  const own = source.value.state.households.find((h) => h.id === ownId);
-  const isOnlyMember = !ownId || own?.people.filter((p) => p.joined).length === 1;
-  if (householdId && ownId === householdId && isOnlyMember) soleHousehold = householdId;
+/** What the member reads before they leave, and what stands in the way ("reason"). */
+export type LeavingLook = {
+  /** the dating account when only its owner can open it */
+  own: DatingAccount | null;
+  /** the home's name, when it is known */
+  home: string | null;
+  /** where the home sends its sign-in code; null for an account of the member's own */
+  email: string | null;
+  /** other apps may use this account too, as far as anybody here knows */
+  elsewhere: boolean;
+  reason: LeavingRefusal | null;
+};
+export type LeavingRefusal =
+  "no_own_account" | "no_email" | "address_taken" | "copies_waiting" | "no_permission";
+
+type Answered = Record<string, unknown>;
+
+/** One operation on the member's dating account; a refusal keeps the server's code and words. */
+async function askAccount(operation: string): Promise<Done<{ value: Answered }>> {
+  try {
+    const { data, error } = await db().functions.invoke("odp-managed", { body: { operation } });
+    if (!error && data?.ok === true) return { ok: true, value: data as Answered };
+    const reply =
+      error?.context instanceof Response
+        ? ((await error.context.json().catch(() => null)) as Answered | null)
+        : null;
+    return fail(
+      typeof reply?.["code"] === "string" ? reply["code"] : "space_partial",
+      typeof reply?.["error"] === "string" ? reply["error"] : "",
+    );
+  } catch {
+    return NETWORK;
+  }
+}
+
+/** Where the member stands. Whether they chose their own password may be found out by this very look. */
+async function lookAtAccount() {
+  const first = await askAccount("leave-look");
+  return !first.ok && first.code === "own_password" ? await askAccount("leave-look") : first;
+}
+
+const ownOf = (value: Answered): DatingAccount | null =>
+  (value["account"] === "own" || value["account"] === "own_password") &&
+  typeof value["did"] === "string"
+    ? { did: value["did"], state: value["account"] }
+    : null;
+const wordOf = (value: unknown) => (typeof value === "string" ? value : null);
+const listOf = (value: unknown) =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+
+/** This browser's way into the member's own account, or null when they have to allow the app first. */
+async function openOwnAccount(own: DatingAccount) {
+  const connection = await restoreSpace().catch(() => null);
+  return connection?.own && connection.did === own.did ? connection : null;
+}
+
+async function homeName(connection: SpaceConnection): Promise<string | null> {
+  const address = await connection.home();
+  if (!address) return null;
+  const known = await accountHomes().catch(() => []);
+  return (
+    known.find((home) => home.url.replace(/\/$/, "") === address)?.name ?? new URL(address).hostname
+  );
+}
+
+/**
+ * What leaving, or deleting everything, means for this member. Changes nothing they have. For somebody
+ * who wants to leave, the messages that are still missing in their account are written at once.
+ */
+export async function lookAtLeaving(leaving: boolean): Promise<Done<{ look: LeavingLook }>> {
+  const seen = await lookAtAccount();
+  if (!seen.ok)
+    return fail(seen.code, `${appName()} could not look at your account just now. Try again.`);
+  const value = seen.value;
+  const own = ownOf(value);
+  const waiting = Number(value["waiting"]) > 0;
+  if (leaving && waiting) copyChatsSoon();
+  if (own) {
+    const connection = await openOwnAccount(own);
+    const reason = !connection ? "no_permission" : waiting ? "copies_waiting" : null;
+    const home = (connection && (await homeName(connection))) ?? wordOf(value["home"]);
+    return { ok: true, look: { own, home, email: null, elsewhere: true, reason } };
+  }
+  return {
+    ok: true,
+    look: {
+      own: null,
+      home: wordOf(value["home"]),
+      email: wordOf(value["email"]),
+      elsewhere: value["elsewhere"] === true,
+      reason:
+        value["account"] === "managed"
+          ? (wordOf(value["reason"]) as LeavingRefusal | null)
+          : "no_own_account",
+    },
+  };
+}
+
+const UNFINISHED = () =>
+  `${appName()} could not finish this. Your login is still here, so you can do it again.`;
+
+/**
+ * What this browser does in an account only its owner can open, before the app forgets it. Deleting
+ * everything begins with the chats: a permission that does not cover that is refused before anything
+ * else is gone. Every step can be done again.
+ */
+async function clearOwnAccount(
+  own: DatingAccount,
+  facts: Answered,
+  everything: boolean,
+): Promise<Done> {
+  const connection = await openOwnAccount(own);
+  const allowFirst = fail(
+    "no_permission",
+    `${appName()} needs your permission on this device first.`,
+  );
+  if (!connection) return allowFirst;
+  if (everything) {
+    const held = await attempt(() => call<boolean>(rpc, "hold_my_chat_copies", {}));
+    if (!held.ok) return held;
+    if (!held.value)
+      return fail(
+        "try_again",
+        "Your chats are being copied right now. Nothing is deleted yet. Try again in a minute.",
+      );
+  }
+  try {
+    if (everything) await deleteChats(connection);
+    const readers = listOf(facts["readers"]);
+    await stopReadingChats(connection, readers);
+    await stopSharing(connection, [
+      ...(await accountHomes()).map((home) => home.clientId),
+      ...readers,
+    ]);
+    await endSpaces(connection.request, listOf(facts["ownSpaces"]));
+    if (everything) await deleteProfile(connection);
+    return { ok: true };
+  } catch (error) {
+    console.error(error);
+    const status = (error as { status?: unknown }).status;
+    return status === 401 || status === 403 ? allowFirst : fail("space_partial", UNFINISHED());
+  }
+}
+
+/** The app forgets the account. For one of the member's own, a backup copy may still be there. */
+async function forgetAccount(operation: "leave" | "retire" | "intimate-retire") {
+  const done = await askAccount(operation);
+  if (!done.ok)
+    return done.code === "space_partial" || !done.error
+      ? fail(done.code, UNFINISHED())
+      : fail(done.code, `${done.error} Your login is still here.`);
+  if (done.value["copyLeft"] === true && operation !== "intimate-retire")
+    return fail(
+      "backup_left",
+      "The backup copy of your profile and chats could not be deleted yet. Your login is still here. Try again in a few minutes.",
+    );
+  return done;
+}
+
+/** The last steps, the same for both ways: the picture, the login, and this device. */
+async function endLogin(
+  how: "leave_cherishly" | "delete_my_account",
+  household: string | null,
+  own: DatingAccount | null,
+): Promise<Done> {
   // the picture first: the database may not delete stored files itself
-  if (soleHousehold && !(await removePictureFile(soleHousehold)))
+  if (household && !(await removePictureFile(household)))
     return fail(
       "picture",
-      `${appName()} could not remove your old picture. Your account is still here. Try deleting it again.`,
+      `${appName()} could not remove your old picture. Your login is still here. Try again.`,
     );
-  const operation = isOnlyMember ? "retire" : "intimate-retire";
-  const { data, error } = await db().functions.invoke("odp-managed", { body: { operation } });
-  if (error || data?.ok !== true)
-    return fail(
-      "space_partial",
-      `${appName()} could not remove your profile data. Your account is still here. Try again.`,
-    );
-  const r = await attempt(() => call(rpc, "delete_my_account", {}));
+  const r = await attempt(() => call(rpc, how, {}));
   if (!r.ok)
-    return fail(
-      "space_partial",
-      `${appName()} could not remove your account. Try deleting it again.`,
-    );
+    return r.code === "copies_waiting"
+      ? fail(r.code, `${r.error} Your login is still here. Try again in a minute.`)
+      : fail("space_partial", UNFINISHED());
+  if (own) await dropPermission(own.did).catch(() => undefined);
   try {
     await db().auth.signOut({ scope: "local" });
   } catch {
     // the login is gone already; the local session is dropped with it
   }
+  await clearLocalLeftovers();
   return { ok: true };
+}
+
+/** The login and everything kept here go; the profile and the chats stay in the member's own account. */
+export async function leaveCherishly(householdId: string | null): Promise<Done> {
+  const seen = await lookAtAccount();
+  if (!seen.ok) return fail(seen.code, UNFINISHED());
+  const own = ownOf(seen.value);
+  if (own) {
+    if (Number(seen.value["waiting"]) > 0)
+      return fail(
+        "copies_waiting",
+        "Some of your messages are not in your account yet. Your login is still here. Try again in a minute.",
+      );
+    const cleared = await clearOwnAccount(own, seen.value, false);
+    if (!cleared.ok) return cleared;
+  }
+  const left = await forgetAccount("leave");
+  if (!left.ok) return left;
+  return await endLogin("leave_cherishly", householdId, own);
+}
+
+/** Everything goes: the login, what is kept here, and the profile and the chats in the dating account. */
+export async function deleteAccount(
+  householdId?: string | null,
+): Promise<Done<{ warning?: string }>> {
+  const source = await attempt(() => call<{ state: State; me: Me | null }>(rpc, "browse_view", {}));
+  if (!source.ok) return source;
+  const ownId = source.value.me?.household_id;
+  const household = source.value.state.households.find((h) => h.id === ownId);
+  const alone = !ownId || household?.people.filter((p) => p.joined).length === 1;
+  let own: DatingAccount | null = null;
+  if (ownId && alone) {
+    const seen = await lookAtAccount();
+    if (!seen.ok) return fail(seen.code, UNFINISHED());
+    own = ownOf(seen.value);
+    const cleared = own ? await clearOwnAccount(own, seen.value, true) : null;
+    if (cleared && !cleared.ok) return cleared;
+  }
+  const gone = await forgetAccount(alone ? "retire" : "intimate-retire");
+  if (!gone.ok) return gone;
+  // Named only for a dating account of the member's own. When others stay in the profile, or nothing of
+  // it was ever used here, the account keeps what is in it.
+  const warning =
+    !own && Array.isArray(gone.value["ownSpaces"])
+      ? await leaveOwnAccount(listOf(gone.value["ownSpaces"]))
+      : undefined;
+  const ended = await endLogin(
+    "delete_my_account",
+    householdId && ownId === householdId && alone ? householdId : null,
+    own,
+  );
+  return ended.ok ? { ok: true, ...(warning ? { warning } : {}) } : ended;
+}
+
+/** The dating account stays the member's: this app only takes its own things out of it. */
+async function leaveOwnAccount(intimateSpaces: string[]): Promise<string> {
+  const gone = `Your ${appName()} account is deleted. Your profile stays in your own dating account`;
+  try {
+    const connection = await restoreSpace();
+    if (!connection) throw new Error("There is no permission for the member's own account here");
+    await removeOurListing(connection);
+    await endSpaces(connection.request, intimateSpaces);
+    await stopSharing(
+      connection,
+      (await accountHomes()).map((home) => home.clientId),
+    );
+    return `${gone}, and ${appName()} no longer shows it.`;
+  } catch (error) {
+    console.error(error);
+    return `${gone}, where ${appName()} could not take itself off the list of apps that may show it.`;
+  }
 }
 
 // ---- invites and the assistant key --------------------------------------------------------------
@@ -807,6 +1180,7 @@ export async function sendMessage(
   const r = await attempt(() =>
     call<MessageView>(rpc, "send_message", { p_conversation_id: conversationId, p_text: text }),
   );
+  if (r.ok) copyChatsSoon();
   return r.ok ? { ok: true, message: r.value } : r;
 }
 
@@ -817,15 +1191,55 @@ export async function markRead(conversationId: string): Promise<Done> {
   return r.ok ? { ok: true } : r;
 }
 
+// Chats the member had in another app, or that nobody can write in any more: only to be read.
+
+export type EarlierChatRow = EarlierChat & { last_message: EarlierLine };
+
+export async function listEarlierChats(): Promise<Done<{ chats: EarlierChatRow[] }>> {
+  const r = await attempt(() => call<EarlierChatRow[]>(rpc, "list_earlier_chats", {}));
+  return r.ok ? { ok: true, chats: r.value ?? [] } : r;
+}
+
+export type EarlierPage = { conversation: EarlierChat; messages: EarlierLine[] };
+
+/** Its newest lines, or those before one; or the conversation it has become. */
+export async function readEarlierChat(
+  chatId: string,
+  opts: { before?: string; limit?: number } = {},
+): Promise<Done<EarlierPage | { opened_as: string }>> {
+  const r = await attempt(() =>
+    call<EarlierPage | { opened_as: string }>(rpc, "read_earlier_chat", {
+      p_chat_id: chatId,
+      p_before: opts.before ?? null,
+      p_limit: opts.limit ?? 50,
+    }),
+  );
+  return r.ok ? { ok: true, ...r.value } : r;
+}
+
+/** The member's private note about such a chat; an empty one takes it away. */
+export async function noteEarlierChat(
+  chatId: string,
+  note: string,
+): Promise<Done<{ note: string }>> {
+  const r = await attempt(() =>
+    call<{ note?: string }>(rpc, "note_earlier_chat", { p_chat_id: chatId, p_note: note }),
+  );
+  if (r.ok) copyChatsSoon();
+  return r.ok ? { ok: true, note: r.value.note ?? "" } : r;
+}
+
 // ---- block and report ---------------------------------------------------------------------------
 
 export async function blockHousehold(householdId: string): Promise<Done> {
   const r = await attempt(() => call(rpc, "block_household", { p_household_id: householdId }));
+  if (r.ok) copyChatsSoon();
   return r.ok ? { ok: true } : r;
 }
 
 export async function unblockHousehold(householdId: string): Promise<Done> {
   const r = await attempt(() => call(rpc, "unblock_household", { p_household_id: householdId }));
+  if (r.ok) copyChatsSoon();
   return r.ok ? { ok: true } : r;
 }
 
@@ -841,7 +1255,7 @@ export async function reportHousehold(input: {
   reason: string;
   conversation_id?: string | undefined;
   block: boolean;
-  kind: "selling" | "other";
+  kind: ReportKind;
 }): Promise<Done> {
   const r = await attempt(() =>
     call(rpc, "report_household", {
@@ -852,7 +1266,8 @@ export async function reportHousehold(input: {
       p_block: input.block,
     }),
   );
-  if (r.ok) runAfterSave();
+  if (r.ok && queuesCheck("report_household")) runAfterSave();
+  if (r.ok && input.block) copyChatsSoon();
   return r.ok ? { ok: true } : r;
 }
 
@@ -899,7 +1314,8 @@ export async function uploadPicture(
     if (blob.size > 1024 * 1024 || !["image/webp", "image/jpeg", "image/png"].includes(blob.type))
       return fail("picture", "Use a JPEG, PNG or WebP image under 1 MB.");
     const connection = await restoreSpace();
-    if (!connection) return fail("space_auth", "Your gallery is unavailable right now.");
+    if (!connection)
+      return fail("space_auth", accountShut("Your gallery is unavailable right now."));
     requireOwnerSpace(connection);
     await assertPortableOwner(connection.did, householdId);
     const record = await connection.space.getProfile(connection.did);
@@ -929,7 +1345,8 @@ export async function uploadPicture(
 export async function setPictureKind(kind: PictureKind): Promise<Done> {
   try {
     const connection = await restoreSpace();
-    if (!connection) return fail("space_auth", "Your gallery is unavailable right now.");
+    if (!connection)
+      return fail("space_auth", accountShut("Your gallery is unavailable right now."));
     requireOwnerSpace(connection);
     await assertPortableOwner(connection.did);
     const record = await connection.space.getProfile(connection.did);
@@ -967,7 +1384,8 @@ async function removePictureFile(householdId: string): Promise<boolean> {
 export async function removePicture(householdId: string): Promise<Done> {
   try {
     const connection = await restoreSpace();
-    if (!connection) return fail("space_auth", "Your gallery is unavailable right now.");
+    if (!connection)
+      return fail("space_auth", accountShut("Your gallery is unavailable right now."));
     await assertPortableOwner(connection.did, householdId);
     const record = await connection.space.getProfile(connection.did);
     if (!record) return { ok: true };
@@ -991,13 +1409,3 @@ export async function removePicture(householdId: string): Promise<Done> {
     return fail("picture", "The picture could not be removed. Try again.");
   }
 }
-
-// ---- after saving -------------------------------------------------------------------------------
-
-// The actions that save a text a profile shows; the extensions are told after each (runAfterSave).
-const PROFILE_TEXT_ACTIONS: ReadonlySet<Action["type"]> = new Set([
-  "turnOnLight",
-  "editLight",
-  "updateProfile",
-  "updatePartner",
-]);

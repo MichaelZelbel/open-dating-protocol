@@ -2,20 +2,32 @@ import { appName } from "@/config/settings";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { ProviderButtons, SignInForm, SignUpForm } from "@/components/AccountForms";
+import { createProfileReplacement, signInNotes, useOpeningState } from "@/extensions/registry";
+import type { SignInNotes } from "@/extensions/types";
 import { linkErrorOf } from "@/lib/auth-links";
+import { ACCOUNT_PAGE } from "@/lib/open-dating/account-return";
+import { safeNext } from "@/lib/auth-next";
 import { useDemo } from "@/state/demo";
 
-type Search = { next?: string; mode?: "signup" };
+// What the page says beside the form, unless a part of the build says something else (signInNotes).
+const BEFORE_YOU_START: SignInNotes = {
+  title: "Before you start",
+  lines: [
+    "You can browse fictional sample profiles before signing in.",
+    "After signing in, create your profile to see real profiles that may fit yours.",
+    "Nobody can message you until you have said yes to their like.",
+  ],
+};
 
-// Only paths on this site are followed after signing in.
-function safeNext(next: string | undefined): string {
-  return next && next.startsWith("/") && !next.startsWith("//") ? next : "/browse";
-}
+// fresh=keys: the recovery file asked for a fresh sign-in (odp-managed, operation "export"), which
+// only an emailed code, a provider or Telegram gives: a password does not count there.
+type Search = { next?: string; mode?: "signup"; fresh?: "keys" };
 
 export const Route = createFileRoute("/signin")({
   validateSearch: (s: Record<string, unknown>): Search => ({
     ...(typeof s["next"] === "string" ? { next: s["next"] } : {}),
     ...(s["mode"] === "signup" ? { mode: "signup" as const } : {}),
+    ...(s["fresh"] === "keys" ? { fresh: "keys" as const } : {}),
   }),
   head: () => ({
     meta: [
@@ -30,11 +42,15 @@ export const Route = createFileRoute("/signin")({
 });
 
 function SignIn() {
-  const { next, mode } = Route.useSearch();
+  const { next, mode, fresh } = Route.useSearch();
   const navigate = useNavigate();
   const { me, ready, reload, notify } = useDemo();
-  const target = safeNext(next);
+  const target = safeNext(next) ?? "/browse";
+  // The page asked for, if any: a new account's confirmation link leads on to it too.
+  const followed = next && target === next ? next : undefined;
   const [providerFailed, setProviderFailed] = useState(false);
+  // opening day changes the words beside the form by itself (null while unknown reads as not open)
+  const open = useOpeningState();
 
   // A cancelled or failed provider sign-in comes back here with the error in the address.
   useEffect(() => {
@@ -50,13 +66,22 @@ function SignIn() {
     if (ready && me) void navigate({ href: target, replace: true });
   }, [ready, me, navigate, target]);
 
-  const done = (text: string) => async () => {
-    await reload();
-    notify(text);
+  // "Welcome back" is for somebody who has a profile here; a new person is only told they are in.
+  const done = async () => {
+    const person = await reload();
+    notify(person?.household_id ? "Welcome back." : "You are signed in.");
     void navigate({ href: target, replace: true });
   };
+  const [codeSent, setCodeSent] = useState(false);
 
   const signup = mode === "signup";
+  const forKeys = fresh === "keys" && !signup;
+  // They have an account in another dating app: this sign-in comes first, then that account's home.
+  const bringsAccount = followed === ACCOUNT_PAGE;
+  const notes = signInNotes(followed, signup ? "signup" : "signin", open) ?? BEFORE_YOU_START;
+  // A part of the build that replaces making a profile (a join page) is where new people start, so
+  // the sign-up tab sends them there instead of making a login here.
+  const join = createProfileReplacement();
   return (
     <main id="main" className="pl-page pl-signin">
       <header className="pl-pagehead">
@@ -69,7 +94,7 @@ function SignIn() {
       <div className="pl-tabs-row" role="tablist" aria-label="Sign in or make an account">
         <Link
           to="/signin"
-          search={{ ...(next ? { next } : {}) }}
+          search={{ ...(next ? { next } : {}), ...(fresh ? { fresh } : {}) }}
           role="tab"
           aria-selected={!signup}
           replace
@@ -93,21 +118,51 @@ function SignIn() {
               That sign-in did not finish, so nothing was changed. Try again, or use your email.
             </p>
           ) : null}
-          <ProviderButtons next={target} />
-          {signup ? (
-            <SignUpForm submitLabel="Create my account" />
+          {bringsAccount && !codeSent ? (
+            <p className="pl-note">
+              Sign in with your email first. After that you choose where your dating account is.
+            </p>
+          ) : null}
+          {forKeys ? (
+            <p className="pl-note">
+              To download your keys, sign in with one of the buttons below or with a code we email
+              you. Your password is not enough here, because anyone who got into your account could
+              have changed it.
+            </p>
+          ) : null}
+          {signup && join ? null : <ProviderButtons next={target} />}
+          {signup && join ? (
+            <p className="pl-note">
+              New here? Start on the join page.{" "}
+              <Link to={join.to} className="pl-btn pl-btn-primary">
+                {join.label}
+              </Link>
+            </p>
+          ) : signup ? (
+            <SignUpForm submitLabel="Create my account" {...(followed ? { next: followed } : {})} />
           ) : (
-            <SignInForm onDone={done("Welcome back.")} />
+            <SignInForm
+              onDone={done}
+              onCodeSent={() => setCodeSent(true)}
+              {...(followed ? { next: followed } : {})}
+              {...(forKeys ? { codeOnly: true } : {})}
+              startWithCode
+            />
+          )}
+          {bringsAccount || forKeys ? null : (
+            <p className="pl-fine pl-other-account">
+              <Link to="/signin" search={{ next: ACCOUNT_PAGE }}>
+                I already have a dating profile from another app
+              </Link>
+            </p>
           )}
         </div>
         <aside className="pl-signin-aside">
-          <h2>Before you start</h2>
+          <h2>{notes.title}</h2>
           <ul className="pl-plain">
-            <li>You can browse fictional sample profiles before signing in.</li>
-            <li>
-              After signing in, create your profile to see real profiles that may fit yours.
-            </li>
-            <li>Nobody can message you until you have said yes to their like.</li>
+            {notes.lines.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
           </ul>
         </aside>
       </div>

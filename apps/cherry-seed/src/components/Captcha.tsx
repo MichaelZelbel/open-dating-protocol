@@ -83,8 +83,12 @@ export function useCaptcha(): Captcha {
   };
 }
 
-/** Cloudflare Turnstile in managed mode. Renders nothing when the check is off. */
-export function CaptchaWidget({ captcha }: { captcha: Captcha }) {
+/**
+ * Cloudflare Turnstile in managed mode. Renders nothing when the check is off. `action` names the
+ * form the check is solved for (Turnstile hands it back when the server verifies the token, and the
+ * waitlist function only takes its own); the Supabase Auth forms pass none and stay as they were.
+ */
+export function CaptchaWidget({ captcha, action }: { captcha: Captcha; action?: string }) {
   const box = useRef<HTMLDivElement>(null);
   const { enabled, _set, _idRef } = captcha;
   useEffect(() => {
@@ -98,6 +102,7 @@ export function CaptchaWidget({ captcha }: { captcha: Captcha }) {
           sitekey: settings().turnstileSiteKey,
           size: "flexible",
           theme: lookOf(el),
+          ...(action ? { action } : {}),
           callback: (t: string) => _set(t),
           "expired-callback": () => {
             _set(null, true);
@@ -117,7 +122,7 @@ export function CaptchaWidget({ captcha }: { captcha: Captcha }) {
       if (_idRef.current) window.turnstile?.remove(_idRef.current);
       _idRef.current = null;
     };
-  }, [enabled, _set, _idRef]);
+  }, [enabled, action, _set, _idRef]);
   if (!enabled) return null;
   return (
     <div className="pl-captcha" style={{ maxWidth: "100%", minHeight: 65 }}>

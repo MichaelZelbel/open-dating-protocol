@@ -32,6 +32,17 @@ source "$root/keep-record.sh"
 
 # Name, app id and look of the three Cherry Seed instances; the first two use home A, the third home B.
 instances=("Cherry Seed:cherry-seed:cherry-seed" "City Walks:city-walks:harbour" "World Hangouts:world-hangouts:meadow")
+# demo/chats-run.sh runs this same launcher for the chat proof: two of the instances, its own scenario, a mail catcher.
+launcher=demo/run.sh scenario_file=two-homes.mjs suite_files=() kept_mail_files=() kept_app_count=three
+if [[ "${ODP_DEMO_SUITE:-}" == chats ]]; then
+  instances=("Cherry Seed:cherry-seed:cherry-seed" "City Walks:city-walks:harbour")
+  launcher=demo/chats-run.sh scenario_file=chats-lab.mjs suite_files=(--file "$root/chats-compose.yaml")
+  kept_mail_files=(--file "$root/kept-home-mail.yaml" --file "$root/kept-home-edge.yaml") kept_app_count=two
+elif [[ -n "${ODP_DEMO_SUITE:-}" ]]; then
+  echo "Unknown demo suite: $ODP_DEMO_SUITE" >&2
+  exit 2
+fi
+export ODP_DEMO_SCENARIO="$scenario_file"
 instance_field() { local IFS=:; local -a parts=($1); echo "${parts[$2]}"; }
 slug_of() { instance_field "$1" 1; }
 
@@ -126,6 +137,7 @@ remove_run() {
     fi
   fi
   rm -rf -- "$work" || return 1
+  if [[ "${ODP_DEMO_SUITE:-}" == chats ]]; then rm -f -- "${ODP_TRY_FILE:-$HOME/.odp-try/lab.json}"; fi
   if [[ "$keep" == true || "$stop" == true ]]; then rm -f -- "$keep_record" || return 1; fi
   if [[ "$legacy_verified" == true ]]; then rm -f -- "$legacy_journal"; fi
 }
@@ -249,7 +261,7 @@ if [[ "$keep" == true || "$stop" == true ]]; then
       exit 1
     fi
   else
-    printf -v stop_command 'XDG_STATE_HOME=%q bash demo/run.sh --stop' "$user_state"
+    printf -v stop_command 'XDG_STATE_HOME=%q bash %s --stop' "$user_state" "$launcher"
     [[ ! -e "$keep_record" && ! -L "$keep_record" ]] || {
       printf 'A kept demo is already running or needs cleanup. Run: %s\n' "$stop_command" >&2
       exit 1
@@ -283,7 +295,7 @@ cleanup() {
   fi
   for pid in "${instance_pids[@]}"; do wait "$pid" || true; done
   if [[ -n "$scenario" ]]; then wait "$scenario" || true; fi
-  if [[ "$code" == 0 && "$kept_ready" == true ]]; then exit 0; fi
+  if [[ "$kept_ready" == true && ( "$code" == 0 || "$proof_failed" == true ) ]]; then exit "$code"; fi
   if [[ "$provisioning" == true ]]; then
     if [[ "$cleanup_failed" == false ]]; then remove_run || code=1; fi
   else
@@ -300,7 +312,7 @@ cleanup() {
 }
 instance_pids=()
 scenario=
-kept_ready=false cleanup_failed=false provisioning=false work_acquired=false scratch_record=
+proof_failed=false kept_ready=false cleanup_failed=false provisioning=false work_acquired=false scratch_record=
 trap cleanup EXIT
 # Defer signals while an acquisition can succeed before Bash records its ownership.
 pending_signal=0
@@ -309,7 +321,7 @@ trap 'pending_signal=143' TERM
 project="odp-two-homes-$(openssl rand -hex 6)"
 if [[ "$keep" == true ]]; then
   engine="$(docker_engine)" || { echo 'Could not identify the Docker daemon.' >&2; exit 1; }
-  canonical_path scratch -- "${TMPDIR:-/tmp}"
+  canonical_path scratch -- "${ODP_DEMO_WORK_ROOT:-${TMPDIR:-/tmp}}"
   work="${scratch%/}/odp-two-homes.${project##*-}"
   (( pending_signal == 0 )) || exit "$pending_signal"
   scratch_record="$keep_dir/run.${project##*-}"
@@ -343,7 +355,7 @@ export ODP_DEMO_DENO_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/odp-demo/deno"
 mkdir -p "$ODP_DEMO_DENO_CACHE"
 
 export ODP_DEMO_LAB_NETWORK="${project}_default"
-compose=(docker compose --progress quiet --project-name "$project" --file "$root/compose.yaml")
+compose=(docker compose --progress quiet --project-name "$project" --file "$root/compose.yaml" "${suite_files[@]}")
 
 instance_project() { echo "$project-$(slug_of "$1")"; }
 export XDG_STATE_HOME="$ODP_DEMO_STATE_DIR"
@@ -385,11 +397,13 @@ export ODP_DEMO_PLC_A="$(openssl rand -hex 32)" ODP_DEMO_PLC_B="$(openssl rand -
 kept_home_slug=kept
 sans='DNS:supabase.test,DNS:accounts-a.odp.test,DNS:accounts-b.odp.test,DNS:pds-a.odp.test,DNS:pds-b.odp.test'
 sans+=",DNS:pds.$kept_home_slug.localhost,DNS:accounts.$kept_home_slug.localhost,DNS:pds.$kept_home_slug.odp.test,DNS:*.pds.$kept_home_slug.odp.test"
+[[ "${ODP_DEMO_SUITE:-}" == chats ]] && sans+=",DNS:accounts.$kept_home_slug.odp.test,DNS:*.odp.test,DNS:*.odp.lab,DNS:plc.directory"
 # The kept demo stays up for days; the scripted lab lives for one run.
 cert_days=1
 [[ "$keep" == true ]] && cert_days=30
 for instance in "${instances[@]}"; do
   sans+=",DNS:supabase-$(slug_of "$instance").odp.test,DNS:$(slug_of "$instance").odp.test"
+  [[ "${ODP_DEMO_SUITE:-}" == chats ]] && sans+=",DNS:api.$(slug_of "$instance").odp.test"
 done
 tls="$ODP_DEMO_TLS_DIR"
 openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=odp-demo-lab-ca \
@@ -547,7 +561,12 @@ for instance in "${instances[@]}"; do check_internal "$(instance_project "$insta
 # and apps start from those files, and the scenario goes on once they are up.
 trap 'pending_signal=130' INT
 trap 'pending_signal=143' TERM
-"${compose[@]}" run --rm --no-deps --use-aliases --name "$project-scenario" --user "$run_user" scenario &
+if [[ "$keep" == true && "${ODP_DEMO_KEEP_ONLY:-}" == 1 ]]; then
+  # Only for looking at the kept apps: the proof is not run (it is removed before the kept demo starts anyway).
+  true &
+else
+  "${compose[@]}" run --rm --no-deps --use-aliases --name "$project-scenario" --user "$run_user" scenario &
+fi
 scenario=$!
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -560,13 +579,32 @@ done
 if [[ -e "$ODP_DEMO_HANDSHAKE_DIR/homes-ready" ]]; then
   on_instances '' up --detach --wait --wait-timeout 600 --no-deps functions app
   touch "$ODP_DEMO_HANDSHAKE_DIR/instances-ready"
+  if [[ "${ODP_DEMO_SUITE:-}" == chats ]]; then
+    # The scenario cannot reach Docker: it asks for an app to be stopped ("stop-<slug>") and waits for "stopped-<slug>".
+    (
+      while kill -0 "$scenario" 2>/dev/null; do
+        for instance in "${instances[@]}"; do
+          slug="$(slug_of "$instance")"
+          if [[ -e "$ODP_DEMO_HANDSHAKE_DIR/stop-$slug" && ! -e "$ODP_DEMO_HANDSHAKE_DIR/stopped-$slug" ]]; then
+            instance_compose "$instance" stop >/dev/null 2>&1 && touch "$ODP_DEMO_HANDSHAKE_DIR/stopped-$slug"
+          fi
+        done
+        sleep 1
+      done
+    ) &
+    instance_pids+=($!)
+  fi
 fi
 if ! wait "$scenario"; then
   scenario=
-  echo 'Two-home demo failed. Check the scenario error above.' >&2
-  exit 1
+  if [[ "${ODP_DEMO_SUITE:-}" == chats ]]; then echo 'The chat proof did not pass. Its steps and cases are listed above.' >&2
+  else echo 'Two-home demo failed. Check the scenario error above.' >&2; fi
+  # A person who only wants to look at the apps may keep them although the proof does not pass yet; the run still fails.
+  if [[ "$keep" == true && "${ODP_DEMO_KEEP_ANYWAY:-}" == 1 ]]; then proof_failed=true; else exit 1; fi
 fi
 scenario=
+for pid in "${instance_pids[@]}"; do wait "$pid" || true; done
+instance_pids=()
 for instance in "${instances[@]}"; do
   for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=$(instance_project "$instance")"); do
     if docker inspect --format '{{json .NetworkSettings.Ports}}' "$id" | grep -q HostPort; then
@@ -640,6 +678,7 @@ configure_kept() {
   done
   take_port 9443 || return 1
   home_port="$taken"
+  if (( ${#kept_mail_files[@]} )); then take_port 8025 || return 1; export KEPT_MAIL_PORT="$taken"; fi
   state_dirs=()
   for instance in "${instances[@]}"; do
     slug="$(slug_of "$instance")"
@@ -654,6 +693,28 @@ configure_kept() {
       chmod 644 "$state/tls/key.pem" || return 1
     state_dirs+=("$state")
   done
+  if [[ "${ODP_DEMO_SUITE:-}" == chats ]]; then
+    # The chat lab's one https edge (demo/lab-edge.mjs): every name has a plain https address, the browser is sent to one port.
+    take_port 18443 || return 1
+    # The page's server must see https to name itself right (its client document): it serves https itself (Nitro's NITRO_SSL_*).
+    export KEPT_TLS_CERT="$(cat "$ODP_DEMO_TLS_DIR/cert.pem")" KEPT_TLS_KEY="$(cat "$ODP_DEMO_TLS_DIR/key.pem")"
+    export KEPT_EDGE_PORT="$taken" KEPT_EDGE_BIND="${ODP_DEMO_EDGE_BIND:-127.0.0.1}"
+    export KEPT_PDS_HOST="pds.$kept_home_slug.odp.test" KEPT_ACCOUNTS_HOST="accounts.$kept_home_slug.odp.test" KEPT_SHEET_DIR="$work/sheet"
+    mkdir -m 755 "$KEPT_SHEET_DIR" && printf '<!doctype html><meta charset=utf-8><title>Start</title><p>The sheet is not made yet.</p>' > "$KEPT_SHEET_DIR/index.html" || return 1
+    local routes='{"pds.'"$kept_home_slug"'.odp.test":{"to":"home:9443","tls":true},"accounts.'"$kept_home_slug"'.odp.test":{"to":"home:9443","tls":true},"mail.odp.test":{"to":"mail:8025"},"start.odp.test":{"static":"/sheet"},"plc.directory":{"to":"plc:3000"}'
+    for instance in "${instances[@]}"; do
+      slug="$(slug_of "$instance")"
+      routes+=",\"$slug.odp.lab\":{\"to\":\"app-$slug.lab:3000\",\"tls\":true},\"api.$slug.odp.test\":{\"to\":\"supabase-$slug.odp.test:${api_ports[$slug]}\"}"
+      node "$root/kept-home.mjs" edge-names "$ODP_DEMO_STATE_DIR/cherry-seed/$slug" || return 1
+    done
+    export KEPT_EDGE_ROUTES="$routes}"
+    local jobs=() slug2
+    for instance in "${instances[@]}"; do
+      slug2="$(slug_of "$instance")"
+      jobs+=("$ODP_DEMO_STATE_DIR/cherry-seed/$slug2:${api_ports[$slug2]}")
+    done
+    export KEPT_EDGE_JOBS="$(node "$root/kept-home.mjs" edge-jobs "${jobs[@]}")" || return 1
+  fi
   mkdir -m 755 "$home_config" &&
     node "$root/kept-home.mjs" partners "$home_config" "${state_dirs[@]}" || return 1
   export KEPT_HOME_PORT="$home_port"
@@ -680,6 +741,14 @@ start_kept_home() {
     kept_home_logs
     return 1
   fi
+  if [[ -n "${KEPT_EDGE_ROUTES:-}" ]]; then
+    echo 'Starting the https edge...'
+    if ! diagnostic="$("${kept_home[@]}" up --detach --wait edge 2>&1)"; then
+      printf '%s\n' "$diagnostic" >&2
+      kept_home_logs
+      return 1
+    fi
+  fi
 }
 
 provision_kept() {
@@ -690,6 +759,12 @@ provision_kept() {
   for index in "${!instances[@]}"; do
     network="$(instance_project "${instances[index]}")_internal"
     check_internal "$network"
+    export "KEPT_INSTANCE_NETWORK_$((index + 1))=$network"
+  done
+  # The shared home always lists three instance networks; with fewer instances the rest are empty ones of its own.
+  for (( index = ${#instances[@]}; index < 3; index++ )); do
+    network="$project-home-spare$index"
+    docker network create --internal --label "com.docker.compose.project=$project-home" "$network" >/dev/null || return 1
     export "KEPT_INSTANCE_NETWORK_$((index + 1))=$network"
   done
   start_kept_home || return "$?"
@@ -710,6 +785,13 @@ provision_kept() {
         return 1
       }
   done
+  if [[ "${ODP_DEMO_SUITE:-}" == chats ]]; then
+    # An app says its own name where a chat or a mail names it (private.brand reads this setting; unset, it says "Cherishly").
+    for instance in "${instances[@]}"; do
+      printf "insert into private.app_settings (key, value) values ('app_name', to_jsonb(%s::text)) on conflict (key) do update set value = excluded.value;\n" "'$(instance_field "$instance" 0)'" |
+        instance_compose "$instance" exec -T db psql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 --quiet >/dev/null || return 1
+    done
+  fi
   on_instances app up --detach --wait --wait-timeout 600 --no-deps functions app
 }
 
@@ -727,8 +809,10 @@ if [[ "$keep" == true ]]; then
   export KEPT_HOME_SLUG="$kept_home_slug" KEPT_HOME_CONFIG_DIR="$home_config"
   export KEPT_HOME_APP_ID="$(slug_of "${instances[0]}")" KEPT_HOME_APP_NAME="${instances[0]%%:*}"
   export KEPT_SAMPLE_DID_TEMPLATE="did:web:demo-NN.pds.$kept_home_slug.odp.test"
-  kept_home=(docker compose --progress quiet --project-name "$project-home" --file "$root/kept-home.yaml")
+  kept_home=(docker compose --progress quiet --project-name "$project-home" --file "$root/kept-home.yaml" "${kept_mail_files[@]}")
   instance_files=(--file "$root/kept-instance.yaml")
+  # The chat proof also has the apps' own logins mail their codes to the lab mail catcher (kept-instance-mail.yaml).
+  if (( ${#kept_mail_files[@]} )); then instance_files+=(--file "$root/kept-instance-mail.yaml"); fi
   for attempt in 1 2 3; do
     rm -rf -- "$ODP_DEMO_STATE_DIR/cherry-seed" "$home_config"
     if provision_kept; then break; else result=$?; fi
@@ -741,11 +825,25 @@ if [[ "$keep" == true ]]; then
     echo 'A selected loopback port was taken during startup. Retrying the kept demo.' >&2
   done
   exec {publication_lock}<&-
-  NODE_EXTRA_CA_CERTS="$ODP_DEMO_TLS_DIR/ca.pem" node "$root/kept-check.mjs" "$ODP_DEMO_STATE_DIR" "$kept_home_slug" "$home_port" || {
+  if [[ -n "${KEPT_EDGE_ROUTES:-}" ]]; then check=(node "$root/chats-edge-check.mjs" "$ODP_DEMO_STATE_DIR" "$KEPT_EDGE_BIND" "$KEPT_EDGE_PORT")
+  else check=(node "$root/kept-check.mjs" "$ODP_DEMO_STATE_DIR" "$kept_home_slug" "$home_port"); fi
+  NODE_EXTRA_CA_CERTS="$ODP_DEMO_TLS_DIR/ca.pem" "${check[@]}" || {
     echo 'The kept demo did not pass its check.' >&2
     kept_home_logs
+    instance_compose "${instances[0]}" logs --tail 60 functions >&2 || true
     exit 1
   }
+  if [[ -n "${KEPT_EDGE_ROUTES:-}" ]]; then
+    # The chat lab is left for a person to try, over a night and over a restart of Docker: every container of it starts again by itself,
+    # and a small file says where its edge is and which key its certificate has (the Windows starter reads it; a restart changes it).
+    docker ps -aq --filter "name=^$project" | xargs -r docker update --restart unless-stopped >/dev/null || true
+    XDG_STATE_HOME="$user_state" NODE_EXTRA_CA_CERTS="$ODP_DEMO_TLS_DIR/ca.pem" node "$root/lab-file.mjs" || echo 'The lab file could not be written.' >&2
+  fi
+  if [[ -n "${KEPT_EDGE_ROUTES:-}" ]]; then
+    for instance in "${instances[@]}"; do printf '"%s": https://%s.odp.lab\n' "${instance%%:*}" "$(slug_of "$instance")"; done
+    echo "  the shared home: https://pds.$kept_home_slug.odp.test"
+    echo "  every address above is answered by one https edge on $KEPT_EDGE_BIND:$KEPT_EDGE_PORT; a browser reaches it with a host mapping (bash demo/chats-run.sh --prepare prints the command)"
+  else
   for instance in "${instances[@]}"; do
     state="$ODP_DEMO_STATE_DIR/cherry-seed/$(slug_of "$instance")"
     address="$(node "$seed/lib.mjs" endpoints "$state" app-url)"
@@ -753,10 +851,13 @@ if [[ "$keep" == true ]]; then
   done
   echo "  the shared home: https://pds.$kept_home_slug.localhost:$home_port"
   echo "  trust once in the browser: $ODP_DEMO_TLS_DIR/ca.pem"
-  echo 'The demo is left running: three apps on one shared home. Open the app addresses above.'
+  fi
+  if (( ${#kept_mail_files[@]} )); then echo "  the sign-in codes the home and the apps mail (read the code here): http://127.0.0.1:$KEPT_MAIL_PORT, in the edge's browser https://mail.odp.test"; fi
+  echo "The demo is left running: $kept_app_count apps on one shared home. Open the app addresses above."
   printf 'Remove everything using the same Docker daemon with: %s\n' "$stop_command"
   kept_ready=true
+  if [[ "$proof_failed" == true ]]; then echo 'The apps are left running to look at, but the chat proof did not pass, so this run fails.' >&2; exit 1; fi
   exit 0
 fi
 echo 'Every instance ran on networks without outbound access and published no port.'
-echo 'Nothing is left running. To open the apps in a browser, run: bash demo/run.sh --keep (remove them with: bash demo/run.sh --stop).'
+echo "Nothing is left running. To open the apps in a browser, run: bash $launcher --keep (remove them with: bash $launcher --stop)."

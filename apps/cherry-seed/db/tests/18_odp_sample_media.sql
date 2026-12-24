@@ -60,7 +60,7 @@ select t.user('00000000-0000-4000-8000-0000000000e1', 'eve@test.invalid', 'Eve',
 select t.as_user('00000000-0000-4000-8000-0000000000e1');
 set local role authenticated;
 select public.finish_wizard('{"kind":"single","me":{"genders":["Woman"]},"partners":[]}',
-  t.light(array['Man'], array['dating'], array['vrchat'], 'Eve in VR'));
+  t.listing(array['Man'], array['dating'], array['vrchat'], 'Eve in VR'));
 reset role;
 
 select t.refused(

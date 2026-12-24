@@ -2,23 +2,33 @@ import { appName } from "@/config/settings";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { blockHousehold, reportHousehold } from "@/lib/cherishly/api";
+import {
+  REPORT_KINDS,
+  REPORT_KIND_LABEL,
+  reportNeedsWords,
+  type ReportKind,
+} from "@/protocol/report-kinds";
 import { useDemo } from "@/state/demo";
 
-// Block and report, from a profile or a conversation. Blocking hides both profiles from each
-// other and closes their chat; a report goes to Cherishly's support, who reads it.
+// Block and report, from a profile, a conversation or a like received. Blocking hides both
+// profiles from each other and closes their chat; a report goes to Cherishly's support, who reads
+// it. After a block the page goes to the chats (from a chat) or to Browse (from a profile), since
+// what was on screen is gone; `afterBlock="stay"` keeps the person where they are (the likes page).
 export function SafetyActions({
   householdId,
   name,
   conversationId,
+  afterBlock,
 }: {
   householdId: string;
   name: string;
   conversationId?: string | undefined;
+  afterBlock?: "/browse" | "/chats" | "stay" | undefined;
 }) {
   const { reload, notify } = useDemo();
   const navigate = useNavigate();
   const [mode, setMode] = useState<"none" | "block" | "report">("none");
-  const [kind, setKind] = useState<"selling" | "other">("other");
+  const [kind, setKind] = useState<ReportKind | null>(null);
   const [reason, setReason] = useState("");
   const [alsoBlock, setAlsoBlock] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -27,7 +37,8 @@ export function SafetyActions({
   const done = async (text: string, left: boolean) => {
     await reload();
     notify(text);
-    if (left) void navigate({ to: conversationId ? "/chats" : "/browse" });
+    const to = afterBlock ?? (conversationId ? "/chats" : "/browse");
+    if (left && to !== "stay") void navigate({ to });
     else setMode("none");
   };
 
@@ -43,7 +54,9 @@ export function SafetyActions({
   const report = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
-    if (kind === "other" && !reason.trim()) return setError("Say in a few words what happened.");
+    if (!kind) return setError("Choose why you are reporting.");
+    if (reportNeedsWords(kind) && !reason.trim())
+      return setError("Say in a few words what happened.");
     setBusy(true);
     const r = await reportHousehold({
       household_id: householdId,
@@ -55,6 +68,7 @@ export function SafetyActions({
     setBusy(false);
     if (!r.ok) return setError(r.error);
     setReason("");
+    setKind(null);
     await done(
       alsoBlock
         ? `Thank you. Support has your report, and ${name} is blocked.`
@@ -85,8 +99,8 @@ export function SafetyActions({
       ) : mode === "block" ? (
         <div className="pl-safety-box">
           <p>
-            Block {name}? You will not see each other in Browse any more, and your chat closes.
-            You can undo it in your account.
+            Block {name}? You will not see each other in Browse any more, and your chat closes. You
+            can undo it in your account.
           </p>
           <div className="pl-row">
             <button
@@ -110,32 +124,29 @@ export function SafetyActions({
         <form className="pl-safety-box" onSubmit={(e) => void report(e)} noValidate>
           <fieldset className="pl-fieldset">
             <legend>Why are you reporting?</legend>
-            <label className="pl-check">
-              <input
-                type="radio"
-                name={`report-kind-${householdId}`}
-                checked={kind === "selling"}
-                onChange={() => setKind("selling")}
-              />
-              <span>Selling something</span>
-            </label>
-            <label className="pl-check">
-              <input
-                type="radio"
-                name={`report-kind-${householdId}`}
-                checked={kind === "other"}
-                onChange={() => setKind("other")}
-              />
-              <span>Something else</span>
-            </label>
+            <div className="pl-report-kinds">
+              {REPORT_KINDS.map((k) => (
+                <label key={k} className="pl-radio">
+                  <input
+                    type="radio"
+                    name={`report-kind-${householdId}`}
+                    value={k}
+                    checked={kind === k}
+                    onChange={() => setKind(k)}
+                  />
+                  <span>{REPORT_KIND_LABEL[k]}</span>
+                </label>
+              ))}
+            </div>
           </fieldset>
           <label htmlFor={`report-${householdId}`}>
-            {kind === "selling" ? "Anything to add? (optional)" : "What happened?"}
+            {kind && !reportNeedsWords(kind) ? "Anything to add? (optional)" : "What happened?"}
           </label>
           <textarea
             id={`report-${householdId}`}
             rows={4}
             maxLength={1000}
+            aria-required={kind === "other"}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
           />

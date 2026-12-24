@@ -10,14 +10,15 @@ begin
   perform t.as_user(u);
   perform public.finish_wizard(jsonb_build_object('kind', 'single', 'partners', '[]'::jsonb,
     'me', jsonb_build_object('genders', array[gender])),
-    t.light(array[meet], array['dating'], array['vrchat'], name || ' in VR'));
+    t.listing(array[meet], array['dating'], array['vrchat'], name || ' in VR'));
   hh := public.my_account() ->> 'household_id';
   delete from private.profile_checks; -- published profiles count as checked: the 30-second window cannot pass inside one transaction
   insert into public.odp_profile_links(household_id, did, profile_uri, listing_uri, author_user_id)
-  values (hh, did, 'at://did:plc:authorityfixture/space/com.opendatingprotocol.datingSpace/main/' ||
+  values (hh, did, 'at:space/did:plc:authorityfixture/com.opendatingprotocol.datingSpace/main/' ||
     did || '/com.opendatingprotocol.profile/self',
-    'at://did:plc:authorityfixture/space/com.opendatingprotocol.datingSpace/main/' ||
+    'at:space/did:plc:authorityfixture/com.opendatingprotocol.datingSpace/main/' ||
     did || '/com.opendatingprotocol.listing/2222222222222', u);
+  delete from private.publish_guards; -- a profile with a gallery waits for its pictures: the 30-second guard cannot pass inside one transaction
   insert into public.odp_member_links(person_id,household_id,member_key)
   values (t.person(u),hh,name || '-member');
   insert into public.odp_managed_accounts(user_id,did,handle,encrypted_secret,sharing_mode,sharing_app_ids)
@@ -28,7 +29,7 @@ $$;
 
 create function t.native_space(did text, marker text) returns text
 language sql immutable as $$
-  select 'at://' || did || '/space/com.opendatingprotocol.intimateSpace/intimate-' || repeat(marker,32)
+  select 'at:space/' || did || '/com.opendatingprotocol.intimateSpace/intimate-' || repeat(marker,32)
 $$;
 
 create function t.commit_intimate(u uuid, did text, marker text, payload jsonb) returns void
@@ -59,7 +60,7 @@ select set_config('t.rdrhh', t.intimate_fixture(current_setting('t.rdruid')::uui
   'dan@intimate.test.invalid', 'Dan', 'Man', 'Woman'), true);
 select set_config('t.owner_pid', t.person(current_setting('t.ownuid')::uuid), true);
 select set_config('t.reader_pid', t.person(current_setting('t.rdruid')::uuid), true);
-select set_config('t.light', (select id from public.lights where household_id = current_setting('t.ownhh')), true);
+select set_config('t.listing', (select id from public.listings where household_id = current_setting('t.ownhh')), true);
 
 -- The legacy row survives until the owner has a read-back native record. It is never indexed or
 -- discoverable by another member. No new private SQL choice can be written through the old RPC.
@@ -83,7 +84,7 @@ select t.refused($$ select public.prepare_intimate_space_settings(current_settin
 
 select t.as_user(current_setting('t.ownuid')::uuid);
 set local role authenticated;
-select t.ok(not (public.street_view()::text like '%intimate_tags%'), 'ordinary state carries no private tag fields');
+select t.ok(not (public.browse_view()::text like '%intimate_tags%'), 'ordinary state carries no private tag fields');
 select t.refused('select * from private.intimate_space_settings', 'permission denied', 'the anchor table is not a client API');
 select t.refused($$ select public.prepare_intimate_space_settings(current_setting('t.ownuid')::uuid) $$,
   'permission denied', 'no client can ask for the raw legacy choices by account ID');
@@ -93,10 +94,10 @@ select set_config('t.akey', public.rotate_assistant_key(), true);
 reset role;
 select t.refused($$ select public.intimate_space_assistant_user(current_setting('t.akey')) $$,
   'not_permitted', 'an assistant key without the profile permission cannot access owner settings');
-select public.set_mandate('{"browse":false,"post_lights":true}');
+select public.set_mandate('{"browse":false,"post_listings":true}');
 select t.refused($$ select public.intimate_space_assistant_user(current_setting('t.akey'),true) $$,
   'not_permitted', 'own private settings permission does not grant access to other people');
-select public.set_mandate('{"browse":true,"post_lights":true}');
+select public.set_mandate('{"browse":true,"post_listings":true}');
 select t.ok(public.intimate_space_assistant_user(current_setting('t.akey'),true) = current_setting('t.ownuid')::uuid,
   'a permitted assistant key resolves only its adult account');
 select t.user(current_setting('t.minimumuid')::uuid,'unconfirmed@intimate.test.invalid','Unconfirmed');
@@ -119,13 +120,13 @@ update private.intimate_space_settings set visibility = 'matches';
 
 select t.as_user(current_setting('t.rdruid')::uuid);
 set local role authenticated;
-select set_config('t.knock', public.send_knock(current_setting('t.light'),
+select set_config('t.like', public.send_like(current_setting('t.listing'),
    'Our chess evenings sound compatible. Would you like a game sometime?') ->> 'id', true);
 reset role;
 select t.ok(not public.authorize_intimate_space_read(current_setting('t.owner'),current_setting('t.reader'),
   'cherishly',current_setting('t.owner_space'),null), 'an unanswered introduction grants no visibility');
 select t.as_user(current_setting('t.ownuid')::uuid);
-select public.answer_knock(current_setting('t.knock'), 'yes');
+select public.answer_like(current_setting('t.like'), 'yes');
 select t.ok(public.authorize_intimate_space_read(current_setting('t.owner'),current_setting('t.reader'),
   'cherishly',current_setting('t.owner_space'),null), 'both consenting individuals can share through Cherishly');
 select t.ok(public.authorize_intimate_space_read(current_setting('t.owner'),current_setting('t.reader'),
@@ -178,10 +179,10 @@ select t.ok(public.find_intimate_space_for_reader(current_setting('t.owner'),cur
 update public.odp_managed_accounts set sharing_mode = 'selected'
 where user_id = current_setting('t.ownuid')::uuid;
 update public.conversations set closed_at = now()
-where knock_id = current_setting('t.knock');
+where like_id = current_setting('t.like');
 select t.ok(public.find_intimate_space_for_reader(current_setting('t.owner'),current_setting('t.reader'),'peer') is null,
   'a closed conversation does not continue match access');
-update public.conversations set closed_at = null where knock_id = current_setting('t.knock');
+update public.conversations set closed_at = null where like_id = current_setting('t.like');
 
 -- Suspend before changing audience or record. A failed write keeps grants off and preserves
 -- old and pending URI anchors for native cleanup, even when its write lease is released.
@@ -238,3 +239,4 @@ select set_config('t.retire',public.suspend_intimate_space_settings(current_sett
 select public.clear_intimate_space_settings(current_setting('t.ownuid')::uuid,current_setting('t.retire')::uuid,
   current_setting('t.owner'),array[t.native_space(current_setting('t.owner'),'e')]);
 select t.ok(public.delete_my_account() ->> 'ok' = 'true', 'completed native retirement permits account deletion');
+

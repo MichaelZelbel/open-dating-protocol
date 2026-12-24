@@ -1,3 +1,4 @@
+import { isValidDid, isValidRecordKey } from "@atproto/syntax";
 import { P256Keypair } from "@atproto/crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { BRAND, type Brand } from "./brand-defaults.ts";
@@ -70,11 +71,25 @@ export class SpaceRequestError extends Error {
   }
 }
 
+export function normalizeConfiguredSpaceUri(uri: string): string {
+  return uri.replace(/^at:\/\/([^/]+)\/space\//, "at:space/$1/");
+}
+
+export function isDatingSpaceUri(uri: string): boolean {
+  const [scheme, authority, type, skey, ...rest] = uri.split("/");
+  return scheme === "at:space" && type === SPACE_TYPE && !rest.length &&
+    !/\s/.test(uri) && isValidDid(authority) && isValidRecordKey(skey);
+}
+
+export function matchesListingTarget(pointer: unknown, expected: string): boolean {
+  return typeof pointer === "string" && normalizeConfiguredSpaceUri(pointer) === expected;
+}
+
 export function ownerSpaceUri(did: string): string {
   if (!/^did:plc:[a-z2-7]{24}$/.test(did) &&
       !/^did:web:[a-zA-Z0-9.-]+(?::[a-zA-Z0-9._-]+)*$/.test(did))
     throw new Error("Unrecognized profile owner identity");
-  return `at://${did}/space/${SPACE_TYPE}/${PROFILE_SPACE_KEY}`;
+  return `at:space/${did}/${SPACE_TYPE}/${PROFILE_SPACE_KEY}`;
 }
 
 export function canonicalPolicy(clientIds = [currentHome().clientId]): NativePolicy {

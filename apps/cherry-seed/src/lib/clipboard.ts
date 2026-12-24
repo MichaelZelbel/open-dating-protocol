@@ -8,3 +8,19 @@ export async function copyText(text: string): Promise<boolean> {
     return false;
   }
 }
+
+// Hands a link to the device's share sheet where there is one, else copies it. Closing the sheet
+// is a choice, not a failure, so it does not fall back to copying.
+export async function shareOrCopy(
+  url: string,
+): Promise<"shared" | "cancelled" | "copied" | "failed"> {
+  if (typeof navigator.share === "function") {
+    try {
+      await navigator.share({ url });
+      return "shared";
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return "cancelled";
+    }
+  }
+  return (await copyText(url)) ? "copied" : "failed";
+}

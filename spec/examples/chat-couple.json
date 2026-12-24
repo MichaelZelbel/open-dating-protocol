@@ -1,0 +1,65 @@
+{
+  "description": "Fictional example. Chat keys and message keys are TIDs; a message has the same key in both copies. A chat of a couple account. Two people of the owner's profile write, told apart by memberKey. Two people of the other side are told apart by a small number, never a name.",
+  "chat": {
+    "rkey": "3jzfcijpj2z2c",
+    "record": {
+      "$type": "com.opendatingprotocol.chat",
+      "createdAt": "2026-12-05T20:00:00Z",
+      "updatedAt": "2026-12-05T20:10:00Z",
+      "app": "Cherishly",
+      "kind": "friends",
+      "mine": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ",
+      "peer": "4e2zhImZKs_SGxK4L9YWkVRUrttGjxhQqIN1UU1cGfE"
+    }
+  },
+  "messages": [
+    {
+      "rkey": "3jzfcijpj2z3g",
+      "record": {
+        "$type": "com.opendatingprotocol.chatMessage",
+        "chat": "3jzfcijpj2z2c",
+        "mine": true,
+        "person": "person-1",
+        "text": "Hello, we are two friends who like board games.",
+        "createdAt": "2026-12-05T20:00:00Z",
+        "via": "person"
+      }
+    },
+    {
+      "rkey": "3jzfcijpj2z3h",
+      "record": {
+        "$type": "com.opendatingprotocol.chatMessage",
+        "chat": "3jzfcijpj2z2c",
+        "mine": false,
+        "speaker": 1,
+        "text": "Nice! We are a couple and we love them too.",
+        "createdAt": "2026-12-05T20:05:00Z",
+        "via": "person"
+      }
+    },
+    {
+      "rkey": "3jzfcijpj2z3i",
+      "record": {
+        "$type": "com.opendatingprotocol.chatMessage",
+        "chat": "3jzfcijpj2z2c",
+        "mine": false,
+        "speaker": 2,
+        "text": "Which games do you play?",
+        "createdAt": "2026-12-05T20:06:00Z",
+        "via": "person"
+      }
+    },
+    {
+      "rkey": "3jzfcijpj2z3j",
+      "record": {
+        "$type": "com.opendatingprotocol.chatMessage",
+        "chat": "3jzfcijpj2z2c",
+        "mine": true,
+        "person": "person-2",
+        "text": "Mostly cooperative ones.",
+        "createdAt": "2026-12-05T20:10:00Z",
+        "via": "person"
+      }
+    }
+  ]
+}

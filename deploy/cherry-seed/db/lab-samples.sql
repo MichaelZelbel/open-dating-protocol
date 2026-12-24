@@ -68,7 +68,7 @@ begin
   insert into public.people(id, household_id, position, name, age, genders, joined, verified)
     values ('p_odp_sample_' || suffix, hh, 0, 'Member', 0, array['Another word']::text[], false, false)
     on conflict (id) do nothing;
-  insert into public.lights(id, household_id, meet, open_to, places, headline, timing, status, posted_via)
+  insert into public.listings(id, household_id, meet, open_to, places, headline, timing, status, posted_via)
     values (light, hh, array['Another word']::text[], array['social']::text[], array['vrchat']::text[],
       'Fictional sample', '{"kind":"open"}'::jsonb, 'off', 'person')
     on conflict (id) do nothing;

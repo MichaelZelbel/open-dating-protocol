@@ -1,9 +1,10 @@
-import type { Household, Light, Person } from "@/protocol/types";
+import type { Household, Listing, Person } from "@/protocol/types";
 import { portableInterests } from "@/protocol/tags";
 import { sha256 } from "@noble/hashes/sha256";
 import { validateDatingRecord, validateListingTarget } from "./schema";
 
-export const SPACE_TYPE = "com.opendatingprotocol.datingSpace";
+import { matchesListingTarget, spaceAddress } from "../space-address";
+
 export const PROFILE_COLLECTION = "com.opendatingprotocol.profile";
 export const LISTING_COLLECTION = "com.opendatingprotocol.listing";
 export const CHERISHLY_CLIENT_URI = "https://cherishly.love";
@@ -32,11 +33,6 @@ export class SpaceError extends Error {
   constructor(public status: number, public code: string, message: string) {
     super(message);
   }
-}
-
-function assertSpace(uri: string): void {
-  if (!/^at:\/\/did:[^/]+\/space\/com\.opendatingprotocol\.datingSpace\/[^/]+$/.test(uri))
-    throw new Error("Invalid Open Dating Protocol Space URI");
 }
 
 function assertDid(did: string): void {
@@ -134,7 +130,7 @@ export function profileRecord(h: Household, previous: RecordValue = {}, memberKe
   return record;
 }
 
-export function listingRecord(l: Light, profileUri: string, previous: RecordValue = {}): RecordValue {
+export function listingRecord(l: Listing, profileUri: string, previous: RecordValue = {}): RecordValue {
   const record: RecordValue = {
     ...previous,
     $type: LISTING_COLLECTION,
@@ -163,13 +159,13 @@ export function listingRecord(l: Light, profileUri: string, previous: RecordValu
 }
 
 export function profileUri(spaceUri: string, did: string): string {
-  assertSpace(spaceUri);
+  spaceAddress(spaceUri);
   assertDid(did);
   return `${spaceUri}/${did}/${PROFILE_COLLECTION}/self`;
 }
 
 export function listingUri(spaceUri: string, did: string, rkey: string): string {
-  assertSpace(spaceUri);
+  spaceAddress(spaceUri);
   assertDid(did);
   if (!/^[234567abcdefghijklmnopqrstuvwxyz]{13}$/.test(rkey)) throw new Error("Invalid listing TID");
   return `${spaceUri}/${did}/${LISTING_COLLECTION}/${rkey}`;
@@ -177,7 +173,7 @@ export function listingUri(spaceUri: string, did: string, rkey: string): string 
 
 export class DatingSpace {
   constructor(public config: SpaceConfig, private request: SpaceTransport) {
-    assertSpace(config.spaceUri);
+    spaceAddress(config.spaceUri);
   }
 
   private async call<T>(method: "GET" | "POST", nsid: string, params?: Record<string, unknown>, body?: BodyInit, mime = "application/json"): Promise<T> {
@@ -239,7 +235,7 @@ export class DatingSpace {
   async getListingEntry(did: string): Promise<{ rkey: string; value: RecordValue } | null> {
     const records = await this.listRecords(did, LISTING_COLLECTION);
     return records.find((item) => item.value["createdBy"] === CHERISHLY_CLIENT_URI &&
-      item.value["profile"] === profileUri(this.config.spaceUri, did) &&
+      matchesListingTarget(item.value["profile"], profileUri(this.config.spaceUri, did)) &&
       /^[234567abcdefghijklmnopqrstuvwxyz]{13}$/.test(item.rkey)) ?? null;
   }
 
@@ -247,7 +243,11 @@ export class DatingSpace {
 
   private async put(did: string, collection: string, record: RecordValue, rkey = "self"): Promise<void> {
     validateDatingRecord(collection, record);
-    if (collection === LISTING_COLLECTION) validateListingTarget(record, profileUri(this.config.spaceUri, did));
+    if (collection === LISTING_COLLECTION) {
+      const profile = profileUri(this.config.spaceUri, did);
+      validateListingTarget(record, profile);
+      record = { ...record, profile };
+    }
     await this.call("POST", "com.atproto.space.putRecord", undefined, JSON.stringify({
       // Standard custom-record path: independent PDS hosts need not compile ODP Lexicons.
       ...this.args(did, collection, rkey), record, validate: false,
@@ -267,9 +267,9 @@ export class DatingSpace {
     return await this.getProfile(did) ?? record;
   }
 
-  async saveListing(did: string, light: Light): Promise<RecordValue> {
+  async saveListing(did: string, listing: Listing): Promise<RecordValue> {
     const existing = await this.getListingEntry(did);
-    const record = listingRecord(light, profileUri(this.config.spaceUri, did), existing?.value ?? {});
+    const record = listingRecord(listing, profileUri(this.config.spaceUri, did), existing?.value ?? {});
     const rkey = existing?.rkey && /^[234567abcdefghijklmnopqrstuvwxyz]{13}$/.test(existing.rkey) ? existing.rkey : newTid();
     await this.put(did, LISTING_COLLECTION, record, rkey);
     return await this.getRecord(did, LISTING_COLLECTION, rkey) ?? record;
@@ -278,7 +278,7 @@ export class DatingSpace {
   async deleteProfile(did: string): Promise<void> {
     for (const item of await this.listRecords(did, LISTING_COLLECTION)) {
       if (item.value["createdBy"] === CHERISHLY_CLIENT_URI &&
-          item.value["profile"] === profileUri(this.config.spaceUri, did))
+          matchesListingTarget(item.value["profile"], profileUri(this.config.spaceUri, did)))
         await this.deleteRecord(did, LISTING_COLLECTION, item.rkey);
     }
     await this.deleteRecord(did, PROFILE_COLLECTION);
@@ -288,7 +288,7 @@ export class DatingSpace {
     const listing = await this.getRecord(did, LISTING_COLLECTION, rkey);
     if (!listing) return;
     if (listing["createdBy"] !== CHERISHLY_CLIENT_URI ||
-        listing["profile"] !== profileUri(this.config.spaceUri, did))
+        !matchesListingTarget(listing["profile"], profileUri(this.config.spaceUri, did)))
       throw new Error("Cannot remove another client's listing");
     await this.deleteRecord(did, LISTING_COLLECTION, rkey);
   }

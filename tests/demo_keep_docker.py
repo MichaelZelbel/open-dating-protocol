@@ -228,7 +228,7 @@ def start_runs(scratch, plans, overlap, runs, *, default=False, second_checkout=
                'CS_APP_PORT': '31001', 'CS_API_PORT': '55001', 'CS_HOME_PORT': '9551',
                'CS_APP_URL': 'http://localhost:31001', 'CS_API_URL': 'http://localhost:55001',
                'CS_HOMES': '{}', 'CS_PROFILE_HOMES': '{}', 'CS_SLUG': 'wrong-instance',
-               **dict.fromkeys(('ANON_KEY', 'CS_APP_ID', 'CS_APP_JWK', 'CS_FEED_TOKEN', 'CS_LAB_MODE',
+               **dict.fromkeys(('ANON_KEY', 'CS_APP_ID', 'CS_APP_JWK', 'CS_CHAT_COPIES_KEY', 'CS_FEED_TOKEN', 'CS_LAB_MODE',
                                 'CS_LOOK', 'CS_MANAGED_KEY', 'CS_NAME', 'CS_WEBHOOK_TOKEN', 'JWT_SECRET',
                                 'POSTGRES_PASSWORD', 'SERVICE_ROLE_KEY'), 'wrong-setting')}
         if default:

@@ -37,12 +37,12 @@ try {
       allowedApps: plan.allowedApps, skippedApps: plan.skippedApps, newHandleLabel: plan.handleLabel,
     }, null, 2))
   } else if (command === 'run' && did) {
-    const result = await takeover(ctx, did, { force: flags.includes('--force'), acceptOldCopy: flags.includes('--accept-old-copy'), log })
+    const result = await takeover(ctx, did, { force: flags.includes('--force'), acceptOldCopy: flags.includes('--accept-old-copy'), skipChats: flags.includes('--skip-chats'), log })
     console.log(JSON.stringify(result, null, 2))
   } else if (command === 'abort' && did) {
     console.log(JSON.stringify(await abortTakeover(ctx, did)))
   } else {
-    console.error('Usage: takeover-cli.mjs list | plan <did> [--force] [--accept-old-copy] | run <did> [--force] [--accept-old-copy] | abort <did>')
+    console.error('Usage: takeover-cli.mjs list | plan <did> [--force] [--accept-old-copy] | run <did> [--force] [--accept-old-copy] [--skip-chats] | abort <did>')
     process.exitCode = 2
   }
 } catch (error) {

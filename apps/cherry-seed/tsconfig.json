@@ -3,6 +3,7 @@
     "src/**/*.ts",
     "src/**/*.tsx",
     "vite.config.ts",
+    "vite.wasm-bytes.ts",
     "vitest.config.ts",
     "eslint.config.js"
   ],

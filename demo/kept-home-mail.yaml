@@ -1,0 +1,25 @@
+# Laid over kept-home.yaml for the chat proof's `--keep` (demo/chats-run.sh --keep): the shared home mails its sign-in codes to
+# a lab mail catcher, which also shows them on a page published on 127.0.0.1 only, so a person trying the apps in a
+# browser can read the code the home "sent". Nothing is delivered anywhere; the page lists invented people's mail only.
+services:
+  pds:
+    environment:
+      PDS_EMAIL_SMTP_URL: smtp://smtp.odp.test:2525/?ignoreTLS=true
+      PDS_EMAIL_FROM_ADDRESS: no-reply@odp.test
+      PDS_SERVICE_NAME: Lab home
+    depends_on:
+      mail: { condition: service_started }
+  mail:
+    image: odp-pds-lab:4766ef1ef622
+    entrypoint: [node, /code/lab-mail.mjs]
+    volumes:
+      - ./lab-mail.mjs:/code/lab-mail.mjs:ro
+    ports:
+      - 127.0.0.1:${KEPT_MAIL_PORT:?Run demo/chats-run.sh}:8025/tcp
+    networks:
+      default:
+        aliases: [smtp.odp.test]
+      edge: {}
+      # the apps' own logins mail their codes here too (kept-instance-mail.yaml)
+      instance-1: { aliases: [smtp.odp.test] }
+      instance-2: { aliases: [smtp.odp.test] }

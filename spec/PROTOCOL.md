@@ -1,4 +1,4 @@
-# Open Dating Protocol: draft 0.4
+# Open Dating Protocol: draft 0.5
 
 Open Dating Protocol defines records that a dating app can read from an adult's AT Protocol account. Cherishly is the first client, but the record types are not Cherishly's database. The Lexicons in `lexicons/com/opendatingprotocol/` are published under the ODP authority DID. The protocol runs on the AT Protocol Spaces public beta (since 1 December 2026), and every Space and Space-record address in this document is in the beta form `at:space/...`. The Spaces PDS used here cannot dynamically validate third-party schemas on write; clients validate locally and the PDS accepts their custom records with `validate:false`. Spaces is a beta with no announced date for leaving it, and a Space's data is protected by access control on the hosts that serve it, not by end-to-end encryption.
 
@@ -35,7 +35,9 @@ and is published as a public Lexicon record.
 
 The account DID and record URI identify the owner and record. The hosting PDS and dating app do not become the owner. A couple or group may be represented by one account, as Cherishly does today. A person's `did` inside `people` is optional. It is a link to an identity, not proof of consent, ownership, or verification. The account holder can edit or delete the group record. A represented person without control of that account cannot independently delete it through AT Protocol. Clients must not claim otherwise, and must provide a way to report or challenge an unwanted representation.
 
-These records are for permissioned Spaces. Do not write them to a public AT Protocol repository or firehose. Exact location, date of birth, identity documents, age-check details, private messages, and contact details are outside this draft. `age` is optional and must be kept current by the writer; `0` or an unknown age is omitted. The Spaces beta's handling of blobs, sharing, revocation, and migration must be tested before real use.
+Chats are portable too, in a separate Space of their own: see "Chats" below. Likes, matches that have no chat, blocks that have no chat, and reports still stay with the app that holds them.
+
+These records are for permissioned Spaces. Do not write them to a public AT Protocol repository or firehose. Exact location, date of birth, identity documents, age-check details, and contact details are outside this draft. Private messages belong only in the chat records below. `age` is optional and must be kept current by the writer; `0` or an unknown age is omitted. The Spaces beta's handling of blobs, sharing, revocation, and migration must be tested before real use.
 
 ## How Cherishly maps today
 
@@ -51,7 +53,8 @@ These records are for permissioned Spaces. Do not write them to a public AT Prot
 | `city`, `radius_km`, `other_vr`, `game`, `headline`, `note`, `boundaries`, `when`, `status` | Corresponding listing fields | `when` becomes `timing`; `on` means visible to permitted readers and `off` means hidden by compliant clients. |
 | `verified`, `last_active`, `joined`, `written_by`, `posted_via`, `last_confirmed_at` | No portable profile field | These are service claims, workflow state, or derived activity. Verification needs a separate issuer-backed design. |
 | `example` | Optional profile and listing `example` boolean | Not a service claim about a person but a statement that there is no person: the record is an operator-owned demonstration. A reader must not present it as a real person or let anyone try to contact it. Absent means an ordinary record; a reader must never infer the flag. |
-| Likes, matches, chats, blocks, reports, assistant permissions | No portable profile field | Apps keep these under their own rules. A future shared feature would need its own record type and access design. |
+| Chats and their messages | `com.opendatingprotocol.chat` and `chatMessage`, in the owner's own chat Space | A chat is portable. See "Chats" below. These are not profile fields. |
+| Likes, matches without a chat, blocks without a chat, reports, assistant permissions | No portable record | Apps keep these under their own rules. A future shared feature would need its own record type and access design. |
 
 `kind` currently uses `single`, `couple`, or `group`. For those values, writers use one, two, or at least two `people` respectively. Cherishly currently supports up to five people; the draft allows more, so Cherishly may decline a larger group without deleting or rewriting its source record. `pictureKind` currently recognizes `photo`, `avatar`, and `game-character`.
 
@@ -117,6 +120,40 @@ the native callback and checks the current match, consent and record anchor
 before granting reads. See the [app integration contract](../docs/CHERISHLY-SPACES.md#private-intimate-tags)
 for protected discovery and the current Cherishly match provider. The draft
 does not define an interoperable way to attest a match formed elsewhere.
+
+## Chats
+
+A person's chats live in that person's own account and move with it. When an app closes, the chats stay.
+
+**Space and records.** Each account has one chat Space of type [`com.opendatingprotocol.chatSpace`](../lexicons/com/opendatingprotocol/chatSpace.json), with the key `chats`. It holds two record types. A [`chat`](../lexicons/com/opendatingprotocol/chat.json) is one chat as the owner sees it, with a random TID as its key. A [`chatMessage`](../lexicons/com/opendatingprotocol/chatMessage.json) is one message of a chat. Its key is a TID that is the same in both people's copies. The chat Space is separate from the dating Space, because a Space can be read whole or not at all: sharing a profile must never share chats. Examples: [ordinary](examples/chat.json), [blocked](examples/chat-blocked.json), [couple](examples/chat-couple.json).
+
+**What a chat holds.** `createdAt`, `updatedAt`, the name of the `app` it began in, a `kind` (`date` or `friends`; readers handle other values), optional `ended`, optional `blocked`, and the owner's private `note`. A chat also holds two values for reconnecting, `mine` and `peer`, described next. A message holds the key of the owner's `chat`, `mine` (true when the owner's side wrote it), `text` (at most 2,000 characters and 8,000 bytes), `createdAt`, and optionally `via` (`person`, `assistant` or `app`). When the owner's side wrote it, `person` may hold the `memberKey` of the person in the owner's own profile who wrote it. When the other side wrote it, `speaker` may hold a small number so that two people of the other side can be told apart without a name.
+
+**Never name the other side.** Neither record type holds the other side's name, DID, handle, picture or link, except inside the text people wrote themselves. An app never edits or searches message text to find these.
+
+**Reconnecting without names.** `mine` is a secret of 32 random bytes written as base64url without padding (43 characters). `peer` is a commitment to the other side: base64url without padding of the SHA-256 of
+
+```text
+"com.opendatingprotocol.chat.v1" + "\n" + {the other side's secret, as its base64url text} + "\n" + {the other side's DID}
+```
+
+`peer` is absent while the other side has no account yet, and is added later; a chat without it cannot reconnect. Without the secret nobody can test DIDs against `peer`, although DIDs can be listed. An app that holds both sides' records, each read from an account that is signed in to that app, joins them only when both commitments fit the two signed-in DIDs. A copied half in a third account therefore fits nothing. Test vector: secret `AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA` (32 zero bytes) and DID `did:plc:aaaaaaaaaaaaaaaaaaaaaaaa` give `Nk51iyR6l0vGIT3RCErgNW4z5145I5UnBmSBIwr4KKM`. The same vector is in [`../tests/chat-commitment-vector.json`](../tests/chat-commitment-vector.json) and checked by `tests/check-space-lexicon.py`.
+
+**Who may read.** The owner, through apps the owner signed in to, and the owner's backup home when one is chosen, under the same kind of policy as the profile. Sharing a profile with an app never shares chats. The operator of a home can technically read a Space it hosts, and there is no end-to-end encryption.
+
+**Writing and showing messages.** An app writes each message to both sides' accounts. It shows as the other side's words only what came from the other side's own account, or was written by them in that app. What stands only in the reader's own copy is shown to that reader alone. A history that nobody confirmed is not proof in a report.
+
+**Not connected.** When the two sides cannot be joined, the app shows the chat to read only, as "Someone from <app>": no name, no identifier, no link and no way to write. It never tells the reader why.
+
+**Block.** The blocker's `mine` is removed and `blocked` is set. `peer` stays, and `own` is written: the commitment to the removed secret and the blocker's own DID, which is what the other side already holds as `peer`. An app that later meets both people keeps them apart when one side's `peer` equals the commitment of the other side, computed from `mine` or, in a blocked chat, given as `own`. One match is enough, so this also works when both blocked each other. `own` stands only in a blocked chat. It keeps people apart and nothing else: an app never connects, or shows anything, because of it. The other side's copy is not touched and the other side is not told. A chat with `blocked` never connects. Unblocking makes a new pair of secrets, and only where both sides are present.
+
+**Ended.** A chat with `ended` on either side does not open by itself in another app; it is there to read. When the same two people start a new chat in that app, the app may show the older one as its history.
+
+**Shared accounts.** The chats of a couple or group account belong to the account. A person who leaves it takes no chat along.
+
+**Imported chats.** A new app may use imported chats only to show them to their owner. It must not use them for matching, advertising, AI training, mail or statistics.
+
+**Deleting.** Deleting one's own account or one's own copy does not delete the other side's copy.
 
 ## Work before a public version
 

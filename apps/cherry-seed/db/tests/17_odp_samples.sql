@@ -15,7 +15,7 @@
 
 create function t.scripted_examples_on_browse() returns bigint
 language sql stable as $$
-  select count(*) from public.lights l
+  select count(*) from public.listings l
   join public.households h on h.id = l.household_id
   where h.example and l.status = 'on'
     and not exists (select 1 from public.odp_sample_sources s where s.household_id = h.id)
@@ -53,9 +53,9 @@ select t.ok((select count(*) from public.odp_sample_sources s
             'each one is demo-01 to demo-10 at pds.opendatingprotocol.com');
 select t.ok((select count(*) from public.odp_profile_links x
              join public.odp_sample_sources s on s.household_id = x.household_id
-             where x.profile_uri = 'at://did:plc:d3dxmnets3bsqzyrkuja6alw/space/com.opendatingprotocol.datingSpace/main/'
+             where x.profile_uri = 'at:space/did:plc:d3dxmnets3bsqzyrkuja6alw/com.opendatingprotocol.datingSpace/main/'
                  || s.did || '/com.opendatingprotocol.profile/self'
-               and x.listing_uri like 'at://did:plc:d3dxmnets3bsqzyrkuja6alw/space/com.opendatingprotocol.datingSpace/main/'
+               and x.listing_uri like 'at:space/did:plc:d3dxmnets3bsqzyrkuja6alw/com.opendatingprotocol.datingSpace/main/'
                  || s.did || '/com.opendatingprotocol.listing/%') = 10,
             'with the normal canonical Space profile and listing URIs');
 select t.ok((select count(*) from public.households h
@@ -71,7 +71,7 @@ select t.refused($q$select public.register_odp_sample(0, '3lzsampleaaaa')$q$,
                  'ordinal from 1 to 10', 'and so is a zeroth');
 select t.refused($q$select public.register_odp_sample(1, 'not a record key')$q$,
                  'record key of its Space listing', 'a made-up listing key is refused');
-select t.refused($q$select public.register_odp_sample(1, '3lzsampleaaaa', 'at://did:plc:aaa/space/com.example.other/main')$q$,
+select t.refused($q$select public.register_odp_sample(1, '3lzsampleaaaa', 'at:space/did:plc:aaa/com.example.other/main')$q$,
                  'canonical dating Space', 'a listing in another Space is refused');
 select t.refused($q$update public.odp_sample_sources set did = 'did:web:someone.example.com' where ordinal = 3$q$,
                  null, 'the allowlist binds each ordinal to exactly one identity');
@@ -84,10 +84,10 @@ select t.refused($q$update public.odp_sample_sources set did = 'did:web:someone.
 -- only; it is rolled back.)
 update public.odp_profile_links set active = false
   where household_id ~ '^hh_odp_sample_[0-9]{2}$';
-update public.lights set status = 'off' where household_id ~ '^hh_odp_sample_[0-9]{2}$';
+update public.listings set status = 'off' where household_id ~ '^hh_odp_sample_[0-9]{2}$';
 
 select t.ok(not private.is_live(l), 'a registered sample is hidden until its Space source reads')
-from public.lights l where l.id = 'li_odp_sample_01';
+from public.listings l where l.id = 'li_odp_sample_01';
 select t.ok(private.odp_sample_ids() = '[]'::jsonb, 'and it is not named as a sample');
 
 -- what supabase/functions/odp-bind writes after reading the profile, its roster and the listing
@@ -97,7 +97,7 @@ update public.households set display_name = 'Fictional ' || right(id, 2), about 
 update public.people set name = 'Sample ' || right(household_id, 2), age = 29,
   genders = array['Woman']::text[]
   where household_id ~ '^hh_odp_sample_[0-9]{2}$';
-update public.lights set headline = 'A fictional sample profile', note = 'Made up for Cherishly.',
+update public.listings set headline = 'A fictional sample profile', note = 'Made up for Cherishly.',
   meet = array['Man']::text[], open_to = array['dating']::text[], places = array['vrchat']::text[],
   status = 'on', last_confirmed_at = now()
   where household_id ~ '^hh_odp_sample_[0-9]{2}$';
@@ -105,14 +105,14 @@ update public.odp_profile_links set active = true, last_seen_at = now()
   where household_id ~ '^hh_odp_sample_[0-9]{2}$';
 -- sample 10 is written so it fits the member below, which is how a like can reach the insert at all
 update public.people set genders = array['Man']::text[] where household_id = 'hh_odp_sample_10';
-update public.lights set meet = array['Woman']::text[] where household_id = 'hh_odp_sample_10';
+update public.listings set meet = array['Woman']::text[] where household_id = 'hh_odp_sample_10';
 
 select t.ok(jsonb_array_length(private.odp_sample_ids()) = 10, 'all ten read as samples');
 select t.ok(private.odp_sample_ids() -> 0 = '"hh_odp_sample_01"'::jsonb
             and private.odp_sample_ids() -> 9 = '"hh_odp_sample_10"'::jsonb,
             'in the operator''s order');
 select t.ok(private.is_live(l), 'a projected sample is live')
-from public.lights l where l.id = 'li_odp_sample_01';
+from public.listings l where l.id = 'li_odp_sample_01';
 
 -- ---------------------------------------------------------------------------------------------
 -- a visitor sees the samples, and only the samples
@@ -122,19 +122,19 @@ set local role anon;
 select t.ok((select count(*) from public.households) = 10, 'a visitor reads the ten samples');
 select t.ok(not exists (select 1 from public.households where id = 'hh_kit'),
             'and none of the retired scripted examples');
-select t.ok(jsonb_array_length(public.street_view() -> 'odp_sample_ids') = 10,
-            'street_view names which profiles are samples');
-select t.ok((select count(*) from jsonb_array_elements(public.street_view() -> 'state' -> 'lights')) = 10,
+select t.ok(jsonb_array_length(public.browse_view() -> 'odp_sample_ids') = 10,
+            'browse_view names which profiles are samples');
+select t.ok((select count(*) from jsonb_array_elements(public.browse_view() -> 'state' -> 'listings')) = 10,
             'ten listings in Browse, nothing else');
-select t.ok(not exists (select 1 from jsonb_array_elements(public.street_view() -> 'state' -> 'households') h
+select t.ok(not exists (select 1 from jsonb_array_elements(public.browse_view() -> 'state' -> 'households') h
                         where (h ->> 'verified')::boolean),
             'no sample claims to be verified');
-select t.ok(not exists (select 1 from jsonb_array_elements(public.street_view() -> 'state' -> 'households') h
+select t.ok(not exists (select 1 from jsonb_array_elements(public.browse_view() -> 'state' -> 'households') h
                         where coalesce(h ->> 'picture', '') <> ''),
             'and Cherishly holds no picture of its own for one');
-select t.ok((select count(*) from jsonb_array_elements(public.street_view() -> 'state' -> 'lights') l
+select t.ok((select count(*) from jsonb_array_elements(public.browse_view() -> 'state' -> 'listings') l
              where l -> 'when' ->> 'kind' = 'now') = 0, 'none of them says it is on now');
-select t.refused($q$select public.send_knock('li_odp_sample_10', 'Your sample profile sounds like a lovely evening, hello!')$q$,
+select t.refused($q$select public.send_like('li_odp_sample_10', 'Your sample profile sounds like a lovely evening, hello!')$q$,
                  null, 'a signed-out visitor cannot like anything, a sample included');
 reset role;
 
@@ -145,32 +145,32 @@ select t.user('00000000-0000-4000-8000-0000000000f1', 'fay@test.invalid', 'Fay',
 select t.as_user('00000000-0000-4000-8000-0000000000f1');
 set local role authenticated;
 select public.finish_wizard('{"kind":"single","me":{"genders":["Woman"]},"partners":[]}',
-  t.light(array['Man'], array['dating'], array['vrchat'], 'Fay in VR'));
+  t.listing(array['Man'], array['dating'], array['vrchat'], 'Fay in VR'));
 reset role;
 delete from private.profile_checks; -- published profiles count as checked: the 30-second window cannot pass inside one transaction
 set local role authenticated;
-select t.ok(jsonb_array_length(public.street_view() -> 'odp_sample_ids') = 10,
+select t.ok(jsonb_array_length(public.browse_view() -> 'odp_sample_ids') = 10,
             'a member is told which profiles are samples too');
-select t.ok(exists (select 1 from jsonb_array_elements(public.street_view() -> 'state' -> 'lights') l
+select t.ok(exists (select 1 from jsonb_array_elements(public.browse_view() -> 'state' -> 'listings') l
                     where l ->> 'id' = 'li_odp_sample_01'),
             'and a sample that does not fit her at all is still in Browse');
-select t.refused($q$select public.send_knock('li_odp_sample_10', 'Your sample profile sounds like a lovely evening, hello!')$q$,
-                 'cannot receive likes',
+select t.refused($q$select public.send_like('li_odp_sample_10', 'Your sample profile sounds like a lovely evening, hello!')$q$,
+                 'sample_profile',
                  'a like that passes every other rule is still refused by the sample itself');
-select t.ok(not exists (select 1 from public.knocks), 'so no like to a sample is ever recorded');
+select t.ok(not exists (select 1 from public.likes), 'so no like to a sample is ever recorded');
 reset role;
 
 -- forged rows, past every function: the database itself refuses them
-select t.refused($q$insert into public.knocks (id, light_id, from_household_id, to_household_id, reason, sent_via)
+select t.refused($q$insert into public.likes (id, listing_id, from_household_id, to_household_id, reason, sent_via)
                    values ('kn_t_sample', 'li_odp_sample_01', 'hh_odp_sample_02', 'hh_odp_sample_01',
                            'Twenty characters at the very least here.', 'person')$q$,
-                 'cannot receive likes', 'a forged like row to a sample is refused');
+                 'sample_profile', 'a forged like row to a sample is refused');
 select t.refused($q$insert into public.conversations (id, household_a, household_b)
                    values ('c_t_sample', 'hh_odp_sample_01', 'hh_odp_sample_02')$q$,
-                 'cannot hold a chat', 'a forged chat with a sample is refused');
+                 'sample_profile', 'a forged chat with a sample is refused');
 select t.refused($q$insert into public.messages (id, conversation_id, household_id, via, body)
                    values ('m_t_sample', 'c_t_nothing', 'hh_odp_sample_01', 'person', 'Hello?')$q$,
-                 'cannot receive messages', 'a forged message to a sample is refused');
+                 'sample_profile', 'a forged message to a sample is refused');
 
 -- ---------------------------------------------------------------------------------------------
 -- purge: pulled from the allowlist, unreadable at the source, or pointed at another identity
@@ -181,11 +181,11 @@ select t.ok(jsonb_array_length(private.odp_sample_ids()) = 9, 'and is no longer 
 select t.ok(not private.is_live(l) and l.status = 'off' and l.headline = 'Removed profile'
             and l.note = '' and cardinality(l.open_to) = 0,
             'pulling it purges the copied listing')
-from public.lights l where l.id = 'li_odp_sample_05';
+from public.listings l where l.id = 'li_odp_sample_05';
 select t.ok(h.display_name = 'Removed profile' and h.about = '' and h.picture = '',
             'and the copied profile view')
 from public.households h where h.id = 'hh_odp_sample_05';
-select t.ok(exists (select 1 from public.lights where id = 'li_odp_sample_05')
+select t.ok(exists (select 1 from public.listings where id = 'li_odp_sample_05')
             and exists (select 1 from public.households where id = 'hh_odp_sample_05'),
             'while the stable ids stay, as for a departed member');
 select t.refused($q$select public.retire_odp_sample(5)$q$, 'No fictional sample',
@@ -196,7 +196,7 @@ select t.ok(jsonb_array_length(private.odp_sample_ids()) = 8,
             'a sample whose Space source stops reading is hidden, like a member''s');
 update public.households set display_name = 'Fictional 06 again', about = 'Read again from its Space.'
   where id = 'hh_odp_sample_06';
-update public.lights set headline = 'A fictional sample profile', meet = array['Man']::text[],
+update public.listings set headline = 'A fictional sample profile', meet = array['Man']::text[],
   open_to = array['dating']::text[], places = array['vrchat']::text[], status = 'on'
   where id = 'li_odp_sample_06';
 update public.odp_profile_links set active = true where household_id = 'hh_odp_sample_06';
@@ -205,10 +205,10 @@ select t.ok(jsonb_array_length(private.odp_sample_ids()) = 9,
 
 update public.odp_profile_links set
   did = 'did:web:someone.example.com',
-  profile_uri = 'at://did:plc:d3dxmnets3bsqzyrkuja6alw/space/com.opendatingprotocol.datingSpace/main/did:web:someone.example.com/com.opendatingprotocol.profile/self',
-  listing_uri = 'at://did:plc:d3dxmnets3bsqzyrkuja6alw/space/com.opendatingprotocol.datingSpace/main/did:web:someone.example.com/com.opendatingprotocol.listing/3lzsamplegaaa'
+  profile_uri = 'at:space/did:plc:d3dxmnets3bsqzyrkuja6alw/com.opendatingprotocol.datingSpace/main/did:web:someone.example.com/com.opendatingprotocol.profile/self',
+  listing_uri = 'at:space/did:plc:d3dxmnets3bsqzyrkuja6alw/com.opendatingprotocol.datingSpace/main/did:web:someone.example.com/com.opendatingprotocol.listing/3lzsamplegaaa'
   where household_id = 'hh_odp_sample_07';
 select t.ok(jsonb_array_length(private.odp_sample_ids()) = 8,
             'a link pointed at another identity is not that sample any more');
 select t.ok(not private.is_live(l), 'so its listing leaves Browse at once')
-from public.lights l where l.id = 'li_odp_sample_07';
+from public.listings l where l.id = 'li_odp_sample_07';

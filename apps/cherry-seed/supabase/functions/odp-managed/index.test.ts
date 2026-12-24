@@ -1,12 +1,20 @@
 import { assertEquals } from "jsr:@std/assert";
-import { accountRetry, handle, homeSharingMode } from "./index.ts";
+import { accountRetry, downloadToken, handle, homeSharingMode, tokenUser } from "./index.ts";
 import { currentHome, ownerSpaceUri } from "../_shared/owner-spaces.ts";
+import { EXPORT_LIMIT, RECENT_SIGN_IN } from "./recovery-export.ts";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const DID = "did:plc:abcdefghijklmnopqrstuvwx";
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
   status, headers: { "content-type": "application/json" },
 });
+const b64url = (value: unknown) =>
+  btoa(JSON.stringify(value)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+const SESSION_ID = "0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9";
+/** A Cherishly session token whose session signed in `minutesAgo` minutes ago (Supabase's amr claim). */
+const sessionToken = (minutesAgo: number) => `${b64url({ alg: "ES256" })}.${b64url({
+  sub: ID, session_id: SESSION_ID, amr: [{ method: "otp", timestamp: Math.floor((Date.now() - minutesAgo * 60_000) / 1000) }],
+})}.fixture-signature`;
 
 Deno.test("Cherishly sign-in prepares one portable identity and recovers after a database timeout", async () => {
   const previousFetch = globalThis.fetch;
@@ -22,6 +30,7 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
   let created = 0;
   let admitted = 0;
   let cleared = 0;
+  let chatSpaces = 1;
   let withdrawn = 0;
   let createdEmail = "";
   let linkedHousehold = false;
@@ -37,6 +46,11 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
   let sharingLocked = false;
   let nativeProfileExists = true;
   let inactivated = 0;
+  let exportAllowed = true;
+  let sessionFails = false;
+  const exportAsks: unknown[] = [];
+  const exportFinishes: unknown[] = [];
+  const exportRefusals: unknown[] = [];
   globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     const method = init?.method ?? (input instanceof Request ? input.method : "GET");
@@ -50,7 +64,21 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
           url.pathname === "/rest/v1/rpc/release_intimate_space_write") return json(null);
       if (url.pathname === "/rest/v1/rpc/claim_odp_owner_migration") return json(sharingLocked ? null : "claim-1");
       if (url.pathname === "/rest/v1/rpc/finish_odp_owner_migration") return json(null);
+      if (url.pathname === "/rest/v1/rpc/hold_chat_copies") return json(true);
       if (url.pathname === "/rest/v1/rpc/inactivate_odp_profile") { inactivated++; return json(null); }
+      if (url.pathname === "/rest/v1/rpc/claim_recovery_export") {
+        exportAsks.push(JSON.parse(String(init?.body)));
+        return json(exportAllowed ? 40 + exportAsks.length : null);
+      }
+      if (url.pathname === "/rest/v1/rpc/finish_recovery_export") {
+        const finish = JSON.parse(String(init?.body));
+        exportFinishes.push(finish);
+        return json(finish.p_given === true);
+      }
+      if (url.pathname === "/rest/v1/rpc/log_recovery_export_refusal") {
+        exportRefusals.push(JSON.parse(String(init?.body)));
+        return json(null);
+      }
       if (url.pathname === "/auth/v1/user") return json({ id: ID, email: "member@example.invalid",
         email_confirmed_at: "2026-11-16T00:00:00Z" });
       if (url.pathname === "/rest/v1/accounts") return json({ person_id: "person-1", age: 30,
@@ -65,6 +93,7 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
       }
       if (url.pathname === "/rest/v1/odp_profile_links") return json({ household_id: "household-1", did: DID, author_user_id: ID,
         space_uri: currentOwned ? ownerSpaceUri(DID) : null });
+      if (url.pathname === "/rest/v1/odp_connected_accounts") return json([]);
       if (url.pathname === "/rest/v1/odp_managed_accounts") {
         if (method === "GET") return json(row);
         if (method === "POST") {
@@ -94,6 +123,7 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
         created++; return json({ did: DID });
       }
       if (url.pathname.endsWith("createSession")) {
+        if (sessionFails) return json({ error: "InternalServerError" }, 500);
         observedIdentifier = JSON.parse(String(init?.body)).identifier;
         return created
         ? json({ did: DID, accessJwt: "short-lived-pds-token" })
@@ -115,6 +145,11 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
       if (url.pathname.endsWith("listRecords")) return json({ records: [] });
       if (url.pathname.endsWith("deleteRecord")) { nativeProfileExists = false; return json({ ok: true }); }
       if (url.pathname.endsWith("clearRecords")) { cleared++; return json({ ok: true }); }
+      if (url.pathname.endsWith("deleteSpace")) {
+        assertEquals(JSON.parse(String(init?.body)), { space: `at:space/${DID}/com.opendatingprotocol.chatSpace/chats` });
+        chatSpaces--; return json({});
+      }
+      if (url.pathname.endsWith("updateEmail")) return json({});
     }
     throw new Error(`Unexpected request: ${method} ${url}`);
   };
@@ -179,13 +214,42 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
     assertEquals(nativeProfileExists, false);
     assertEquals(inactivated, 1);
     assertEquals((await handle(request("set-profile-sharing", { mode: "all", appIds: [] }))).status, 409);
-    const exported = await handle(new Request("https://supabase.test/functions/v1/odp-managed", {
-      method: "POST", headers: { authorization: "Bearer cherishly-session" }, body: JSON.stringify({ operation: "export" }),
+    const exportWith = (token: string) => handle(new Request("https://supabase.test/functions/v1/odp-managed", {
+      method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ operation: "export" }),
     }));
+    // a valid session is not enough: the recovery file needs a sign-in from the last ten minutes
+    for (const token of ["cherishly-session", sessionToken(11), sessionToken(24 * 60)]) {
+      const refused = await exportWith(token);
+      assertEquals(refused.status, 403);
+      assertEquals(await refused.json(), { code: "recent_sign_in", error: RECENT_SIGN_IN });
+    }
+    assertEquals(exportAsks, [], "a stale session is refused before anything is counted");
+    // ...but every such ask is logged as refused, with its reason: that is what a stolen session asks
+    assertEquals(exportRefusals, [
+      { p_user_id: ID, p_session_id: null, p_reason: "sign_in_too_old" },
+      { p_user_id: ID, p_session_id: SESSION_ID, p_reason: "sign_in_too_old" },
+      { p_user_id: ID, p_session_id: SESSION_ID, p_reason: "sign_in_too_old" },
+    ]);
+    const exported = await exportWith(sessionToken(2));
     assertEquals(exported.status, 200);
     const recovery = await exported.json();
     assertEquals(recovery.did, DID);
     assertEquals(typeof recovery.recoveryKey, "string");
+    assertEquals(exportAsks, [{ p_user_id: ID, p_session_id: SESSION_ID }]);
+    assertEquals(exportFinishes, [{ p_ask_id: 41, p_given: true }], "counted as given once it was handed out");
+    // when the identity cannot be opened, the ask is logged as failed and uses up none of the three
+    sessionFails = true;
+    const failed = await exportWith(sessionToken(2));
+    assertEquals(failed.status, 503);
+    assertEquals(exportFinishes.at(-1), { p_ask_id: 42, p_given: false });
+    sessionFails = false;
+    // the fourth in a day is refused, and hands out nothing
+    exportAllowed = false;
+    const limited = await exportWith(sessionToken(2));
+    assertEquals(limited.status, 429);
+    assertEquals(await limited.json(), { code: "export_limit", error: EXPORT_LIMIT });
+    assertEquals(exportFinishes.length, 2, "a refused ask is not finished");
+    exportAllowed = true;
     const settings = await (await handle(request("home-settings"))).json();
     assertEquals(settings.primary.id, "open-dating");
     assertEquals(settings.backup, { enabled: false, home: null, active: false, lastCopiedAt: null });
@@ -197,6 +261,7 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
     }));
     assertEquals(retired.status, 200);
     assertEquals(cleared, 2);
+    assertEquals(chatSpaces, 0);
     assertEquals(withdrawn, 1);
     assertEquals(typeof (row as Record<string, unknown> | null)?.["encrypted_secret"], "string");
     assertEquals(JSON.stringify(row).includes("short-lived-pds-token"), false);
@@ -320,5 +385,32 @@ Deno.test("the home is sent a mode it accepts: cherishly-only only for the app c
     assertEquals(homeSharingMode("selected"), "selected");
   } finally {
     if (old === undefined) Deno.env.delete("ODP_APP_ID"); else Deno.env.set("ODP_APP_ID", old);
+  }
+});
+
+Deno.test("a download address is signed with its own key, never with the encryption key itself", async () => {
+  const name = "ODP_MANAGED_ENCRYPTION_KEY";
+  const saved = Deno.env.get(name);
+  const raw = new Uint8Array(32).fill(7);
+  Deno.env.set(name, btoa(String.fromCharCode(...raw)));
+  try {
+    const now = Date.now();
+    const token = await downloadToken(ID, now);
+    assertEquals(await tokenUser(token, now), ID);
+    // it lives five minutes
+    assertEquals(await tokenUser(token, now + 5 * 60_000 + 1), null);
+    // an address signed the old way, with the encryption key as the HMAC key, no longer opens
+    const payload = new TextEncoder().encode(JSON.stringify({ u: ID, e: now + 60_000, n: "old" }));
+    const hmac = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", hmac, payload));
+    const bytes = (value: Uint8Array) =>
+      btoa(String.fromCharCode(...value)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    assertEquals(await tokenUser(`${bytes(payload)}.${bytes(sig)}`, now), null);
+    // and a tampered one does not either
+    const [body, signature] = token.split(".");
+    assertEquals(await tokenUser(`${body}x.${signature}`, now), null);
+  } finally {
+    if (saved === undefined) Deno.env.delete(name);
+    else Deno.env.set(name, saved);
   }
 });

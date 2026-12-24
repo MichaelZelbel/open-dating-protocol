@@ -1,5 +1,5 @@
 import { BRAND, type Brand } from "./brand-defaults.ts";
-import { clientIdAt, ownAppId, publicEndpoints, type HomeEndpoints } from "./owner-spaces.ts";
+import { clientIdAt, isDatingSpaceUri, normalizeConfiguredSpaceUri, ownAppId, publicEndpoints, type HomeEndpoints } from "./owner-spaces.ts";
 
 /** One place a member's profile can be kept. Members never see these fields; they see `name`. */
 export type Home = {
@@ -30,7 +30,6 @@ const PUBLIC_HOME_ID = "open-dating";
 
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const HOST = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/;
-const SPACE = /^at:\/\/did:[a-z0-9]+:[^/\s]+\/space\/com\.opendatingprotocol\.datingSpace\/[^/\s]+$/;
 
 function origin(label: string, value: unknown): string {
   if (typeof value !== "string") throw new Error(`${label} needs its address`);
@@ -53,8 +52,9 @@ function parseHome(value: unknown, brand: Brand): Home {
   // A home other than the public one has its own account service, admission Space and app key.
   const accounts = item.accountsUrl === undefined && fallback ? fallback.accounts
     : origin(`Home ${item.id} account service`, item.accountsUrl);
-  const sharedSpace = item.spaceUri === undefined && fallback ? fallback.sharedSpace : item.spaceUri;
-  if (typeof sharedSpace !== "string" || !SPACE.test(sharedSpace)) throw new Error(`Home ${item.id} needs its admission Space`);
+  const configuredSpace = item.spaceUri === undefined && fallback ? fallback.sharedSpace : item.spaceUri;
+  const sharedSpace = typeof configuredSpace === "string" ? normalizeConfiguredSpaceUri(configuredSpace) : "";
+  if (!isDatingSpaceUri(sharedSpace)) throw new Error(`Home ${item.id} needs its admission Space`);
   // The app is registered under one id everywhere: sharing and intimate settings name that id.
   const appId = ownAppId();
   if (item.appId !== undefined && item.appId !== appId) throw new Error(`Home ${item.id}: the app id must be "${appId}"`);

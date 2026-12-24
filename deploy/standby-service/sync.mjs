@@ -2,8 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { asPlcLookup, assertPublicHttps, blobMatchesCid, contentDigest, jfetch, nextPrimaryDownSince } from './common.mjs'
 import { kemKey, pdsEndpoint, plcDocument } from './plc.mjs'
-import { clientMetadataUrl, openReader, ownerSpace } from './space-read.mjs'
-import { readCopy, writeCopy } from './store.mjs'
+import { chatSpace, clientMetadataUrl, openReader, ownerSpace } from './space-read.mjs'
+import { readChats, readCopy, removeChats, writeChats, writeCopy } from './store.mjs'
 
 const MAX_BLOB_BYTES = 64 * 1024 * 1024
 const MAX_REPO_BYTES = 64 * 1024 * 1024
@@ -11,6 +11,11 @@ const MAX_RECORDS = 2000
 const MAX_BLOBS = 100
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024
 const MAX_RECORD_BYTES = 16 * 1024 * 1024
+// A chat Space grows with every message: tens of thousands of records, paged 100 at a time, and well beyond the
+// profile's limits. Past these the copy fails visibly (state `failed`) instead of being cut short.
+const MAX_CHAT_RECORDS = 50000
+const MAX_CHAT_PAGES = 2000
+const MAX_CHAT_BYTES = 192 * 1024 * 1024
 
 
 // The copy also holds the member's public repository (repo.car), so an unchanged Space revision alone does not
@@ -51,7 +56,86 @@ export function syncEnrollment(ctx, enrollment, { force = false, allowPending = 
   return withLock(enrollment.did, () => syncLocked(ctx, enrollment.did, { force, allowPending, activate }))
 }
 
-async function syncLocked(ctx, did, { force, allowPending, activate }) {
+// The profile copy first, exactly as before; the chat copy after it. A failing chat copy never fails or delays the
+// profile copy: it is recorded in the chat_* columns and shown in the status.
+async function syncLocked(ctx, did, options) {
+  const found = {}
+  let result
+  try { result = await syncProfileLocked(ctx, did, options, found) } catch (error) {
+    // A profile-only fault must not leave the chat status looking current: the chat copy is still tried.
+    if (found.doc && !options.activate) await syncChatsLocked(ctx, did, { ...found, force: options.force }).catch(() => {})
+    throw error
+  }
+  if (result?.skipped || !found.doc) return result
+  const chats = await syncChatsLocked(ctx, did, { ...found, force: options.force })
+  return { ...result, chats }
+}
+
+// Copy the member's chat Space when this backup is allowed to read it. The copy is replaced only by a complete read
+// of one revision: the Space's revision is read before and after the records, and a Space that changed meanwhile is
+// read again (three tries) rather than copied half-way. Records are copied exactly as the home holds them. Nothing
+// from a record is ever written to a log, an error or a status; messages here name counts and limits only.
+export async function syncChatsLocked(ctx, did, { doc, pds, force }) {
+  const { config, store } = ctx
+  const e = store.get(did)
+  if (!e || e.status !== 'active') return { skipped: true }
+  const now = Date.now()
+  const dir = store.dir(did)
+  const guard = !config.allowLocal
+  const had = e.chat_state === 'ok'
+  const fail = message => {
+    store.update(did, { chat_state: 'failed', chat_checked_at: now, chat_error: message.slice(0, 200) })
+    return { state: 'failed' }
+  }
+  try {
+    const reader = await openReader({
+      pds, did, space: chatSpace(did), key: config.attestationKey, clientId: clientMetadataUrl(config.accountsOrigin), kem: kemKey(doc), guard,
+    }).catch(error => {
+      if (error.code !== 'NotAllowedReader') throw error
+      return null
+    })
+    if (!reader) {
+      // Either the member has no chat Space, or this backup is not named in its policy: the home answers both the same.
+      if (had) return fail('This backup can no longer read the chat Space; the last complete copy is kept')
+      removeChats(dir)
+      store.update(did, { chat_state: 'none', chat_rev: null, chat_records: 0, chat_digest: null, chat_checked_at: now, chat_error: null })
+      return { state: 'none' }
+    }
+    const readRev = async () => { try { return (await reader.commit()).commit?.rev ?? null } catch (error) { if (error.status === 403) throw error; return null } }
+    let rev = await readRev()
+    if (!force && had && rev && rev === e.chat_rev && readChats(dir)) {
+      store.update(did, { chat_checked_at: now, chat_error: null })
+      return { state: 'ok', changed: false }
+    }
+    let records, after
+    for (let attempt = 1; ; attempt += 1) {
+      records = (await reader.records(MAX_CHAT_RECORDS, { maxPages: MAX_CHAT_PAGES })).map(({ collection, rkey, value }) => ({ collection, rkey, value }))
+      after = await readRev()
+      // A host that gives no revision cannot prove the read was whole; the profile copy takes the same risk, the chat copy does not.
+      if (!rev || !after) throw new Error('The home gave no revision for the chat Space, so a complete copy cannot be confirmed')
+      if (after === rev) break
+      if (attempt === 3) throw new Error('The chat Space kept changing while it was copied; will try again')
+      rev = after
+    }
+    if (Buffer.byteLength(JSON.stringify(records)) > MAX_CHAT_BYTES) throw new Error('The chat Space exceeds the standby size limit')
+    let spaceStar = null
+    try {
+      const archive = await reader.archive(MAX_RECORD_BYTES * 4)
+      if ((await readRev()) === rev) spaceStar = archive.bytes
+    } catch { /* optional, like the profile's archive */ }
+    const digest = contentDigest(records)
+    const manifest = { did, space: chatSpace(did), rev, syncedAt: now, digest, count: records.length }
+    const current = store.get(did)
+    if (!current || current.status !== 'active') return { skipped: true }
+    writeChats(dir, { records, spaceStar, manifest })
+    store.update(did, { chat_state: 'ok', chat_rev: rev, chat_records: records.length, chat_digest: digest, chat_synced_at: now, chat_checked_at: now, chat_error: null })
+    return { state: 'ok', changed: true, records: records.length }
+  } catch (error) {
+    return fail(`Chat copy failed: ${String(error.message).slice(0, 150)}`)
+  }
+}
+
+async function syncProfileLocked(ctx, did, { force, allowPending, activate }, found = {}) {
   const { config, store } = ctx
   const e = store.get(did)
   if (!e || !(e.status === 'active' || (allowPending && e.status === 'pending'))) return { skipped: 'not syncing this enrollment' }
@@ -62,6 +146,7 @@ async function syncLocked(ctx, did, { force, allowPending, activate }) {
     const endpoint = pdsEndpoint(doc)
     if (new URL(endpoint).origin === new URL(config.publicPds).origin) return { skipped: 'identity already points at this home' }
     const pds = await assertPublicHttps(endpoint, config.allowLocal)
+    Object.assign(found, { doc, pds })
     const reader = await openReader({
       pds, did, space: ownerSpace(did), key: config.attestationKey, clientId: clientMetadataUrl(config.accountsOrigin), kem: kemKey(doc), guard,
     })

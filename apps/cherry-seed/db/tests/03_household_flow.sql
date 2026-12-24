@@ -1,6 +1,6 @@
 -- The whole walk between two real households, checked where it matters: in the database.
 -- Anna (single) and Ben's couple with Bea (Ben runs the account; Bea may join with her own login
--- later). A light is on the street once written; a knock waits for the household it was sent to;
+-- later). A listing is on the browse once written; a like waits for the household it was sent to;
 -- its yes opens the door and one chat for both households. Eve is an outsider who must never read
 -- any of it.
 
@@ -14,18 +14,18 @@ select t.as_user('00000000-0000-4000-8000-0000000000a1');
 set local role authenticated;
 select public.finish_wizard(
   '{"kind":"single","me":{"gender":"woman"},"partners":[]}',
-  t.light(array['couples'], array['talk_flirt', 'meet_couple'], array['vrchat'], 'VR evenings'));
+  t.listing(array['couples'], array['talk_flirt', 'meet_couple'], array['vrchat'], 'VR evenings'));
 select set_config('t.ahh', public.my_account() ->> 'household_id', false);
 reset role;
 
--- Ben: a couple with Bea, filled in by Ben; the light is on the street at once
+-- Ben: a couple with Bea, filled in by Ben; the listing is on the browse at once
 select t.as_user('00000000-0000-4000-8000-0000000000b1');
 set local role authenticated;
 select public.finish_wizard(
   '{"kind":"couple","me":{"gender":"man"},"partners":[{"name":"Bea","gender":"woman","age":33}]}',
-  t.light(array['women'], array['social', 'invite_single'], array['vrchat'], 'A couple in VR'));
+  t.listing(array['women'], array['social', 'invite_single'], array['vrchat'], 'A couple in VR'));
 select set_config('t.bhh', public.my_account() ->> 'household_id', false);
-select set_config('t.bl', (select id from public.lights where headline = 'A couple in VR'
+select set_config('t.bl', (select id from public.listings where headline = 'A couple in VR'
   and household_id = current_setting('t.bhh')), false);
 select t.ok((select age from public.people where name = 'Bea' and household_id = current_setting('t.bhh')) = 33,
             'Ben fills in Bea''s age');
@@ -36,60 +36,60 @@ delete from private.profile_checks; -- published profiles count as checked: the 
 
 select t.as_user('00000000-0000-4000-8000-0000000000a1');
 set local role authenticated;
-select t.ok(exists (select 1 from public.lights where id = current_setting('t.bl')),
-            'a couple''s light is on the street as soon as one of them writes it');
-select public.send_knock(current_setting('t.bl'), 'Your VR evenings sound lovely, may I join you two?');
-select set_config('t.k', (select id from public.knocks order by created_at desc limit 1), false);
-select t.ok((select status from public.knocks where id = current_setting('t.k')) = 'waiting',
-            'a knock waits for the other household');
-select t.refused($q$select public.answer_knock(current_setting('t.k'), 'yes')$q$, 'theirs_to_answer',
-                 'the knocking household cannot answer its own knock');
+select t.ok(exists (select 1 from public.listings where id = current_setting('t.bl')),
+            'a couple''s listing is on the browse as soon as one of them writes it');
+select public.send_like(current_setting('t.bl'), 'Your VR evenings sound lovely, may I join you two?');
+select set_config('t.k', (select id from public.likes order by created_at desc limit 1), false);
+select t.ok((select status from public.likes where id = current_setting('t.k')) = 'waiting',
+            'a like waits for the other household');
+select t.refused($q$select public.answer_like(current_setting('t.k'), 'yes')$q$, 'theirs_to_answer',
+                 'the liking household cannot answer its own like');
 select t.ok(public.list_conversations() = '[]'::jsonb, 'no chat before the door opens');
 reset role;
 
-select t.ok((select recipients from private.email_log where kind = 'knock' and ref = current_setting('t.k')) = 1,
-            'Ben gets one email about the knock');
+select t.ok((select recipients from private.email_log where kind = 'like' and ref = current_setting('t.k')) = 1,
+            'Ben gets one email about the like');
 
 -- Eve, an outsider: nothing of theirs
 select t.as_user('00000000-0000-4000-8000-0000000000e1');
 set local role authenticated;
-select t.ok(not exists (select 1 from public.knocks), 'outsiders read no knocks');
+select t.ok(not exists (select 1 from public.likes), 'outsiders read no likes');
 select t.ok(not exists (select 1 from public.activity), 'outsiders read no activity');
 select t.ok(not exists (select 1 from public.households where not example),
-            'outsiders without a porch see examples only');
-select t.refused($q$select public.answer_knock(current_setting('t.k'), 'yes')$q$, null,
+            'outsiders without an account see examples only');
+select t.refused($q$select public.answer_like(current_setting('t.k'), 'yes')$q$, null,
                  'an outsider cannot answer');
 reset role;
 
 -- nobody writes a table directly
 select t.as_user('00000000-0000-4000-8000-0000000000b1');
 set local role authenticated;
-select t.refused($q$update public.knocks set status = 'door_open' where id = current_setting('t.k')$q$,
-                 'permission denied', 'a knock cannot be opened by writing the table');
+select t.refused($q$update public.likes set status = 'matched' where id = current_setting('t.k')$q$,
+                 'permission denied', 'a like cannot be opened by writing the table');
 select t.refused($q$insert into public.messages (id, conversation_id, household_id, via, body) values ('m', 'c', 'h', 'person', 'x')$q$,
                  'permission denied', 'messages cannot be written directly');
 select t.refused($q$insert into public.conversations (id, household_a, household_b) values ('c', 'a', 'b')$q$,
                  'permission denied', 'conversations cannot be made directly');
 -- Ben answers for the household: one yes opens the door
-select public.answer_knock(current_setting('t.k'), 'yes');
-select t.refused($q$select public.answer_knock(current_setting('t.k'), 'no')$q$, 'not_waiting',
-                 'a knock is answered once');
+select public.answer_like(current_setting('t.k'), 'yes');
+select t.refused($q$select public.answer_like(current_setting('t.k'), 'no')$q$, 'not_waiting',
+                 'a like is answered once');
 reset role;
 
-select t.ok((select status from public.knocks where id = current_setting('t.k')) = 'door_open',
+select t.ok((select status from public.likes where id = current_setting('t.k')) = 'matched',
             'the household''s yes opens the door');
-select t.ok((select answered_by from public.knocks where id = current_setting('t.k'))
+select t.ok((select answered_by from public.likes where id = current_setting('t.k'))
             = t.person('00000000-0000-4000-8000-0000000000b1'), 'it records who answered');
 select set_config('t.c', (select id from public.conversations
   where current_setting('t.ahh') in (household_a, household_b)), false);
 select t.ok(current_setting('t.c') <> '', 'both households get one conversation');
-select t.ok((select recipients from private.email_log where kind = 'door_open' and ref = current_setting('t.k')) = 1,
+select t.ok((select recipients from private.email_log where kind = 'matched' and ref = current_setting('t.k')) = 1,
             'Anna gets one email that the door is open');
 select t.ok((select body from public.messages where conversation_id = current_setting('t.c') order by seq limit 1)
             = 'Your VR evenings sound lovely, may I join you two?',
             'the chat starts with the message the like carried');
 select t.ok((select household_id = current_setting('t.ahh') and person_id = t.person('00000000-0000-4000-8000-0000000000a1')
-                    and knock_id = current_setting('t.k')
+                    and like_id = current_setting('t.k')
              from public.messages where conversation_id = current_setting('t.c') order by seq limit 1),
             'from Anna, who sent the like');
 
@@ -103,13 +103,14 @@ select t.refused($q$select public.send_message(current_setting('t.c'), repeat('x
                  'a message has at most 2000 characters');
 reset role;
 
-select t.ok(not exists (select 1 from private.email_log where kind = 'message'),
+select t.ok(not exists (select 1 from private.email_log where kind = 'message'
+              and household_id in (current_setting('t.ahh'), current_setting('t.bhh'))),
             'the open-door email also covers the first message');
 
 select t.as_user('00000000-0000-4000-8000-0000000000a1');
 set local role authenticated;
 select t.ok((public.my_account() ->> 'unread')::integer = 1, 'Anna has one unread message');
-select t.ok((public.read_messages(current_setting('t.c')) -> 'messages' -> 0 ->> 'knock_id') = current_setting('t.k'),
+select t.ok((public.read_messages(current_setting('t.c')) -> 'messages' -> 0 ->> 'like_id') = current_setting('t.k'),
             'Anna reads her like''s message first, marked as the like''s');
 select t.ok((public.read_messages(current_setting('t.c')) -> 'messages' -> 1 ->> 'text') like '%+49 151%',
             'links and phone numbers come through as text');

@@ -1,7 +1,7 @@
 // The protocol's own types. Pure TypeScript, no React. Field names are snake_case so the same
 // shapes travel over MCP without a mapping layer. v2: see SPEC.md §9.
 
-// Where people meet. `other_vr` and `game` carry a name the person typed (Light.other_vr, Light.game).
+// Where people meet. `other_vr` and `game` carry a name the person typed (Listing.other_vr, Listing.game).
 export type Place =
   "in_person" | "vrchat" | "resonite" | "chilloutvr" | "second_life" | "other_vr" | "game" | "call";
 
@@ -94,10 +94,10 @@ export type Household = {
   sample_media?: SampleGallery;
 };
 
-export type LightWhen =
+export type ListingWhen =
   { kind: "open" } | { kind: "window"; from: string; to: string } | { kind: "now"; until: string };
 
-export type Light = {
+export type Listing = {
   id: string;
   household_id: string;
   meet: Meet[];
@@ -112,7 +112,7 @@ export type Light = {
   headline: string;
   note: string;
   boundaries: string[];
-  when: LightWhen;
+  when: ListingWhen;
   status: "on" | "off";
   /**
    * An account has one profile (2026-11-16). An older extra profile was put away instead of
@@ -125,14 +125,14 @@ export type Light = {
   last_confirmed_at: string;
 };
 
-export type KnockStatus = "waiting" | "door_open" | "declined" | "withdrawn";
+export type LikeStatus = "waiting" | "matched" | "declined" | "withdrawn";
 
 /** What a like means: a date, or getting to know each other as friends */
 export type LikeKind = "date" | "friends";
 
-export type Knock = {
+export type Like = {
   id: string;
-  light_id: string;
+  listing_id: string;
   from_household_id: string;
   to_household_id: string;
   reason: string;
@@ -140,7 +140,7 @@ export type Knock = {
   sent_by?: string;
   created_at: string;
   /** "waiting" until the profile it was sent to answers; a yes opens the door (and a chat) */
-  status: KnockStatus;
+  status: LikeStatus;
   /** who answered for the receiving household, through which door, and when */
   answered_by?: string;
   answered_via?: Door;
@@ -155,23 +155,25 @@ export type Mandate = {
   person_id: string;
   may: {
     browse: boolean;
-    post_lights: boolean;
-    send_knocks: boolean;
-    answer_knocks: boolean;
+    post_listings: boolean;
+    send_likes: boolean;
+    answer_likes: boolean;
     /** read and write messages in the profile's chats */
     chat: boolean;
+    /** answer a like with yes (off until the person turns it on) */
+    say_yes: boolean;
   };
-  knocks_per_day: number;
+  likes_per_day: number;
   /** true where the limit comes from the member's plan and cannot be set */
   limit_fixed?: boolean;
 };
 
-// A chat between two profiles, opened when a knock between them is accepted. One per pair.
+// A chat between two profiles, opened when a like between them is accepted. One per pair.
 export type Conversation = {
   id: string;
   household_a: string;
   household_b: string;
-  knock_id?: string;
+  like_id?: string;
   created_at: string;
   closed?: boolean;
   /** what the chat is, from its latest match; missing reads as "date" */
@@ -191,19 +193,23 @@ export type Message = {
   text: string;
   at: string;
   /** the like this message came with: a chat starts with the message the like carried */
-  knock_id?: string;
+  like_id?: string;
 };
 
 // What a profile sees of a conversation (the database and the demo answer with the same shape).
 export type ConversationView = {
   id: string;
-  knock_id?: string;
+  like_id?: string;
   created_at: string;
   closed: boolean;
   kind?: LikeKind;
   other: Pick<Household, "id" | "display_name" | "kind" | "picture" | "picture_kind" | "example">;
   last_message?: MessageView;
   unread: number;
+  /** a chat from another app that opened here: since when both can write again */
+  joined_at?: string;
+  /** changes when older lines came in, which stand above what a page has shown */
+  history?: number;
 };
 
 export type MessageView = {
@@ -219,7 +225,34 @@ export type MessageView = {
   text: string;
   at: string;
   /** set on the message a like carried, which opens the chat */
-  knock_id?: string;
+  like_id?: string;
+  /** the app a line was brought in from; none on what was written here */
+  from?: string;
+};
+
+/** A line of a chat that can only be read. Only the reader's own side has names. */
+export type EarlierLine = {
+  id: string;
+  mine: boolean;
+  person_id?: string;
+  person?: string;
+  /** which of several people on the other side wrote it: 1, 2 and so on */
+  speaker?: number;
+  via: Door;
+  text: string;
+  at: string;
+};
+
+/**
+ * A chat from the member's own account that can only be read. It never says who the other side is or
+ * why nobody can write in it.
+ */
+export type EarlierChat = {
+  id: string;
+  read_only: true;
+  app: string;
+  created_at: string;
+  note?: string;
 };
 
 export type ActivityEntry = {
@@ -231,20 +264,20 @@ export type ActivityEntry = {
   text: string;
 };
 
-// A scripted reply of an example profile: it answers `after_ms` after the knock. Example
+// A scripted reply of an example profile: it answers `after_ms` after the like. Example
 // realism only; real profiles answer for real.
 export type ScriptedReply = { answer: "yes" | "no"; after_ms: number };
 
 export type State = {
   version: 2;
   households: Household[];
-  lights: Light[];
-  knocks: Knock[];
+  listings: Listing[];
+  likes: Like[];
   mandates: Mandate[];
   activity: ActivityEntry[];
-  /** knock id -> the example profile's scripted reply */
+  /** like id -> the example profile's scripted reply */
   script: Record<string, ScriptedReply>;
-  /** only in the in-memory demo; the app reads chats from the database apart from the street */
+  /** only in the in-memory demo; the app reads chats from the database apart from the browse */
   conversations?: Conversation[];
   messages?: Message[];
   /** what this instance offers (the database's app_choices); absent means every value */

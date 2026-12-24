@@ -56,3 +56,5 @@ credentials.json
 # Deno writes a lockfile next to each function config when run without --no-lock; none is tracked.
 supabase/functions/*/deno.lock
 .factory/schedule.json
+tools/together-card/dist/
+tools/video-frames/dist/

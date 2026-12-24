@@ -10,6 +10,9 @@ x-pds: &pds
     PDS_DATA_DIRECTORY: /app/data
     PDS_BLOBSTORE_DISK_LOCATION: /app/data/blocks
     NODE_EXTRA_CA_CERTS: /demo-tls/cert.pem
+    # The mail catcher of the lab (the scenario container, port 2525): a home mails its reset codes there.
+    PDS_EMAIL_SMTP_URL: smtp://mail.odp.test:2525/?ignoreTLS=true
+    PDS_EMAIL_FROM_ADDRESS: no-reply@odp.test
 
 x-cert: &cert
   type: bind
@@ -93,7 +96,7 @@ services:
       ODP_DEMO_ADMIN_C: ${ODP_DEMO_ADMIN_C:?Run demo/standby-run.sh}
     networks:
       default:
-        aliases: [accounts-a.odp.test, accounts-b.odp.test, accounts-c.odp.test, pds-a.odp.test, pds-b.odp.test, pds-c.odp.test]
+        aliases: [accounts-a.odp.test, accounts-b.odp.test, accounts-c.odp.test, pds-a.odp.test, pds-b.odp.test, pds-c.odp.test, mail.odp.test]
     volumes:
       - ..:/code:ro
       - type: bind

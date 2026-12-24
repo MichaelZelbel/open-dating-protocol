@@ -2,7 +2,9 @@ import { requireOwnerSpace, restoreSpace } from "./auth";
 import { refreshPortableProjection } from "./bridge";
 import { squareOrFail } from "@/lib/cherishly/api";
 import type { RecordValue } from "./space";
+import { accountShut } from "./own-account";
 import type { PictureKind } from "@/lib/cherishly/api";
+import { kindOfNewPicture } from "./main-picture";
 
 export const MAX_GALLERY_IMAGES = 12;
 export const MAX_GALLERY_VIDEOS = 3;
@@ -23,7 +25,7 @@ const cidOf = (value: unknown): string | null => {
 /** Read existing media before editing it, including the video posters shown as thumbnails. */
 export async function readGallery(): Promise<{ snapshot: GallerySnapshot; images: GalleryImage[]; videos: GalleryVideo[] }> {
   const connection = await restoreSpace();
-  if (!connection) throw new Error("Your gallery is unavailable right now.");
+  if (!connection) throw new Error(accountShut("Your gallery is unavailable right now."));
   const record = await connection.space.getProfile(connection.did);
   if (!record) throw new Error("Your gallery is unavailable right now.");
   const images = Array.isArray(record["images"]) ? record["images"] as RecordValue[] : [];
@@ -62,7 +64,8 @@ export type GalleryChanges = {
   original?: GallerySnapshot;
   images?: GalleryImage[];
   videos?: GalleryVideo[];
-  lead: { blob: Blob | null; remove: boolean; kind: PictureKind };
+  /** `promote`: the first of newImages is the main picture, ahead of every picture already saved. */
+  lead: { blob: Blob | null; remove: boolean; kind: PictureKind; promote?: boolean };
   newImages: File[];
   newVideos: File[];
 };
@@ -70,7 +73,7 @@ export type GalleryChanges = {
 /** Save every gallery edit in one Space record write, after the profile record exists. */
 export async function saveGallery(changes: GalleryChanges): Promise<void> {
   const connection = await restoreSpace();
-  if (!connection) throw new Error("Your gallery is unavailable right now.");
+  if (!connection) throw new Error(accountShut("Your gallery is unavailable right now."));
   requireOwnerSpace(connection);
   const record = await connection.space.getProfile(connection.did);
   if (!record) throw new Error("Save your profile before adding media.");
@@ -92,15 +95,20 @@ export async function saveGallery(changes: GalleryChanges): Promise<void> {
     const item = { image, kind: changes.lead.kind.replaceAll("_", "-"), alt: "Profile picture" };
     if (images.length) images[0] = item;
     else images.push(item);
-  } else if (images[0]) {
-    images[0] = { ...images[0], kind: changes.lead.kind.replaceAll("_", "-") };
   }
+  const savedCount = images.length;
   for (const file of changes.newImages) {
     const prepared = await squareOrFail(file);
     if (!prepared.ok) throw new Error(prepared.error);
     const image = await connection.space.uploadBlob(prepared.blob);
-    images.push({ image, kind: "photo", alt: "Profile picture" });
+    images.push({ image, kind: kindOfNewPicture(file).replaceAll("_", "-"), alt: "Profile picture" });
   }
+  if (changes.lead.promote && !changes.lead.blob && changes.newImages.length && savedCount) {
+    const [chosen] = images.splice(savedCount, 1);
+    if (chosen) images.unshift(chosen);
+  }
+  // The main picture carries the kind chosen for it; the others keep their own.
+  if (images[0]) images[0] = { ...images[0], kind: changes.lead.kind.replaceAll("_", "-") };
   for (const file of changes.newVideos) {
     const durationMs = await videoDurationMs(file);
     const poster = await connection.space.uploadBlob(await videoPoster(file));

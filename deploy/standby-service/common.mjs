@@ -248,6 +248,18 @@ export function takeoverAllowedApps(known, enrollingAppId, sharedAppIds) {
   const list = [...sharedAppIds.filter(id => known.has(id)).map(id => known.get(id)), known.get(enrollingAppId)]
   return [...new Set(list.filter(Boolean))]
 }
+// The member's email, as the app sends it at enrolment. Returns the cleaned address, or null for "none" (the
+// field absent, null or empty). Anything else that is not a plain address is refused, and the address is never
+// repeated in the error.
+export const MEMBER_EMAIL_MAX = 254
+export function checkMemberEmail(value) {
+  if (value === undefined || value === null || value === '') return null
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (!text || text.length > MEMBER_EMAIL_MAX || !/^[^\s@<>"',;()\\[\]:]{1,64}@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(text)) {
+    throw new HttpError(400, `memberEmail must be one plain email address of at most ${MEMBER_EMAIL_MAX} characters`, 'BadRequest')
+  }
+  return text
+}
 export function spacePolicy(allowedApps) {
   return { $type: 'com.atproto.memberspace.policy', publicRead: allowedApps.length > 0, publicWrite: false, allowedApps }
 }

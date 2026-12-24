@@ -6,7 +6,7 @@ import { DemoProvider, useFinishSignUp, type Me } from "./demo";
 
 let href = "/";
 const navigate = vi.fn();
-const loadStreet = vi.fn();
+const loadBrowse = vi.fn();
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigate,
@@ -17,7 +17,7 @@ vi.mock("@tanstack/react-router", () => ({
   }) => select({ location: { pathname: href.split(/[?#]/)[0] ?? "", href } }),
 }));
 vi.mock("@/lib/cherishly/api", () => ({
-  loadStreet: () => loadStreet(),
+  loadBrowse: () => loadBrowse(),
   finishWizard: vi.fn(),
   invalidateSpaceIndex: vi.fn(),
   pendingInvite: () => Promise.resolve(null),
@@ -49,7 +49,7 @@ function Probe() {
 
 async function visit(path: string, who: Me | null) {
   href = path;
-  loadStreet.mockResolvedValue({ ok: true, state: createDemoState(new Date()), me: who });
+  loadBrowse.mockResolvedValue({ ok: true, state: createDemoState(new Date()), me: who });
   render(
     <DemoProvider>
       <Probe />

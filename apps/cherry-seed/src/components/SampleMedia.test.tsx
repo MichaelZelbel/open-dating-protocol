@@ -1,8 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
-import type { Household, Light } from "@/protocol/types";
-import { LightCard, Portrait } from "./LightCard";
+import type { Household, Listing } from "@/protocol/types";
+import { ListingCard, Portrait } from "./ListingCard";
 import { SampleMedia } from "./SampleMedia";
 
 vi.mock("@tanstack/react-router", () => ({
@@ -52,7 +52,7 @@ function sample(extra: Partial<Household> = {}): Household {
   };
 }
 
-const light: Light = {
+const listing: Listing = {
   id: "li_odp_sample_03",
   household_id: "hh_odp_sample_03",
   meet: ["Man"],
@@ -66,11 +66,11 @@ const light: Light = {
   posted_via: "person",
   created_at: NOW.toISOString(),
   last_confirmed_at: NOW.toISOString(),
-} as Light;
+} as Listing;
 
 describe("a signed-out visitor sees the samples' own pictures", () => {
   it("shows the picture on the card, from the sample's own Space", () => {
-    render(<LightCard light={light} household={sample()} now={NOW} />);
+    render(<ListingCard listing={listing} household={sample()} now={NOW} />);
     const picture = screen.getByAltText(/Nadia, photo picture \(fictional\)/);
     expect(picture.getAttribute("src")).toBe(LEAD);
   });
@@ -115,5 +115,61 @@ describe("a signed-out visitor sees the samples' own pictures", () => {
     );
     fireEvent.error(screen.getByAltText("One (fictional)"));
     expect(screen.getByText(/gallery could not be loaded/)).toBeTruthy();
+  });
+  describe("the main picture is shown once", () => {
+    it("leaves out the picture the portrait already shows, and keeps the rest", () => {
+      render(<SampleMedia media={sample().sample_media!} mainPicture={LEAD} />);
+      expect(screen.queryByAltText("Nadia on a balcony (fictional)")).toBeNull();
+      expect(screen.getByAltText("Nadia's avatar (fictional)")).toBeTruthy();
+      expect(screen.getByLabelText("Nadia saying hello (fictional)")).toBeTruthy();
+    });
+
+    it("drops nothing when the profile shows no main picture", () => {
+      render(<SampleMedia media={sample().sample_media!} mainPicture="" />);
+      expect(screen.getByAltText("Nadia on a balcony (fictional)")).toBeTruthy();
+      expect(screen.getByAltText("Nadia's avatar (fictional)")).toBeTruthy();
+    });
+
+    it("shows no Gallery section when the main picture is the only thing in it", () => {
+      const { container } = render(
+        <SampleMedia
+          media={{ images: [{ url: LEAD, alt: "One", kind: "photo" }], videos: [] }}
+          mainPicture={LEAD}
+        />,
+      );
+      expect(container.textContent).toBe("");
+    });
+
+    it("still shows a video when the main picture is the only picture", () => {
+      render(
+        <SampleMedia
+          media={{
+            images: [{ url: LEAD, alt: "One", kind: "photo" }],
+            videos: [{ url: CLIP, poster: POSTER, alt: "Clip", duration_ms: 5000 }],
+          }}
+          mainPicture={LEAD}
+        />,
+      );
+      expect(screen.getByRole("heading", { name: "Gallery" })).toBeTruthy();
+      expect(screen.getByLabelText("Clip (fictional)")).toBeTruthy();
+      expect(screen.queryByAltText("One (fictional)")).toBeNull();
+    });
+
+    it("says the rest could not be loaded when only the other pictures fail", () => {
+      render(
+        <SampleMedia
+          media={{
+            images: [
+              { url: LEAD, alt: "One", kind: "photo" },
+              { url: SECOND, alt: "Two", kind: "photo" },
+            ],
+            videos: [],
+          }}
+          mainPicture={LEAD}
+        />,
+      );
+      fireEvent.error(screen.getByAltText("Two (fictional)"));
+      expect(screen.getByText(/gallery could not be loaded/)).toBeTruthy();
+    });
   });
 });

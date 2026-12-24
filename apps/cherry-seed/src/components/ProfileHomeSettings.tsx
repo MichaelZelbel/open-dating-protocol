@@ -2,7 +2,7 @@ import { appName } from "@/config/settings";
 import { useEffect, useState } from "react";
 import { downloadSpaceBackup } from "@/lib/open-dating/backup";
 import { readProfileHomes, saveBackup, type ProfileHomes } from "@/lib/open-dating/homes";
-import { downloadManagedRecovery } from "@/lib/open-dating/recovery";
+import { downloadManagedRecovery, signInAgain, SignInAgainFirst } from "@/lib/open-dating/recovery";
 
 const copiedAt = (iso: string) => {
   const when = new Date(iso);
@@ -17,6 +17,8 @@ export function ProfileHomeSettings() {
   const [homes, setHomes] = useState<ProfileHomes | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // The recovery file needs a fresh sign-in: the message then offers one.
+  const [signInFirst, setSignInFirst] = useState(false);
 
   useEffect(() => {
     let here = true;
@@ -35,9 +37,12 @@ export function ProfileHomeSettings() {
     setBusy(false);
   };
   const download = async (run: () => Promise<void>) => {
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setSignInFirst(false);
     try { await run(); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "The download did not work. Try again."); }
+    catch (cause) {
+      setSignInFirst(cause instanceof SignInAgainFirst);
+      setError(cause instanceof Error ? cause.message : "The download did not work. Try again.");
+    }
     finally { setBusy(false); }
   };
 
@@ -48,10 +53,21 @@ export function ProfileHomeSettings() {
     <section className="pl-section" aria-labelledby="home">
       <h2 id="home">Where your profile is kept</h2>
       <p className="pl-meta">
-        Your profile, pictures and videos are kept in your own storage, not only on {appName()}.
+        Your profile, pictures, videos and chats are kept in your own storage, not only on {appName()}.
         Main place: <strong>{primary.name}</strong>.
       </p>
-      {error && <p role="alert" className="pl-banner">{error}</p>}
+      {error && (
+        <p role="alert" className="pl-banner">
+          {error}
+          {signInFirst && (
+            <>
+              {" "}
+              <button type="button" className="pl-btn pl-btn-sm" disabled={busy}
+                onClick={() => { setBusy(true); void signInAgain(); }}>Sign in again</button>
+            </>
+          )}
+        </p>
+      )}
       <div className="pl-switches">
         <label className="pl-switch">
           <input type="checkbox" role="switch" checked={backup.enabled} disabled={busy || options.length === 0}
@@ -62,9 +78,9 @@ export function ProfileHomeSettings() {
             <small>
               {backup.enabled && backup.home
                 ? backup.active
-                  ? `A second copy is kept at ${backup.home.name}.${backup.lastCopiedAt ? ` Last copied: ${copiedAt(backup.lastCopiedAt)}.` : ""}`
+                  ? `A second copy of your profile and your chats is kept at ${backup.home.name}.${backup.lastCopiedAt ? ` Last copied: ${copiedAt(backup.lastCopiedAt)}.` : ""} That home also has your email address, so you can sign in there.`
                   : `A second copy at ${backup.home.name} is being set up.`
-                : "If the main place is ever lost, your profile is lost with it."}
+                : "If the main place is ever lost, your profile and your chats there are lost with it."}
             </small>
           </span>
         </label>

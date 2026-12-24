@@ -1,5 +1,19 @@
 # Protocol changes
 
+## 23 December 2026
+
+- Draft 0.5 adds chats you keep. A new Space type `com.opendatingprotocol.chatSpace` (key `chats`) holds two new
+  record types, `com.opendatingprotocol.chat` and `com.opendatingprotocol.chatMessage`, so a person's chats live in
+  the person's own account and survive when an app closes. A chat holds a secret of its owner (`mine`) and a
+  commitment to the other side (`peer`), so two copies can be joined without any name, DID, handle or link stored.
+  After a block the secret is gone and `own` stands in its place, so an app keeps the two apart, also when both blocked.
+  The rules are in the new "Chats" chapter of `PROTOCOL.md`. Nothing that existed changed: the profile, listing,
+  dating Space and intimate records keep their meaning, and an app that ignores the new types keeps working.
+  Likes, matches without a chat, blocks without a chat and reports still stay with the app.
+  `tests/check-space-lexicon.py` now also checks both Space types, the three examples and the commitment test vector.
+  Its Space-type check accepts a capital letter in the name part of a collection NSID (such as `chatMessage`),
+  which the NSID rules allow.
+
 ## 3 December 2026
 
 - Space and Space-record addresses are written in the AT Protocol Spaces beta form, not the

@@ -1,10 +1,18 @@
 import { backendKey, backendUrl, db } from "@/lib/cherishly/client";
 
 type MediaKind = "image" | "video" | "poster";
-type MediaEntry = { index: number; alt: string };
+/** What the check is doing with a picture or video: waiting, passed, or not passed. */
+export type MediaState = "checking" | "shown" | "kept_off";
+const STATES: readonly string[] = ["checking", "shown", "kept_off"];
+/** notShown (a fixed sentence) and state are sent only to the profile's owner. */
+export type MediaEntry = { index: number; alt: string; notShown?: string; state?: MediaState };
 type OwnerGallery = { images: MediaEntry[]; videos: MediaEntry[] };
 
-async function mediaRequest(householdId: string, target?: { kind: MediaKind; index: number }, signal?: AbortSignal) {
+async function mediaRequest(
+  householdId: string,
+  target?: { kind: MediaKind; index: number },
+  signal?: AbortSignal,
+) {
   const { data } = await db().auth.getSession();
   if (!data.session) return null;
   const response = await fetch(`${backendUrl()}/functions/v1/odp-bind`, {
@@ -26,25 +34,47 @@ async function mediaRequest(householdId: string, target?: { kind: MediaKind; ind
 
 function entries(value: unknown, maximum: number): MediaEntry[] {
   if (!Array.isArray(value)) return [];
-  return value.slice(0, maximum).filter((item): item is MediaEntry => (
-    item && Number.isInteger(item.index) && item.index >= 0 && item.index < maximum &&
-    typeof item.alt === "string"
-  ));
+  return value
+    .slice(0, maximum)
+    .filter(
+      (item): item is MediaEntry =>
+        item &&
+        Number.isInteger(item.index) &&
+        item.index >= 0 &&
+        item.index < maximum &&
+        typeof item.alt === "string" &&
+        (item.notShown === undefined ||
+          (typeof item.notShown === "string" && item.notShown.length <= 300)),
+    )
+    .map(({ state, ...item }) =>
+      typeof state === "string" && STATES.includes(state)
+        ? { ...item, state: state as MediaState }
+        : item,
+    );
 }
 
 /** A viewer receives only authorized gallery slots, with no Space reader credential. */
-export async function readOwnerGallery(householdId: string, signal?: AbortSignal): Promise<OwnerGallery | null> {
+export async function readOwnerGallery(
+  householdId: string,
+  signal?: AbortSignal,
+): Promise<OwnerGallery | null> {
   const response = await mediaRequest(householdId, undefined, signal);
   if (!response) return null;
-  const value = await response.json() as Partial<OwnerGallery>;
+  const value = (await response.json()) as Partial<OwnerGallery>;
   return { images: entries(value.images, 12), videos: entries(value.videos, 3) };
 }
 
-export async function readOwnerMedia(householdId: string, kind: MediaKind, index: number, signal?: AbortSignal): Promise<Blob | null> {
+export async function readOwnerMedia(
+  householdId: string,
+  kind: MediaKind,
+  index: number,
+  signal?: AbortSignal,
+): Promise<Blob | null> {
   const response = await mediaRequest(householdId, { kind, index }, signal);
   if (!response) return null;
   const mime = response.headers.get("content-type")?.split(";")[0]?.trim();
-  const supported = kind === "video" ? ["video/mp4", "video/webm"] : ["image/png", "image/jpeg", "image/webp"];
+  const supported =
+    kind === "video" ? ["video/mp4", "video/webm"] : ["image/png", "image/jpeg", "image/webp"];
   if (!mime || !supported.includes(mime)) return null;
   return response.blob();
 }

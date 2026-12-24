@@ -10,7 +10,7 @@ export function mcpAddress(origin: string): string {
   return `${origin || siteOrigin()}/mcp`;
 }
 
-// A person's own assistant address. The key is shown once on Your porch.
+// A person's own assistant address. The key is shown once on Your account.
 export function personalMcpAddress(origin: string, key: string): string {
   return `${origin || siteOrigin()}/mcp?key=${encodeURIComponent(key)}`;
 }

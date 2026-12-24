@@ -2,12 +2,12 @@ import { createPrivateKey, sign } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { HttpError, appIdPattern, didPattern, assertPublicHttps, jfetch, primaryStatus, stable, wrapSecret } from './common.mjs'
+import { HttpError, appIdPattern, checkMemberEmail, didPattern, assertPublicHttps, jfetch, primaryStatus, stable, wrapSecret } from './common.mjs'
 import { loadConfig } from './config.mjs'
 import { handleOf, newRotationKey, pdsEndpoint, plcData, plcDocument } from './plc.mjs'
 import { checkDeliveryKey } from './seal.mjs'
-import { clientMetadata, clientMetadataUrl, openReader, ownerSpace } from './space-read.mjs'
-import { destroyCopy, openStore, readAllSealed, readCopy, sealedNames, writeSealedFile } from './store.mjs'
+import { chatSpace, clientMetadata, clientMetadataUrl, openReader, ownerSpace } from './space-read.mjs'
+import { destroyCopy, openStore, readAllSealed, readCopy, removeChats, sealedNames, writeSealedFile } from './store.mjs'
 import { startPolling, syncEnrollment, withLock } from './sync.mjs'
 
 const PENDING_TTL_MS = 24 * 3600 * 1000
@@ -44,6 +44,11 @@ export function createService(config = loadConfig()) {
       rotationKey: e.rotation_did, keyInPlc: await keyInPlc(e),
       enrolledAt: e.activated_at, lastSyncedAt: e.last_synced_at, lastCheckedAt: e.last_checked_at, spaceRev: e.last_rev,
       copy: { records: e.record_count, blobs: e.blob_count, bytes: e.byte_count, digest: e.digest, collections: manifestOf()?.records?.map(r => `${r.collection}/${r.rkey}`) },
+      // The member's email is never in a status answer, only whether the takeover will use one. `chat.state`: `ok` the
+      // chat Space is copied completely, `none` no chat Space this backup can read, `failed` the last attempt failed
+      // (`records` and `digest` then still describe the last complete copy), `null` not tried yet.
+      memberEmail: Boolean(e.member_email),
+      chat: { state: e.chat_state ?? null, records: e.chat_records ?? 0, digest: e.chat_digest ?? null, rev: e.chat_rev ?? null, syncedAt: e.chat_synced_at ?? null, checkedAt: e.chat_checked_at ?? null, error: e.chat_error ?? null },
       sealed: (() => { try { return sealedNames(store.dir(e.did)) } catch { return [] } })(),
       primary: primaryStatus(e),
     }
@@ -56,6 +61,8 @@ export function createService(config = loadConfig()) {
 
   async function begin(appId, input) {
     const { did, recoveryKey, deliveryKey, sharedAppIds = [] } = input ?? {}
+    // Optional: an older app sends none, and the takeover then invents an address as before.
+    const memberEmail = checkMemberEmail(input?.memberEmail)
     if (!didPattern.test(did ?? '') || !keyPattern.test(recoveryKey ?? '')) throw new HttpError(400, 'did and recoveryKey are required', 'BadRequest')
     if (!Array.isArray(sharedAppIds) || sharedAppIds.length > 32 || sharedAppIds.some(id => !appIdPattern.test(id))) throw new HttpError(400, 'Invalid sharedAppIds', 'BadRequest')
     let delivery
@@ -77,6 +84,7 @@ export function createService(config = loadConfig()) {
     store.insert({
       did, app_id: appId, status: 'pending', rotation_key: wrapSecret(config.keySecret, rotation.hex), rotation_did: rotation.did,
       recovery_key: recoveryKey, delivery_jwk: JSON.stringify(delivery), shared_apps: JSON.stringify(sharedAppIds),
+      member_email: memberEmail ? wrapSecret(config.keySecret, memberEmail) : null,
       handle: handleOf(doc), primary_pds: primaryPds, created_at: Date.now(),
     })
     })
@@ -111,6 +119,15 @@ export function createService(config = loadConfig()) {
     const inPlc = await keyInPlc(e)
     if (inPlc === null) throw new HttpError(502, 'The PLC directory did not answer; try again', 'PlcUnavailable')
     if (inPlc) throw new HttpError(409, 'Remove the standby rotation key from the PLC entry first', 'KeyStillInPlc')
+    // The chat Space too: a backup that is deleted must not stay named in its policy.
+    try {
+      const doc = await plcDocument(config.plcUrl, e.did)
+      await openReader({ pds: await assertPublicHttps(pdsEndpoint(doc), config.allowLocal), did: e.did, space: chatSpace(e.did), key: config.attestationKey, clientId, guard: !config.allowLocal })
+      throw new HttpError(409, `Remove ${clientId} from the chat Space policy first`, 'StillAllowedReader')
+    } catch (error) {
+      if (error instanceof HttpError && error.code === 'StillAllowedReader') throw error
+      // Refused (no chat Space, or not named) or the home unreachable: nothing to hold back on.
+    }
     let readerAccess = 'removed'
     try {
       const doc = await plcDocument(config.plcUrl, e.did)
@@ -176,9 +193,25 @@ export function createService(config = loadConfig()) {
       return [200, await statusOf(store.get(did))]
     }
     if (action === 'settings' && req.method === 'PUT') {
-      const ids = body.sharedAppIds
-      if (!Array.isArray(ids) || ids.length > 32 || ids.some(id => !appIdPattern.test(id))) throw new HttpError(400, 'Invalid sharedAppIds', 'BadRequest')
-      store.update(did, { shared_apps: JSON.stringify(ids) })
+      const patch = {}
+      if (body.sharedAppIds !== undefined || !('memberEmail' in body || body.dropChats === true)) {
+        const ids = body.sharedAppIds
+        if (!Array.isArray(ids) || ids.length > 32 || ids.some(id => !appIdPattern.test(id))) throw new HttpError(400, 'Invalid sharedAppIds', 'BadRequest')
+        patch.shared_apps = JSON.stringify(ids)
+      }
+      // A later call replaces the stored address; null or an empty string removes it.
+      if ('memberEmail' in body) {
+        const email = checkMemberEmail(body.memberEmail)
+        patch.member_email = email ? wrapSecret(config.keySecret, email) : null
+      }
+      // `dropChats: true` deletes the chat copy alone (the app first removes the backup from the chat Space policy).
+      if (body.dropChats === true) {
+        await withLock(did, async () => {
+          removeChats(store.dir(did))
+          store.update(did, { chat_state: 'none', chat_rev: null, chat_records: 0, chat_digest: null, chat_synced_at: null, chat_error: null })
+        })
+      }
+      if (Object.keys(patch).length) store.update(did, patch)
       return [200, await statusOf(store.get(did))]
     }
     if (action === 'sealed' && name) return [200, await withLock(did, () => sealedRecord(req, did, name, body))]

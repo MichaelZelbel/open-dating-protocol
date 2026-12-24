@@ -1,7 +1,7 @@
 import { assertEquals } from "jsr:@std/assert@1";
 import { MEET_ALL, MEET_PEOPLE, normalizeMeet } from "./listing.ts";
 
-// The exact words `lights_meet_check` allows (db/migrations/0038_also_words.sql). The projector
+// The exact words `listings_meet_check` allows (db/migrations/0038_also_words.sql). The projector
 // may only ever store these, and at most 24 of them: translating must never widen the database's
 // validation, so every test below ends up inside this list.
 const DATABASE_WORDS = [

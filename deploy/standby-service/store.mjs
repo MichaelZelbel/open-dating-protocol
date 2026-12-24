@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS enrollments (
   last_rev TEXT, last_repo_rev TEXT, last_synced_at INTEGER, last_checked_at INTEGER, last_ok_at INTEGER,
   record_count INTEGER NOT NULL DEFAULT 0, blob_count INTEGER NOT NULL DEFAULT 0, byte_count INTEGER NOT NULL DEFAULT 0,
   digest TEXT, fail_count INTEGER NOT NULL DEFAULT 0, last_error TEXT, primary_down_since INTEGER,
-  takeover_state TEXT, takeover_result TEXT);
+  takeover_state TEXT, takeover_result TEXT,
+  member_email TEXT, chat_state TEXT, chat_rev TEXT, chat_records INTEGER NOT NULL DEFAULT 0, chat_digest TEXT,
+  chat_synced_at INTEGER, chat_checked_at INTEGER, chat_error TEXT);
 CREATE TABLE IF NOT EXISTS removals (did_hash TEXT PRIMARY KEY, enrollment_removed_at INTEGER NOT NULL);`)
   // last_synced_at is when the copy's content last changed; last_ok_at is when a poll last found the copy
   // current (see assessCopy). A store made before it existed gets the column; a row whose last check did not fail
@@ -29,6 +31,12 @@ CREATE TABLE IF NOT EXISTS removals (did_hash TEXT PRIMARY KEY, enrollment_remov
       db.exec('ALTER TABLE enrollments ADD COLUMN last_ok_at INTEGER')
       db.exec('UPDATE enrollments SET last_ok_at=last_checked_at WHERE fail_count=0 AND last_checked_at IS NOT NULL')
     } catch (error) { if (!/duplicate column/i.test(String(error.message))) throw error }
+  }
+  // Columns added after the first release: member_email (wrapped with the service key) and the chat copy's state.
+  for (const [name, type] of [['member_email', 'TEXT'], ['chat_state', 'TEXT'], ['chat_rev', 'TEXT'], ['chat_records', 'INTEGER NOT NULL DEFAULT 0'],
+    ['chat_digest', 'TEXT'], ['chat_synced_at', 'INTEGER'], ['chat_checked_at', 'INTEGER'], ['chat_error', 'TEXT']]) {
+    if (db.prepare('PRAGMA table_info(enrollments)').all().some(c => c.name === name)) continue
+    try { db.exec(`ALTER TABLE enrollments ADD COLUMN ${name} ${type}`) } catch (error) { if (!/duplicate column/i.test(String(error.message))) throw error }
   }
   const byDid = db.prepare('SELECT * FROM enrollments WHERE did=?')
   const columns = new Set(db.prepare('PRAGMA table_info(enrollments)').all().map(c => c.name))
@@ -70,6 +78,8 @@ export function writeCopy(dir, { records, blobs, repoCar, spaceStar, manifest })
     else fs.copyFileSync(path.join(dir, 'blobs', cid), path.join(staging, 'blobs', cid))
   }
   if (fs.existsSync(path.join(dir, 'sealed'))) fs.cpSync(path.join(dir, 'sealed'), path.join(staging, 'sealed'), { recursive: true })
+  // The chat copy belongs to the member's chat Space and is replaced only by writeChats.
+  if (fs.existsSync(path.join(dir, 'chats'))) fs.cpSync(path.join(dir, 'chats'), path.join(staging, 'chats'), { recursive: true })
   if (!repoCar && fs.existsSync(path.join(dir, 'repo.car'))) fs.copyFileSync(path.join(dir, 'repo.car'), path.join(staging, 'repo.car'))
   const old = `${dir}.old`
   fs.rmSync(old, { recursive: true, force: true })
@@ -81,6 +91,35 @@ export function writeCopy(dir, { records, blobs, repoCar, spaceStar, manifest })
 export function readCopy(dir) {
   const read = name => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))
   return { records: read('records.json'), manifest: read('manifest.json') }
+}
+
+// The chat Space's copy, kept beside the profile copy: every record, the Space archive when the host gave one at the
+// same revision, and a manifest with the revision and digest. Replaced whole (never record by record), so a copy that
+// exists is always one complete read of the Space.
+export function writeChats(dir, { records, spaceStar, manifest }) {
+  const target = path.join(dir, 'chats')
+  const staging = `${target}.staging`
+  const old = `${target}.old`
+  fs.rmSync(staging, { recursive: true, force: true })
+  fs.mkdirSync(staging, { recursive: true, mode: 0o700 })
+  fs.writeFileSync(path.join(staging, 'records.json'), JSON.stringify(records), { mode: 0o600 })
+  fs.writeFileSync(path.join(staging, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600 })
+  if (spaceStar) fs.writeFileSync(path.join(staging, 'space.star'), spaceStar, { mode: 0o600 })
+  fs.rmSync(old, { recursive: true, force: true })
+  if (fs.existsSync(target)) fs.renameSync(target, old)
+  fs.renameSync(staging, target)
+  fs.rmSync(old, { recursive: true, force: true })
+}
+
+export function readChats(dir) {
+  const target = path.join(dir, 'chats')
+  if (!fs.existsSync(path.join(target, 'manifest.json'))) return null
+  const read = name => JSON.parse(fs.readFileSync(path.join(target, name), 'utf8'))
+  return { records: read('records.json'), manifest: read('manifest.json'), starFile: fs.existsSync(path.join(target, 'space.star')) ? path.join(target, 'space.star') : null }
+}
+
+export function removeChats(dir) {
+  for (const name of ['chats', 'chats.staging', 'chats.old']) fs.rmSync(path.join(dir, name), { recursive: true, force: true })
 }
 
 export function sealedNames(dir) {
@@ -120,6 +159,12 @@ export function destroyCopy(dir) {
   const tally = { records: 0, blobs: 0, sealed: 0, bytes: 0 }
   if (fs.existsSync(dir)) {
     try { tally.records = JSON.parse(fs.readFileSync(path.join(dir, 'records.json'), 'utf8')).length } catch {}
+    // Only added when a chat copy existed, so the receipt of a member without chats keeps its old shape.
+    try {
+      const chats = JSON.parse(fs.readFileSync(path.join(dir, 'chats', 'records.json'), 'utf8')).length
+      tally.chatRecords = chats
+      for (const name of fs.readdirSync(path.join(dir, 'chats'))) tally.bytes += fs.statSync(path.join(dir, 'chats', name)).size
+    } catch {}
     const count = (sub, key) => {
       const target = path.join(dir, sub)
       if (!fs.existsSync(target)) return

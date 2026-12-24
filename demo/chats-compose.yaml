@@ -1,0 +1,17 @@
+# Laid over compose.yaml for the chat proof (demo/chats-run.sh): the scenario is demo/chats-lab.mjs, it is also the
+# lab's mail catcher (mail.odp.test:2525), and both homes mail their sign-in codes there. Nothing leaves the lab network.
+x-mail: &mail
+  PDS_EMAIL_SMTP_URL: smtp://mail.odp.test:2525/?ignoreTLS=true
+  PDS_EMAIL_FROM_ADDRESS: no-reply@odp.test
+  PDS_SERVICE_NAME: Lab home
+
+services:
+  pds-a:
+    environment: *mail
+  pds-b:
+    environment: *mail
+  scenario:
+    entrypoint: [node, /code/demo/chats-lab.mjs]
+    networks:
+      default:
+        aliases: [mail.odp.test]

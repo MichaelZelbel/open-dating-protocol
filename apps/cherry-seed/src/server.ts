@@ -2,7 +2,9 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { missingSettingsResponse } from "./config/missing";
+import { asTypedOnSite, forwardResponse, namedByProxy, notShared } from "./lib/forward";
 import { setHostEnv } from "./config/settings";
+import { setRequestContext } from "./lib/request-context";
 import { renderErrorPage } from "./lib/error-page";
 
 type ServerEntry = {
@@ -53,11 +55,20 @@ export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
       setHostEnv(env);
+      setRequestContext(ctx);
+      const forwarded = forwardResponse(request);
+      if (forwarded) return forwarded;
       const unavailable = missingSettingsResponse(request);
       if (unavailable) return unavailable;
       const handler = await getServerEntry();
-      const response = await handler.fetch(request, env, ctx);
-      return await normalizeCatastrophicSsrResponse(response);
+      // togethertest.org reaches this server through its proxy, under cherishly.love's name: the
+      // page is drawn at the address typed there, as the browser will draw it (src/lib/forward.ts).
+      const typed = asTypedOnSite(request);
+      const response = await normalizeCatastrophicSsrResponse(
+        await handler.fetch(typed ?? request, env, ctx),
+      );
+      // what the proxy's header chose is never kept by a cache for cherishly.love's own address
+      return namedByProxy(request) ? notShared(response) : response;
     } catch (error) {
       console.error(error);
       return new Response(renderErrorPage(), {

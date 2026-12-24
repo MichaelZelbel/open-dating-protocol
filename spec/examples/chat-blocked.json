@@ -1,0 +1,31 @@
+{
+  "description": "Fictional example. Chat keys and message keys are TIDs; a message has the same key in both copies. A blocked chat: the owner's secret is removed, blocked is set, and both commitments (peer to the other side, own to the owner) stay so an app that meets both keeps them apart, even when both blocked.",
+  "chat": {
+    "rkey": "3jzfcijpj2z2b",
+    "record": {
+      "$type": "com.opendatingprotocol.chat",
+      "createdAt": "2026-12-02T09:00:00Z",
+      "updatedAt": "2026-12-03T10:00:00Z",
+      "app": "Cherishly",
+      "kind": "date",
+      "ended": true,
+      "blocked": true,
+      "note": "Asked for money. Do not meet again.",
+      "peer": "q1TH4v9hb1OW1q4hhCwvd_jZI9TqAlNSrr4Ctj8QNWY",
+      "own": "l-_URbzJzI5wyD99pdAc_N8fRMz4o12DfLzY4Vj5RBQ"
+    }
+  },
+  "messages": [
+    {
+      "rkey": "3jzfcijpj2z3f",
+      "record": {
+        "$type": "com.opendatingprotocol.chatMessage",
+        "chat": "3jzfcijpj2z2b",
+        "mine": false,
+        "text": "Can you send me a little money?",
+        "createdAt": "2026-12-03T09:55:00Z",
+        "via": "person"
+      }
+    }
+  ]
+}

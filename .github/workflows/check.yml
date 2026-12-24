@@ -51,13 +51,16 @@ jobs:
           python3 -m json.tool lexicons/com/opendatingprotocol/defs.json >/dev/null
           python3 -m json.tool lexicons/com/opendatingprotocol/profile.json >/dev/null
           python3 -m json.tool lexicons/com/opendatingprotocol/listing.json >/dev/null
+          python3 -m json.tool lexicons/com/opendatingprotocol/chat.json >/dev/null
+          python3 -m json.tool lexicons/com/opendatingprotocol/chatMessage.json >/dev/null
+          python3 -m json.tool lexicons/com/opendatingprotocol/chatSpace.json >/dev/null
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Validate record Lexicons with the AT Protocol builder
         run: |
           mkdir -p /tmp/odp-record-lexicons/com/opendatingprotocol
-          cp lexicons/com/opendatingprotocol/{defs,profile,listing}.json /tmp/odp-record-lexicons/com/opendatingprotocol/
+          cp lexicons/com/opendatingprotocol/{defs,profile,listing,chat,chatMessage}.json /tmp/odp-record-lexicons/com/opendatingprotocol/
           npx --yes @atproto/lex@0.4.8 build --lexicons /tmp/odp-record-lexicons --out /tmp/odp-lexicon-build
       - name: Validate Spaces alpha type declaration
         run: python3 tests/check-space-lexicon.py

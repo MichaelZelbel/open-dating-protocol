@@ -8,26 +8,26 @@ select t.user('00000000-0000-4000-8000-0000000000e1', 'eve@test.invalid', 'Eve')
 select t.as_user('00000000-0000-4000-8000-0000000000a1');
 set local role authenticated;
 select public.finish_wizard('{"kind":"single","me":{"gender":"woman"},"partners":[]}',
-  t.light(array['men'], array['dating'], array['vrchat'], 'Anna in VR'));
+  t.listing(array['men'], array['dating'], array['vrchat'], 'Anna in VR'));
 select set_config('t.ahh', public.my_account() ->> 'household_id', false);
 reset role;
 
 select t.as_user('00000000-0000-4000-8000-0000000000d1');
 set local role authenticated;
 select public.finish_wizard('{"kind":"single","me":{"gender":"man"},"partners":[]}',
-  t.light(array['women'], array['dating'], array['vrchat'], 'Dan in VR'));
+  t.listing(array['women'], array['dating'], array['vrchat'], 'Dan in VR'));
 reset role;
 delete from private.profile_checks; -- published profiles count as checked: the 30-second window cannot pass inside one transaction
 set local role authenticated;
 select set_config('t.dhh', public.my_account() ->> 'household_id', false);
-select set_config('t.k', public.send_knock((select id from public.lights where headline = 'Anna in VR'),
-  'Your light made me smile, shall we meet in VRChat?') ->> 'id', false);
+select set_config('t.k', public.send_like((select id from public.listings where headline = 'Anna in VR'),
+  'Your listing made me smile, shall we meet in VRChat?') ->> 'id', false);
 reset role;
 
 select t.as_user('00000000-0000-4000-8000-0000000000e1');
 set local role authenticated;
 select public.finish_wizard('{"kind":"single","me":{"gender":"woman"},"partners":[]}',
-  t.light(array['women'], array['dating'], array['vrchat'], 'Eve in VR'));
+  t.listing(array['women'], array['dating'], array['vrchat'], 'Eve in VR'));
 select t.refused($q$select public.block_household(current_setting('t.ahh'))$q$, 'not_found',
                  'nobody blocks a household they cannot see');
 select t.refused($q$select public.report_household(current_setting('t.ahh'), 'x')$q$, 'not_found',
@@ -36,7 +36,7 @@ reset role;
 
 select t.as_user('00000000-0000-4000-8000-0000000000a1');
 set local role authenticated;
-select public.answer_knock(current_setting('t.k'), 'yes');
+select public.answer_like(current_setting('t.k'), 'yes');
 select set_config('t.c', public.list_conversations() -> 0 ->> 'id', false);
 select public.send_message(current_setting('t.c'), 'Hi Dan!');
 select t.refused($q$select public.report_household(current_setting('t.dhh'), '   ')$q$, 'bad_input',
@@ -57,19 +57,19 @@ set local role authenticated;
 select t.refused('select * from public.reports', 'permission denied', 'reports are not readable, not even by the reporter');
 select t.ok(public.list_conversations() = '[]'::jsonb, 'the chat is gone from the list');
 select t.ok(not exists (select 1 from public.households where id = current_setting('t.dhh')), 'Dan is hidden');
-select t.ok(not exists (select 1 from public.knocks), 'with his knocks');
+select t.ok(not exists (select 1 from public.likes), 'with his likes');
 select t.ok((public.my_blocks() -> 0 ->> 'household_id') = current_setting('t.dhh'), 'Anna sees whom she blocked');
 reset role;
 
 select t.as_user('00000000-0000-4000-8000-0000000000d1');
 set local role authenticated;
 select t.ok(not exists (select 1 from public.households where id = current_setting('t.ahh')), 'Anna is hidden from Dan too');
-select t.ok(not exists (select 1 from public.lights where headline = 'Anna in VR'), 'with her light');
+select t.ok(not exists (select 1 from public.listings where headline = 'Anna in VR'), 'with her listing');
 select t.ok(not exists (select 1 from public.messages), 'and the messages');
 select t.refused($q$select public.send_message(current_setting('t.c'), 'Hello?')$q$, 'not_found', 'Dan cannot write');
-select t.refused($q$select public.send_knock((select id from public.lights where headline = 'Anna in VR'), 'Hello again, may I knock once more?')$q$,
-                 null, 'nor knock again');
-select t.ok(public.street_view()::text not like '%Anna in VR%', 'the street view hides her');
+select t.refused($q$select public.send_like((select id from public.listings where headline = 'Anna in VR'), 'Hello again, may I like once more?')$q$,
+                 null, 'nor like again');
+select t.ok(public.browse_view()::text not like '%Anna in VR%', 'the browse view hides her');
 reset role;
 
 select t.as_user('00000000-0000-4000-8000-0000000000a1');

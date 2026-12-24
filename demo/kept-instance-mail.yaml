@@ -1,0 +1,41 @@
+# Laid over kept-instance.yaml for the chat proof's `--keep` (demo/chats-run.sh --keep): the app's own login mails its sign-in codes
+# to the lab's mail catcher (kept-home-mail.yaml), as the shared home does, so a person who signs in with an emailed code reads
+# it on the same page. Nothing is delivered anywhere. The mail templates are served by the catcher itself (lab-mail.mjs, /template/).
+services:
+  auth:
+    environment:
+      GOTRUE_SMTP_HOST: smtp.odp.test
+      GOTRUE_SMTP_PORT: "2525"
+      GOTRUE_SMTP_ADMIN_EMAIL: no-reply@odp.test
+      GOTRUE_SMTP_SENDER_NAME: ${CS_NAME:-Dating app}
+      GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: http://smtp.odp.test:8025/template/code
+      GOTRUE_MAILER_TEMPLATES_CONFIRMATION: http://smtp.odp.test:8025/template/code
+      GOTRUE_MAILER_SUBJECTS_MAGIC_LINK: Your sign-in code
+      GOTRUE_MAILER_SUBJECTS_CONFIRMATION: Your sign-in code
+      # A person who tries it by hand asks for a new code more than once a minute, and all of them reach the app from one address.
+      GOTRUE_SMTP_MAX_FREQUENCY: 1s
+      GOTRUE_RATE_LIMIT_EMAIL_SENT: "1000"
+      GOTRUE_RATE_LIMIT_OTP: "1000"
+      GOTRUE_RATE_LIMIT_VERIFY: "1000"
+      GOTRUE_RATE_LIMIT_ANONYMOUS_USERS: "1000"
+      GOTRUE_RATE_LIMIT_TOKEN_REFRESH: "1000"
+  # The edge reaches the page by this name; the page's server trusts the lab certificate for the https names it calls.
+  app:
+    environment:
+      NODE_EXTRA_CA_CERTS: /tls/ca.pem
+      NITRO_SSL_CERT: ${KEPT_TLS_CERT:-}
+      NITRO_SSL_KEY: ${KEPT_TLS_KEY:-}
+    volumes:
+      - type: bind
+        source: ${CS_STATE_DIR}/tls/ca.pem
+        target: /tls/ca.pem
+        read_only: true
+    healthcheck:
+      test: [CMD, node, -e, "process.env.NODE_TLS_REJECT_UNAUTHORIZED='0';fetch('https://127.0.0.1:3000/').then(r=>process.exit(r.status<500?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      internal:
+        aliases: ["app-${CS_SLUG}.lab"]
+      edge: {}

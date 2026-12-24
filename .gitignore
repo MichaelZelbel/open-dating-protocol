@@ -25,3 +25,4 @@ harness/.results/
 secrets.json
 credentials.json
 .factory/schedule.json
+.try/

@@ -189,6 +189,7 @@ services:
       ODP_FEED_TOKEN: ${CS_FEED_TOKEN:-}
       ODP_WEBHOOK_TOKEN: ${CS_WEBHOOK_TOKEN:-}
       ODP_MANAGED_ENCRYPTION_KEY: ${CS_MANAGED_KEY:-}
+      ODP_CHAT_COPIES_KEY: ${CS_CHAT_COPIES_KEY:-}
       DENO_CERT: /tls/ca.pem
       DENO_TLS_CA_STORE: mozilla,system
       SSL_CERT_FILE: /tls/ca.pem
@@ -363,6 +364,10 @@ services:
       APP_SUPABASE_URL: ${CS_API_URL}
       APP_SUPABASE_PUBLISHABLE_KEY: ${ANON_KEY}
       APP_TURNSTILE_SITE_KEY: ""
+      # The page server answers for the app's client document (/odp-client-metadata.json): its id, name and primary home.
+      ODP_APP_ID: ${CS_APP_ID}
+      ODP_APP_NAME: ${CS_NAME}
+      ODP_HOMES: ${CS_HOMES:-}
     ports:
       - 127.0.0.1:${CS_APP_PORT}:3000/tcp
     networks:

@@ -1,3 +1,4 @@
+import { configuredSpaceUri } from "../space-address";
 import { BRAND } from "@/lib/brand-defaults";
 
 /** An app id is a plain lowercase word; the server functions apply the same rule. */
@@ -32,7 +33,7 @@ export function primarySpaceUri(): string {
   catch { throw new Error("ODP_HOMES is not valid JSON"); }
   const primary = config.primary ?? PUBLIC_HOME_ID;
   const home = Array.isArray(config.homes) ? config.homes.find((candidate) => candidate?.id === primary) : undefined;
-  if (typeof home?.spaceUri === "string") return home.spaceUri;
+  if (typeof home?.spaceUri === "string") return configuredSpaceUri(home.spaceUri);
   // The server leaves the public home's Space to the brand unless the home lists its own.
   if (primary === PUBLIC_HOME_ID && home?.spaceUri === undefined && BRAND.spaceUri) return BRAND.spaceUri;
   throw new Error("ODP_HOMES names no primary home with a spaceUri");

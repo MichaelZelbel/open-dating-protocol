@@ -1,6 +1,6 @@
 {
-  "commit": "45b8213623f4c75ba5a3dd9ab49dda5b8c0874b9",
-  "date": "2026-11-25T08:28:28+01:00",
-  "manifest_sha256": "387504029cb7906383846cbf7bdd114b42cd7a6fa6c4ee2902b4b7c71ea69b8f",
+  "commit": "ac763db2bd2c1df951d4876dbb02b61822f851ec",
+  "date": "2026-12-24T22:16:08+01:00",
+  "manifest_sha256": "3d0353ff07a479bb27144d5cc24d5f72271b81a3df8234d6c841a3d8134314c8",
   "gitleaks": "8.30.1"
 }

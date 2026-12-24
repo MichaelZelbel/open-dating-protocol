@@ -1,5 +1,6 @@
 import { P256Keypair } from "@atproto/crypto";
 import { createSpaceSigHeaders, encapsulate, formatMacRequest, RECORD_MAC_PROFILE, verifyRecordMac } from "@atproto/space";
+import { spaceAddress } from "../space-address";
 import type { SpaceConfig, SpaceTransport, RecordValue } from "./space";
 import { validateDatingRecord, validateListingTarget } from "./schema";
 
@@ -30,8 +31,7 @@ export class SpaceReader {
   ) {}
 
   static async authorize(config: SpaceConfig, session: Session, plcUrl = "https://plc.directory", hostOverrides: Record<string, string> = {}): Promise<SpaceReader> {
-    const authorityDid = config.spaceUri.slice(5).split("/")[0];
-    if (!authorityDid?.startsWith("did:")) throw new Error("Invalid Space authority");
+    spaceAddress(config.spaceUri);
     const q = new URLSearchParams({ space: config.spaceUri });
     const delegated = await json<{ token: string }>(await session.fetchHandler(`/xrpc/com.atproto.space.getDelegationToken?${q}`));
     const keypair = await P256Keypair.create();
@@ -43,7 +43,7 @@ export class SpaceReader {
   }
 
   private get authorityDid(): string {
-    return this.config.spaceUri.slice(5).split("/")[0] ?? "";
+    return spaceAddress(this.config.spaceUri).authority;
   }
 
   private async headers(audience: string): Promise<Record<string, string>> {

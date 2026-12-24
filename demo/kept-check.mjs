@@ -27,7 +27,7 @@ const apps = fs.readdirSync(path.join(stateDir, 'cherry-seed')).sort().map((slug
     anonKey: values.ANON_KEY, serviceKey: values.SERVICE_ROLE_KEY, webhookToken: values.CS_WEBHOOK_TOKEN,
   }
 })
-assert.equal(apps.length, 3, 'The kept demo has three instances')
+assert(apps.length === 2 || apps.length === 3, 'The kept demo has two or three instances')
 const [first, ...others] = apps
 const admissionSpace = JSON.parse(readInstance(path.join(stateDir, 'cherry-seed', first.slug)).CS_HOMES).homes[0].spaceUri
 const clientId = (app) => `${home.accounts}/v1/apps/${app.id}/client-metadata.json`
@@ -62,10 +62,10 @@ for (const app of apps) {
   // The app's refresh is rate limited (one run a minute), so ask again until the samples are in.
   const view = await eventually(`${app.name} samples`, async () => {
     await api(app, '/functions/v1/odp-bind', { token: app.webhookToken, body: { operation: 'sampleBootstrap' } })
-    return rpc(app, 'street_view')
+    return rpc(app, 'browse_view')
   }, (state) => state.odp_sample_ids?.length === 10, 180)
   assert.equal(new Set(view.odp_sample_ids).size, 10)
-  const live = await api(app, '/rest/v1/lights?select=id,household_id&status=eq.on', { key: app.anonKey })
+  const live = await api(app, '/rest/v1/listings?select=id,household_id&status=eq.on', { key: app.anonKey })
   assert(view.odp_sample_ids.every((id) => live.some((light) => light.household_id === id)), `${app.name} Browse must list all ten samples`)
 }
 console.log('Every kept app lists the ten fictional samples.')

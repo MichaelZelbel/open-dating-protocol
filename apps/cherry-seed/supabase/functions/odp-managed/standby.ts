@@ -25,6 +25,8 @@ export type StandbyStatus = {
   did: string; status: string; lastSyncedAt: number | null; lastCheckedAt?: number | null; keyInPlc?: boolean;
   copy?: { records: number; blobs: number; digest: string };
   primary?: { reachable: boolean; unreachableSince: number | null };
+  /** Whether the standby has the member's email for a sign-in after a takeover. An older service does not say. */
+  memberEmail?: boolean;
 };
 
 export class StandbyError extends Error {
@@ -34,9 +36,9 @@ export class StandbyError extends Error {
 /** A standby client ID is the URL a member's Space policy lists for it. */
 export const isStandbyClient = (clientId: string): boolean => /\/v1\/standby\/client-metadata\.json$/.test(clientId);
 
-export async function standbyCall<T = Record<string, unknown>>(svc: StandbyService, method: string, path: string, body?: unknown): Promise<T> {
+export async function standbyCall<T = Record<string, unknown>>(svc: StandbyService, method: string, path: string, body?: unknown, ms = 20_000): Promise<T> {
   const response = await fetch(`${svc.url}/v1/standby${path}`, {
-    method, redirect: "error", signal: AbortSignal.timeout(20_000),
+    method, redirect: "error", signal: AbortSignal.timeout(ms),
     headers: { authorization: `Bearer ${svc.token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -138,13 +140,16 @@ export const recoveryKeypair = (bytes: Uint8Array) => P256Keypair.import(bytes);
 // ---- the contract's calls ----
 
 export const standbyConfig = (svc: StandbyService) => standbyCall<{ clientId: string; standbyPds: string }>(svc, "GET", "/config");
-export const beginEnrollment = (svc: StandbyService, body: { did: string; recoveryKey: string; deliveryKey: Jwk; sharedAppIds: string[] }) =>
+export const beginEnrollment = (svc: StandbyService, body: { did: string; recoveryKey: string; deliveryKey: Jwk; sharedAppIds: string[]; memberEmail?: string }) =>
   standbyCall<{ rotationKey: string; standbyClientId: string; standbyPds: string }>(svc, "POST", "/enrollments/begin", body);
 export const completeEnrollment = (svc: StandbyService, did: string) => standbyCall<StandbyStatus>(svc, "POST", `/enrollments/${did}/complete`, {});
 export const enrollmentStatus = (svc: StandbyService, did: string) => standbyCall<StandbyStatus>(svc, "GET", `/enrollments/${did}`);
 export const syncNow = (svc: StandbyService, did: string) => standbyCall<StandbyStatus>(svc, "POST", `/enrollments/${did}/sync`, {});
 export const setSharedApps = (svc: StandbyService, did: string, sharedAppIds: string[]) =>
   standbyCall(svc, "PUT", `/enrollments/${did}/settings`, { sharedAppIds });
+/** The address the member signs in with at the standby after a takeover; it replaces the one sent before. */
+export const setMemberEmail = (svc: StandbyService, did: string, memberEmail: string) =>
+  standbyCall<StandbyStatus>(svc, "PUT", `/enrollments/${did}/settings`, { memberEmail }, 5_000);
 export const removeEnrollment = (svc: StandbyService, did: string) =>
   standbyCall<{ receipt: Record<string, unknown>; signature: string; kid: string }>(svc, "POST", `/enrollments/${did}/remove`, {});
 export const putSealed = async (svc: StandbyService, did: string, name: string, recipient: Jwk, bytes: Uint8Array) =>

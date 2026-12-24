@@ -18,20 +18,23 @@ import {
   joinList,
   likeKindOf,
   likeKinds,
-  lightsMatch,
+  listingsMatch,
   matchKindOf,
   normMeet,
   openToFriends,
   ownBoundaryClash,
 } from "./matching";
 import {
-  DEFAULT_KNOCKS_PER_DAY,
+  DEFAULT_LIKES_PER_DAY,
+  DECLINED_BEFORE_REFUSAL,
+  FICTIONAL_SAMPLE_REFUSAL,
   MESSAGES_PER_DAY,
   MESSAGES_PER_MINUTE,
   ProtocolError,
   cleanMessage,
+  dailyLimitRefusal,
   isLive,
-  knocksLeft,
+  likesLeft,
   validateReason,
 } from "./rules";
 import type { Store } from "./store";
@@ -43,10 +46,10 @@ import type {
   Door,
   Household,
   HouseholdKind,
-  Knock,
+  Like,
   LikeKind,
-  Light,
-  LightWhen,
+  Listing,
+  ListingWhen,
   Mandate,
   Meet,
   Message,
@@ -80,7 +83,7 @@ export const SINGLE_OPEN_ALL: OpenTo[] = [
 ];
 export const HOUSEHOLD_OPEN_ALL: OpenTo[] = [...HOUSEHOLD_OPEN, "invite_single", ...EVERYONE_OPEN];
 
-// Example profiles whose people always answer a knock with "Not this time".
+// Example profiles whose people always answer a like with "Not this time".
 export const DECLINERS = new Set(["hh_nyx"]);
 
 const ACTIVITY_PER_HOUSEHOLD = 40;
@@ -141,12 +144,13 @@ export function mandateOf(state: State, personId: string | null | undefined): Ma
     person_id: personId ?? "",
     may: {
       browse: false,
-      post_lights: false,
-      send_knocks: false,
-      answer_knocks: false,
+      post_listings: false,
+      send_likes: false,
+      answer_likes: false,
       chat: false,
+      say_yes: false,
     },
-    knocks_per_day: DEFAULT_KNOCKS_PER_DAY,
+    likes_per_day: DEFAULT_LIKES_PER_DAY,
   };
 }
 
@@ -155,7 +159,7 @@ function requireMay(state: State, ctx: Ctx, door: Door, what: keyof Mandate["may
   if (!mandateOf(state, ctx.actor).may[what]) {
     throw new ProtocolError(
       "not_permitted",
-      `Your person has not allowed the assistant to ${label}. Only they can change that, on Your porch in the app.`,
+      `Your person has not allowed the assistant to ${label}. Only they can change that, on Your account in the app.`,
     );
   }
 }
@@ -198,34 +202,34 @@ const nameOf = (state: State, id: string) => findPerson(state, id)?.person.name 
 
 // An account has one profile (2026-11-16): the one that is not retired. An older extra profile was
 // put away, not deleted, so the likes and chats that point at it stay.
-export function profileOf(state: State, householdId: string | null | undefined): Light | null {
+export function profileOf(state: State, householdId: string | null | undefined): Listing | null {
   if (!householdId) return null;
-  return state.lights.find((l) => l.household_id === householdId && !l.retired) ?? null;
+  return state.listings.find((l) => l.household_id === householdId && !l.retired) ?? null;
 }
 
-export function liveLightsOf(state: State, h: Household, now: Date): Light[] {
-  return state.lights.filter((l) => l.household_id === h.id && isLive(l, now));
+export function liveListingsOf(state: State, h: Household, now: Date): Listing[] {
+  return state.listings.filter((l) => l.household_id === h.id && isLive(l, now));
 }
 
-export function lightIsLive(state: State, light: Light, now: Date): boolean {
-  return state.households.some((x) => x.id === light.household_id) && isLive(light, now);
+export function listingIsLive(state: State, listing: Listing, now: Date): boolean {
+  return state.households.some((x) => x.id === listing.household_id) && isLive(listing, now);
 }
 
-// Who may see a light on the street. Example lights: everyone (narrowed by fit once the viewer has
-// a porch). A real profile's light: only a signed-in person with a porch of their own, and only
-// when it fits them (both ways once they have a light; one way, it welcomes them, before).
-export function lightVisibleTo(
+// Who may see a listing on the browse. Example listings: everyone (narrowed by fit once the viewer has
+// an account). A real profile's listing: only a signed-in person with an account of their own, and only
+// when it fits them (both ways once they have a listing; one way, it welcomes them, before).
+export function listingVisibleTo(
   state: State,
-  light: Light,
+  listing: Listing,
   owner: Household,
   viewer: Household | null,
-  viewerLights: Light[],
+  viewerListings: Listing[],
   now: Date,
 ): { visible: boolean; why?: string } {
-  if (!isLive(light, now)) return { visible: false };
+  if (!isLive(listing, now)) return { visible: false };
   if (viewer?.id === owner.id) return { visible: true };
   if (!viewer) return { visible: Boolean(owner.example) };
-  const fit = fitsViewer(light, owner, viewer, viewerLights, state.choices?.open_to);
+  const fit = fitsViewer(listing, owner, viewer, viewerListings, state.choices?.open_to);
   return fit.fits ? { visible: true, why: fit.why } : { visible: false };
 }
 
@@ -242,11 +246,11 @@ export function whoami(ctx: Ctx) {
     person: found ? found.person : { id: actor },
     household: found ? found.household : null,
     mandate,
-    knocks_left_today: found ? knocksLeft(state.knocks, mandate, found.household.id, now) : 0,
+    likes_left_today: found ? likesLeft(state.likes, mandate, found.household.id, now) : 0,
   };
 }
 
-export function knocksLeftToday(
+export function likesLeftToday(
   state: State,
   personId: string,
   now: Date,
@@ -254,51 +258,51 @@ export function knocksLeftToday(
   const mandate = mandateOf(state, personId);
   const h = householdOfPerson(state, personId);
   return {
-    left: h ? knocksLeft(state.knocks, mandate, h.id, now) : 0,
-    per_day: mandate.knocks_per_day,
+    left: h ? likesLeft(state.likes, mandate, h.id, now) : 0,
+    per_day: mandate.likes_per_day,
   };
 }
 
-export type StreetFilter = { kinds?: HouseholdKind[]; where?: Place[] };
-export type StreetItem = { light: Light; household: Household; why?: string };
+export type BrowseFilter = { kinds?: HouseholdKind[]; where?: Place[] };
+export type BrowseItem = { listing: Listing; household: Household; why?: string };
 
-// The board a person sees. Signed out, or without a porch yet: only the example profiles. With
-// a porch: every live light that is not their own and fits them both ways (with no light of their
-// own: every light that welcomes their profile). Assistants never get this; they use
-// findMatchingLights.
-export function streetLights(
+// The board a person sees. Signed out, or without an account yet: only the example profiles. With
+// an account: every live listing that is not their own and fits them both ways (with no listing of their
+// own: every listing that welcomes their profile). Assistants never get this; they use
+// findMatchingListings.
+export function browseListings(
   state: State,
   now: Date,
   viewerId: string | null,
-  filter: StreetFilter = {},
-): StreetItem[] {
+  filter: BrowseFilter = {},
+): BrowseItem[] {
   const viewer = householdOfPerson(state, viewerId);
-  const myLights = viewer ? liveLightsOf(state, viewer, now) : [];
-  const out: StreetItem[] = [];
-  for (const light of state.lights) {
-    const household = state.households.find((h) => h.id === light.household_id);
+  const myListings = viewer ? liveListingsOf(state, viewer, now) : [];
+  const out: BrowseItem[] = [];
+  for (const listing of state.listings) {
+    const household = state.households.find((h) => h.id === listing.household_id);
     if (!household || household.id === viewer?.id) continue;
-    const seen = lightVisibleTo(state, light, household, viewer, myLights, now);
+    const seen = listingVisibleTo(state, listing, household, viewer, myListings, now);
     if (!seen.visible) continue;
     if (filter.kinds?.length && !filter.kinds.includes(household.kind)) continue;
     if (filter.where?.length) {
       const wanted = filter.where;
-      if (!light.where.some((w) => wanted.includes(w))) continue;
+      if (!listing.where.some((w) => wanted.includes(w))) continue;
     }
-    out.push({ light, household, ...(seen.why ? { why: seen.why } : {}) });
+    out.push({ listing, household, ...(seen.why ? { why: seen.why } : {}) });
   }
-  out.sort((a, b) => b.light.last_confirmed_at.localeCompare(a.light.last_confirmed_at));
+  out.sort((a, b) => b.listing.last_confirmed_at.localeCompare(a.listing.last_confirmed_at));
   return out;
 }
 
-export function findMatchingLights(
+export function findMatchingListings(
   ctx: Ctx,
   door: Door,
   input: { open_to?: OpenTo; where?: Place; limit?: number } = {},
 ) {
   const state = settle(ctx);
   const now = nowOf(ctx);
-  requireMay(state, ctx, door, "browse", "look for matching lights");
+  requireMay(state, ctx, door, "browse", "look for matching listings");
   const offeredTerms = OPEN_TO_ALL.filter(
     (o) => !state.choices || state.choices.open_to.includes(o),
   );
@@ -310,18 +314,18 @@ export function findMatchingLights(
   }
   const limit = Math.min(Math.max(Math.floor(input.limit ?? 5), 1), 10);
   const { household: viewer } = mine(state, ctx);
-  const knocked = new Set(
-    state.knocks
+  const liked = new Set(
+    state.likes
       .filter((k) => k.from_household_id === viewer.id && k.status !== "withdrawn")
-      .map((k) => k.light_id),
+      .map((k) => k.listing_id),
   );
-  const out: { light: Light; household: Household; why_it_fits: string }[] = [];
-  for (const item of streetLights(state, now, ctx.actor ?? null)) {
-    if (knocked.has(item.light.id)) continue;
-    if (input.open_to && !item.light.open_to.includes(input.open_to)) continue;
-    if (input.where && !item.light.where.includes(input.where)) continue;
+  const out: { listing: Listing; household: Household; why_it_fits: string }[] = [];
+  for (const item of browseListings(state, now, ctx.actor ?? null)) {
+    if (liked.has(item.listing.id)) continue;
+    if (input.open_to && !item.listing.open_to.includes(input.open_to)) continue;
+    if (input.where && !item.listing.where.includes(input.where)) continue;
     out.push({
-      light: item.light,
+      listing: item.listing,
       household: item.household,
       why_it_fits: item.why ?? "It welcomes a profile like yours.",
     });
@@ -330,33 +334,33 @@ export function findMatchingLights(
   return out;
 }
 
-export function getLight(ctx: Ctx, door: Door, lightId: string) {
+export function getListing(ctx: Ctx, door: Door, listingId: string) {
   const state = settle(ctx);
   const now = nowOf(ctx);
-  requireMay(state, ctx, door, "browse", "read lights");
-  const light = state.lights.find((l) => l.id === lightId);
-  const owner = light ? state.households.find((h) => h.id === light.household_id) : undefined;
+  requireMay(state, ctx, door, "browse", "read listings");
+  const listing = state.listings.find((l) => l.id === listingId);
+  const owner = listing ? state.households.find((h) => h.id === listing.household_id) : undefined;
   const own = owner?.people.some((p) => p.id === ctx.actor);
   const viewer = householdOfPerson(state, ctx.actor);
-  const viewerLights = viewer ? liveLightsOf(state, viewer, now) : [];
+  const viewerListings = viewer ? liveListingsOf(state, viewer, now) : [];
   if (
-    !light ||
+    !listing ||
     !owner ||
-    (!own && !lightVisibleTo(state, light, owner, viewer, viewerLights, now).visible)
+    (!own && !listingVisibleTo(state, listing, owner, viewer, viewerListings, now).visible)
   ) {
-    throw new ProtocolError("not_found", `There is no light ${lightId} on the street.`);
+    throw new ProtocolError("not_found", `There is no listing ${listingId} on the browse.`);
   }
-  return { light, household: owner };
+  return { listing, household: owner };
 }
 
-export function listKnocks(ctx: Ctx, door: Door, direction: "incoming" | "outgoing") {
+export function listLikes(ctx: Ctx, door: Door, direction: "incoming" | "outgoing") {
   const state = settle(ctx);
-  requireMay(state, ctx, door, "browse", "read knocks");
+  requireMay(state, ctx, door, "browse", "read likes");
   if (direction !== "incoming" && direction !== "outgoing") {
     throw new ProtocolError("bad_input", 'direction must be "incoming" or "outgoing".');
   }
   const { household: h } = mine(state, ctx);
-  return state.knocks
+  return state.likes
     .filter((k) =>
       direction === "incoming" ? k.to_household_id === h.id : k.from_household_id === h.id,
     )
@@ -364,7 +368,7 @@ export function listKnocks(ctx: Ctx, door: Door, direction: "incoming" | "outgoi
     .map((k) => ({
       ...k,
       kind: likeKindOf(k),
-      light: state.lights.find((l) => l.id === k.light_id) ?? null,
+      listing: state.listings.find((l) => l.id === k.listing_id) ?? null,
       other_household: householdOf(
         state,
         direction === "incoming" ? k.from_household_id : k.to_household_id,
@@ -372,44 +376,46 @@ export function listKnocks(ctx: Ctx, door: Door, direction: "incoming" | "outgoi
     }));
 }
 
-// What leaves the server for one viewer: the lights they may see on the street (lightVisibleTo),
-// their own profile, and the profiles of their knocks with the light knocked on. Knocks,
-// mandates and activity only of their own household. (Chats are read apart: listConversations.)
+// What leaves the server for one viewer: the listings they may see on the browse (listingVisibleTo),
+// their own profile (also where a like points at it), and the households their likes name. A
+// listing of another household reaches them only while Browse would show it; a like keeps only a
+// listing that was put away, which cannot change. Likes, mandates and activity only of their own household. (Chats are read apart: listConversations.)
 export function viewFor(state: State, viewerId: string | null, now: Date): State {
   const mineH = householdOfPerson(state, viewerId);
-  const myLights = mineH ? liveLightsOf(state, mineH, now) : [];
+  const myListings = mineH ? liveListingsOf(state, mineH, now) : [];
   const myId = mineH?.id ?? null;
-  const knocks = myId
-    ? state.knocks.filter((k) => k.from_household_id === myId || k.to_household_id === myId)
+  const likes = myId
+    ? state.likes.filter((k) => k.from_household_id === myId || k.to_household_id === myId)
     : [];
   const related = new Set<string>();
-  for (const k of knocks) {
+  for (const k of likes) {
     related.add(k.from_household_id === myId ? k.to_household_id : k.from_household_id);
   }
-  const knockedLights = new Set(knocks.map((k) => k.light_id));
+  const likedListings = new Set(likes.map((k) => k.listing_id));
   const byId = new Map(state.households.map((h) => [h.id, h]));
-  const lights = state.lights.filter((l) => {
+  const listings = state.listings.filter((l) => {
     const owner = byId.get(l.household_id);
     if (!owner) return false;
     // a profile that was put away is listed only where a like points at it
-    if (owner.id === myId) return !l.retired || knockedLights.has(l.id);
-    if (lightVisibleTo(state, l, owner, mineH, myLights, now).visible) return true;
-    return knockedLights.has(l.id) && related.has(owner.id);
+    if (owner.id === myId) return !l.retired || likedListings.has(l.id);
+    if (listingVisibleTo(state, l, owner, mineH, myListings, now).visible) return true;
+    // a put-away listing cannot change any more, so it stays for the likes that point at it
+    return Boolean(l.retired) && likedListings.has(l.id) && related.has(owner.id);
   });
-  const withLights = new Set(lights.map((l) => l.household_id));
+  const withListings = new Set(listings.map((l) => l.household_id));
   const households = state.households.filter(
-    (h) => h.id === myId || related.has(h.id) || withLights.has(h.id),
+    (h) => h.id === myId || related.has(h.id) || withListings.has(h.id),
   );
   return {
     version: 2,
     households,
-    lights,
-    knocks,
+    listings,
+    likes,
     mandates: state.mandates.filter((m) => m.person_id === viewerId),
     activity: state.activity.filter((a) => a.household_id === myId).slice(0, 20),
     script: Object.fromEntries(
       Object.entries(state.script).filter(([id]) =>
-        knocks.some((k) => k.id === id && k.from_household_id === myId),
+        likes.some((k) => k.id === id && k.from_household_id === myId),
       ),
     ),
   };
@@ -502,7 +508,10 @@ export function setupHousehold(
   const now = nowOf(ctx);
   const actor = actorOf(ctx);
   if (householdOfPerson(state, actor)) {
-    throw new ProtocolError("has_household", "You already have a porch. Change it on Your porch.");
+    throw new ProtocolError(
+      "has_household",
+      "You already have an account. Change it on Your account.",
+    );
   }
   const kinds: HouseholdKind[] = ["single", "couple", "group"];
   if (!kinds.includes(input.kind)) throw new ProtocolError("bad_input", "Choose who is coming.");
@@ -553,7 +562,7 @@ export function setupHousehold(
     last_active: now.toISOString(),
   };
   state.households.push(h);
-  log(state, h, actor, door, "Set up the porch.", now);
+  log(state, h, actor, door, "Set up the account.", now);
   ctx.store.save(state);
   return h;
 }
@@ -574,12 +583,12 @@ export function joinHousehold(
   const h = found.household;
   if (!h.example) h.display_name = realDisplayName(h.people);
   h.verified = h.people.every((p) => p.joined && p.verified);
-  log(state, h, personId, "person", `${account.name} joined the porch.`, now);
+  log(state, h, personId, "person", `${account.name} joined the account.`, now);
   return h;
 }
 
 // Delete account: the person goes, with what they wrote; the profile carries on with whoever
-// is signed in (its lights go off, since the profile changed), or goes when nobody is left.
+// is signed in (its listings go off, since the profile changed), or goes when nobody is left.
 export function removePerson(state: State, personId: string, now: Date): void {
   const found = findPerson(state, personId);
   if (!found) return;
@@ -591,8 +600,8 @@ export function removePerson(state: State, personId: string, now: Date): void {
   if (!h.people.some((p) => p.joined)) {
     const gone = new Set(h.people.map((p) => p.id));
     state.households = state.households.filter((x) => x.id !== h.id);
-    state.lights = state.lights.filter((l) => l.household_id !== h.id);
-    state.knocks = state.knocks.filter(
+    state.listings = state.listings.filter((l) => l.household_id !== h.id);
+    state.likes = state.likes.filter(
       (k) => k.from_household_id !== h.id && k.to_household_id !== h.id,
     );
     const convs = new Set(
@@ -608,11 +617,11 @@ export function removePerson(state: State, personId: string, now: Date): void {
     state.activity = state.activity.filter((a) => a.household_id !== h.id);
     return;
   }
-  for (const l of state.lights) if (l.household_id === h.id) l.status = "off";
+  for (const l of state.listings) if (l.household_id === h.id) l.status = "off";
   h.kind = h.people.length === 1 ? "single" : h.people.length === 2 ? "couple" : "group";
   if (!h.example) h.display_name = realDisplayName(h.people);
   h.verified = h.people.every((p) => p.joined && p.verified);
-  log(state, h, undefined, "person", "Someone left the porch. Your lights are off.", now);
+  log(state, h, undefined, "person", "Someone left the account. Your listings are off.", now);
 }
 
 export type ProfileInput = GenderFields & {
@@ -638,7 +647,7 @@ export function updateProfile(ctx: Ctx, door: Door, input: ProfileInput): Person
     if (base) household.home_base = base;
     else delete household.home_base;
   }
-  log(state, household, person.id, door, `${person.name} changed the porch.`, now);
+  log(state, household, person.id, door, `${person.name} changed the account.`, now);
   ctx.store.save(state);
   return person;
 }
@@ -656,7 +665,7 @@ export function updatePartner(ctx: Ctx, door: Door, input: PartnerInput): Person
   const now = nowOf(ctx);
   const { person: me, household } = mine(state, ctx);
   const p = household.people.find((x) => x.id === input.person_id);
-  if (!p) throw new ProtocolError("not_found", "There is no such person on your porch.");
+  if (!p) throw new ProtocolError("not_found", "There is no such person on your account.");
   if (p.joined && p.id !== me.id) {
     throw new ProtocolError(
       "has_login",
@@ -671,17 +680,17 @@ export function updatePartner(ctx: Ctx, door: Door, input: PartnerInput): Person
   if (input.age !== undefined && p.id !== me.id) p.age = partnerAge(input.age);
   if (hasGender(input)) p.genders = gendersOf(input);
   if (!household.example) household.display_name = realDisplayName(household.people);
-  log(state, household, me.id, door, `${me.name} changed the porch.`, now);
+  log(state, household, me.id, door, `${me.name} changed the account.`, now);
   ctx.store.save(state);
   return p;
 }
 
 // ---------------------------------------------------------------------------------------------
-// lights
+// listings
 
 export const OPEN_TO_ALL: OpenTo[] = [...new Set([...SINGLE_OPEN_ALL, ...HOUSEHOLD_OPEN_ALL])];
 
-export type LightInput = {
+export type ListingInput = {
   meet: Meet[];
   couple_mix?: CoupleMix[] | undefined;
   open_to: OpenTo[];
@@ -693,10 +702,10 @@ export type LightInput = {
   headline: string;
   note?: string | undefined;
   boundaries?: string[] | undefined;
-  when?: LightWhen | undefined;
+  when?: ListingWhen | undefined;
 };
 
-function validateWhen(w: LightWhen | undefined, now: Date): LightWhen {
+function validateWhen(w: ListingWhen | undefined, now: Date): ListingWhen {
   if (!w || w.kind === "open") return { kind: "open" };
   if (w.kind === "now") {
     const until = new Date(w.until);
@@ -745,8 +754,8 @@ function openToBase(kind: HouseholdKind, meet: Meet[]): OpenTo[] {
   return HOUSEHOLD_OPEN_ALL.filter((o) => o !== "invite_single" || singles);
 }
 
-type LightFields = Omit<
-  Light,
+type ListingFields = Omit<
+  Listing,
   "id" | "household_id" | "status" | "posted_via" | "created_at" | "last_confirmed_at"
 >;
 
@@ -764,13 +773,13 @@ function meetList(v: unknown): Meet[] {
 }
 
 // `kept` is what the profile already holds: a save may keep those values even when no longer offered.
-function validateLight(
-  input: LightInput,
+function validateListing(
+  input: ListingInput,
   household: Household,
   now: Date,
   offered?: readonly OpenTo[],
   kept: OpenTo[] = [],
-): LightFields {
+): ListingFields {
   const list = <T>(v: unknown, all: T[], name: string): T[] => {
     if (!Array.isArray(v) || v.length === 0 || !v.every((x) => all.includes(x as T))) {
       throw new ProtocolError("bad_input", `${name} needs at least one of ${all.join(", ")}.`);
@@ -805,7 +814,7 @@ function validateLight(
     .slice(0, 12);
   const clash = ownBoundaryClash(boundaries);
   if (clash) throw new ProtocolError("bad_input", clash);
-  const out: LightFields = {
+  const out: ListingFields = {
     meet,
     open_to: [...new Set(input.open_to)],
     where,
@@ -837,10 +846,10 @@ function validateLight(
   return out;
 }
 
-export function turnOnLight(ctx: Ctx, door: Door, input: LightInput): Light {
+export function createListing(ctx: Ctx, door: Door, input: ListingInput): Listing {
   const state = ctx.store.load();
   const now = nowOf(ctx);
-  requireMay(state, ctx, door, "post_lights", "turn on lights");
+  requireMay(state, ctx, door, "post_listings", "turn on listings");
   const { person, household } = mine(state, ctx);
   if (profileOf(state, household.id)) {
     throw new ProtocolError(
@@ -848,8 +857,8 @@ export function turnOnLight(ctx: Ctx, door: Door, input: LightInput): Light {
       "Your account already has a profile, and an account has one. Change that one instead of creating another.",
     );
   }
-  const fields = validateLight(input, household, now, state.choices?.open_to);
-  const light: Light = {
+  const fields = validateListing(input, household, now, state.choices?.open_to);
+  const listing: Listing = {
     id: uid("li"),
     household_id: household.id,
     ...fields,
@@ -859,64 +868,75 @@ export function turnOnLight(ctx: Ctx, door: Door, input: LightInput): Light {
     created_at: now.toISOString(),
     last_confirmed_at: now.toISOString(),
   };
-  state.lights.unshift(light);
-  log(state, household, person.id, door, `Turned on a light: ${light.headline}.`, now);
+  state.listings.unshift(listing);
+  log(state, household, person.id, door, `Turned on a listing: ${listing.headline}.`, now);
   ctx.store.save(state);
-  return light;
+  return listing;
 }
 
-export function editLight(ctx: Ctx, door: Door, lightId: string, input: LightInput): Light {
+export function editListing(ctx: Ctx, door: Door, listingId: string, input: ListingInput): Listing {
   const state = ctx.store.load();
   const now = nowOf(ctx);
-  requireMay(state, ctx, door, "post_lights", "change lights");
+  requireMay(state, ctx, door, "post_listings", "change listings");
   const { person, household } = mine(state, ctx);
-  const light = ownLight(state, household, lightId);
-  for (const k of ["couple_mix", "city", "radius_km", "other_vr", "game"] as const) delete light[k];
-  Object.assign(light, validateLight(input, household, now, state.choices?.open_to, light.open_to));
-  light.written_by = person.id;
-  light.posted_via = door;
-  light.last_confirmed_at = now.toISOString();
-  log(state, household, person.id, door, `${person.name} changed a light: ${light.headline}.`, now);
+  const listing = ownListing(state, household, listingId);
+  for (const k of ["couple_mix", "city", "radius_km", "other_vr", "game"] as const)
+    delete listing[k];
+  Object.assign(
+    listing,
+    validateListing(input, household, now, state.choices?.open_to, listing.open_to),
+  );
+  listing.written_by = person.id;
+  listing.posted_via = door;
+  listing.last_confirmed_at = now.toISOString();
+  log(
+    state,
+    household,
+    person.id,
+    door,
+    `${person.name} changed a listing: ${listing.headline}.`,
+    now,
+  );
   ctx.store.save(state);
-  return light;
+  return listing;
 }
 
-export function turnOffLight(ctx: Ctx, door: Door, lightId: string): Light {
+export function removeListing(ctx: Ctx, door: Door, listingId: string): Listing {
   const state = ctx.store.load();
-  requireMay(state, ctx, door, "post_lights", "turn off lights");
+  requireMay(state, ctx, door, "post_listings", "turn off listings");
   const { person, household } = mine(state, ctx);
-  const light = ownLight(state, household, lightId);
-  light.status = "off";
-  log(state, household, person.id, door, `Turned off a light: ${light.headline}.`, nowOf(ctx));
+  const listing = ownListing(state, household, listingId);
+  listing.status = "off";
+  log(state, household, person.id, door, `Turned off a listing: ${listing.headline}.`, nowOf(ctx));
   ctx.store.save(state);
-  return light;
+  return listing;
 }
 
-export function turnBackOn(ctx: Ctx, door: Door, lightId: string): Light {
+export function turnBackOn(ctx: Ctx, door: Door, listingId: string): Listing {
   const state = ctx.store.load();
   const now = nowOf(ctx);
-  requireMay(state, ctx, door, "post_lights", "turn on lights");
+  requireMay(state, ctx, door, "post_listings", "turn on listings");
   const { person, household } = mine(state, ctx);
-  const light = ownLight(state, household, lightId);
-  light.status = "on";
-  light.last_confirmed_at = now.toISOString();
-  log(state, household, person.id, door, `Turned a light back on: ${light.headline}.`, now);
+  const listing = ownListing(state, household, listingId);
+  listing.status = "on";
+  listing.last_confirmed_at = now.toISOString();
+  log(state, household, person.id, door, `Turned a listing back on: ${listing.headline}.`, now);
   ctx.store.save(state);
-  return light;
+  return listing;
 }
 
-function ownLight(state: State, h: Household, lightId: string): Light {
-  const light = state.lights.find((l) => l.id === lightId);
-  if (!light) throw new ProtocolError("not_found", `There is no light ${lightId}.`);
-  if (light.household_id !== h.id)
-    throw new ProtocolError("not_yours", "That light belongs to someone else.");
-  if (light.retired) {
+function ownListing(state: State, h: Household, listingId: string): Listing {
+  const listing = state.listings.find((l) => l.id === listingId);
+  if (!listing) throw new ProtocolError("not_found", `There is no listing ${listingId}.`);
+  if (listing.household_id !== h.id)
+    throw new ProtocolError("not_yours", "That listing belongs to someone else.");
+  if (listing.retired) {
     throw new ProtocolError(
       "retired",
       "An account has one profile now, and this older one was put away. Change your profile instead.",
     );
   }
-  return light;
+  return listing;
 }
 
 export function openToText(list: OpenTo[]): string {
@@ -924,68 +944,71 @@ export function openToText(list: OpenTo[]): string {
 }
 
 // ---------------------------------------------------------------------------------------------
-// knocks
+// likes
 
-export function sendKnock(
+/** Whether profile `to` has ever said no to a like from profile `from`. A like the sender withdrew is not a no. */
+export function declinedBefore(likes: Like[], from: string, to: string): boolean {
+  return likes.some(
+    (k) => k.from_household_id === from && k.to_household_id === to && k.status === "declined",
+  );
+}
+
+export function sendLike(
   ctx: Ctx,
   door: Door,
-  input: { light_id: string; reason: string; kind?: LikeKind },
-): Knock {
+  input: { listing_id: string; reason: string; kind?: LikeKind },
+): Like {
   const state = settle(ctx);
   const now = nowOf(ctx);
-  requireMay(state, ctx, door, "send_knocks", "send knocks");
+  requireMay(state, ctx, door, "send_likes", "send likes");
   const reason = validateReason(input.reason);
   const { person, household: from } = mine(state, ctx);
-  const light = state.lights.find((l) => l.id === input.light_id);
-  const to = light ? state.households.find((h) => h.id === light.household_id) : undefined;
-  if (!light || !to) throw new ProtocolError("not_found", `There is no light ${input.light_id}.`);
+  const listing = state.listings.find((l) => l.id === input.listing_id);
+  const to = listing ? state.households.find((h) => h.id === listing.household_id) : undefined;
+  if (!listing || !to)
+    throw new ProtocolError("not_found", `There is no listing ${input.listing_id}.`);
   if (to.id === from.id)
-    throw new ProtocolError("own_light", "You cannot knock on your own light.");
-  // The same rule the database enforces with a trigger: nobody is behind a fictional sample, so
-  // it can hold no like and no chat. The screen never offers one either.
-  if (to.sample)
-    throw new ProtocolError(
-      "sample_profile",
-      "This is a fictional sample profile. No person receives likes or messages here.",
-    );
-  if (!isLive(light, now)) {
-    throw new ProtocolError("light_not_live", "That light is not on the street.");
+    throw new ProtocolError("own_listing", "You cannot like on your own listing.");
+  // The same rule the database enforces: nobody is behind a made-up profile (a fictional sample,
+  // or a scripted example of the keyless demo), so it receives no like and holds no chat.
+  if (to.sample || to.example) throw new ProtocolError("sample_profile", FICTIONAL_SAMPLE_REFUSAL);
+  if (!isLive(listing, now)) {
+    throw new ProtocolError("listing_not_live", "That listing is not on the browse.");
   }
-  // knocking shows the knocking profile to the other side, so it needs a light of its own
-  const ownLights = liveLightsOf(state, from, now);
-  if (ownLights.length === 0) {
+  // liking shows the liking profile to the other side, so it needs a listing of its own
+  const ownListings = liveListingsOf(state, from, now);
+  if (ownListings.length === 0) {
     throw new ProtocolError(
-      "no_light",
-      "Turn on a light of your own first: knocking shows you to the other side.",
+      "no_listing",
+      "Turn on a listing of your own first: liking shows you to the other side.",
     );
   }
-  const fit = fitsViewer(light, to, from, ownLights, state.choices?.open_to);
+  const fit = fitsViewer(listing, to, from, ownListings, state.choices?.open_to);
   if (!fit.fits)
-    throw new ProtocolError("does_not_fit", `This light does not fit you: ${fit.reason}`);
+    throw new ProtocolError("does_not_fit", `This listing does not fit you: ${fit.reason}`);
   const kind = chooseKind(
     input.kind,
-    likeKinds(light, to, from, ownLights, state.choices?.open_to),
+    likeKinds(listing, to, from, ownListings, state.choices?.open_to),
   );
-  const dup = state.knocks.find(
+  const dup = state.likes.find(
     (k) =>
-      k.light_id === light.id &&
+      k.listing_id === listing.id &&
       k.from_household_id === from.id &&
-      (k.status === "waiting" || k.status === "door_open"),
+      (k.status === "waiting" || k.status === "matched"),
   );
-  if (dup)
-    throw new ProtocolError("already_knocked", "Your profile already knocked on this light.");
+  if (dup) throw new ProtocolError("already_liked", "Your profile already liked on this listing.");
+  // a no is final: once a profile declined a like from this one, no listing of it can be liked again
+  if (declinedBefore(state.likes, from.id, to.id))
+    throw new ProtocolError("declined_before", DECLINED_BEFORE_REFUSAL);
   const mandate = mandateOf(state, person.id);
-  if (knocksLeft(state.knocks, mandate, from.id, now) <= 0) {
-    throw new ProtocolError(
-      "daily_limit",
-      `The daily limit of ${mandate.knocks_per_day} knocks is used up. The limit counts knocks through the app and through the assistant together.`,
-    );
+  if (likesLeft(state.likes, mandate, from.id, now) <= 0) {
+    throw new ProtocolError("daily_limit", dailyLimitRefusal(mandate.likes_per_day));
   }
 
-  // The knock is the sending profile's yes. The profile it goes to answers it once.
-  const knock: Knock = {
+  // The like is the sending profile's yes. The profile it goes to answers it once.
+  const like: Like = {
     id: uid("kn"),
-    light_id: light.id,
+    listing_id: listing.id,
     from_household_id: from.id,
     to_household_id: to.id,
     reason,
@@ -995,15 +1018,15 @@ export function sendKnock(
     status: "waiting",
     kind,
   };
-  state.knocks.unshift(knock);
+  state.likes.unshift(like);
   // example profiles answer a few seconds later, so a lone tester still sees a door open
   if (to.example) {
-    state.script[knock.id] = { answer: DECLINERS.has(to.id) ? "no" : "yes", after_ms: 2500 };
+    state.script[like.id] = { answer: DECLINERS.has(to.id) ? "no" : "yes", after_ms: 2500 };
   }
-  log(state, from, person.id, door, `${person.name} knocked on ${to.display_name}'s light.`, now);
-  if (!to.example) log(state, to, undefined, door, `${from.display_name} knocked.`, now);
+  log(state, from, person.id, door, `${person.name} liked on ${to.display_name}'s listing.`, now);
+  if (!to.example) log(state, to, undefined, door, `${from.display_name} liked.`, now);
   ctx.store.save(state);
-  return knock;
+  return like;
 }
 
 const KIND_DOES_NOT_FIT: Record<LikeKind, string> = {
@@ -1021,57 +1044,60 @@ function chooseKind(asked: LikeKind | undefined, fitting: LikeKind[]): LikeKind 
   return asked ?? (fitting.includes("date") ? "date" : "friends");
 }
 
-// The profile a knock was sent to answers it, once. Any of its people may, and so may an
-// assistant whose person allowed "answer knocks". A yes opens the door and a chat.
-export function answerKnock(
+// The profile a like was sent to answers it, once. Any of its people may, and so may an
+// assistant whose person allowed "answer likes". A yes opens the door and a chat.
+export function answerLike(
   ctx: Ctx,
   door: Door,
-  input: { knock_id: string; answer: "yes" | "no" | "yes_as_friends" },
-): Knock {
+  input: { like_id: string; answer: "yes" | "no" | "yes_as_friends" },
+): Like {
   const state = settle(ctx);
   const now = nowOf(ctx);
-  requireMay(state, ctx, door, "answer_knocks", "answer knocks");
+  requireMay(state, ctx, door, "answer_likes", "answer likes");
   if (input.answer !== "yes" && input.answer !== "no" && input.answer !== "yes_as_friends") {
     throw new ProtocolError("bad_input", 'answer must be "yes", "no" or "yes_as_friends".');
   }
+  if (input.answer !== "no") requireMay(state, ctx, door, "say_yes", "say yes to a like");
   const { person, household } = mine(state, ctx);
-  const knock = state.knocks.find((k) => k.id === input.knock_id);
-  if (
-    !knock ||
-    (knock.to_household_id !== household.id && knock.from_household_id !== household.id)
-  ) {
-    throw new ProtocolError("not_found", `There is no knock ${input.knock_id}.`);
+  const like = state.likes.find((k) => k.id === input.like_id);
+  if (!like || (like.to_household_id !== household.id && like.from_household_id !== household.id)) {
+    throw new ProtocolError("not_found", `There is no like ${input.like_id}.`);
   }
-  if (knock.to_household_id !== household.id) {
+  if (like.to_household_id !== household.id) {
     throw new ProtocolError(
       "theirs_to_answer",
-      "The profile you knocked on answers this one. You will see it here as soon as they do.",
+      "The profile you liked on answers this one. You will see it here as soon as they do.",
     );
   }
-  if (knock.status !== "waiting") {
+  if (input.answer !== "no") {
+    const from = state.households.find((h) => h.id === like.from_household_id);
+    if (from?.sample || from?.example)
+      throw new ProtocolError("sample_profile", FICTIONAL_SAMPLE_REFUSAL);
+  }
+  if (like.status !== "waiting") {
     throw new ProtocolError(
       "not_waiting",
-      `This knock is already ${knock.status.replace("_", " ")}.`,
+      `This like is already ${like.status.replace("_", " ")}.`,
     );
   }
   if (input.answer === "yes_as_friends") {
-    if (likeKindOf(knock) === "friends")
+    if (likeKindOf(like) === "friends")
       throw new ProtocolError("bad_input", "A friends like is answered yes or no.");
-    const liked = state.lights.find((l) => l.id === knock.light_id);
+    const liked = state.listings.find((l) => l.id === like.listing_id);
     if (!liked || !openToFriends(liked, household, state.choices?.open_to))
       throw new ProtocolError(
         "not_open_to_friends",
         "Yes, as friends needs your profile to be open to friendship (a couple or group: friendship or social first).",
       );
   }
-  knock.status = input.answer === "no" ? "declined" : "door_open";
-  if (input.answer === "yes_as_friends") knock.answered_as = "friends";
-  knock.answered_by = person.id;
-  knock.answered_via = door;
-  knock.answered_at = now.toISOString();
-  delete state.script[knock.id];
-  if (knock.status === "door_open") openConversation(state, knock, now);
-  const other = householdOf(state, knock.from_household_id);
+  like.status = input.answer === "no" ? "declined" : "matched";
+  if (input.answer === "yes_as_friends") like.answered_as = "friends";
+  like.answered_by = person.id;
+  like.answered_via = door;
+  like.answered_at = now.toISOString();
+  delete state.script[like.id];
+  if (like.status === "matched") openConversation(state, like, now);
+  const other = householdOf(state, like.from_household_id);
   log(
     state,
     household,
@@ -1083,24 +1109,24 @@ export function answerKnock(
     now,
   );
   ctx.store.save(state);
-  return { ...knock, kind: likeKindOf(knock) };
+  return { ...like, kind: likeKindOf(like) };
 }
 
-export function withdrawKnock(ctx: Ctx, door: Door, knockId: string): Knock {
+export function withdrawLike(ctx: Ctx, door: Door, likeId: string): Like {
   const state = settle(ctx);
-  requireMay(state, ctx, door, "send_knocks", "withdraw knocks");
+  requireMay(state, ctx, door, "send_likes", "withdraw likes");
   const { person, household } = mine(state, ctx);
-  const knock = state.knocks.find((k) => k.id === knockId);
-  if (!knock || knock.from_household_id !== household.id) {
-    throw new ProtocolError("not_found", "There is no knock of yours with that id.");
+  const like = state.likes.find((k) => k.id === likeId);
+  if (!like || like.from_household_id !== household.id) {
+    throw new ProtocolError("not_found", "There is no like of yours with that id.");
   }
-  if (knock.status !== "waiting")
-    throw new ProtocolError("not_waiting", "Only a waiting knock can be withdrawn.");
-  knock.status = "withdrawn";
-  delete state.script[knock.id];
-  log(state, household, person.id, door, "Withdrew a knock.", nowOf(ctx));
+  if (like.status !== "waiting")
+    throw new ProtocolError("not_waiting", "Only a waiting like can be withdrawn.");
+  like.status = "withdrawn";
+  delete state.script[like.id];
+  log(state, household, person.id, door, "Withdrew a like.", nowOf(ctx));
   ctx.store.save(state);
-  return { ...knock, kind: likeKindOf(knock) };
+  return { ...like, kind: likeKindOf(like) };
 }
 
 // Applies scripted replies of example profiles whose time has come, and saves when anything
@@ -1109,21 +1135,21 @@ export function settle(ctx: Ctx): State {
   const state = ctx.store.load();
   const now = nowOf(ctx);
   let changed = false;
-  for (const knock of state.knocks) {
-    const reply = state.script[knock.id];
+  for (const like of state.likes) {
+    const reply = state.script[like.id];
     if (!reply) continue;
-    if (knock.status !== "waiting") {
-      delete state.script[knock.id];
+    if (like.status !== "waiting") {
+      delete state.script[like.id];
       changed = true;
       continue;
     }
-    const due = new Date(new Date(knock.created_at).getTime() + reply.after_ms);
+    const due = new Date(new Date(like.created_at).getTime() + reply.after_ms);
     if (due.getTime() > now.getTime()) continue;
-    knock.status = reply.answer === "yes" ? "door_open" : "declined";
-    knock.answered_via = "person";
-    knock.answered_at = due.toISOString();
-    delete state.script[knock.id];
-    if (knock.status === "door_open") openConversation(state, knock, due, true);
+    like.status = reply.answer === "yes" ? "matched" : "declined";
+    like.answered_via = "person";
+    like.answered_at = due.toISOString();
+    delete state.script[like.id];
+    if (like.status === "matched") openConversation(state, like, due, true);
     changed = true;
   }
   if (changed) ctx.store.save(state);
@@ -1137,8 +1163,8 @@ export const EXAMPLE_HELLO = (name: string) =>
   `Hello from ${name}! We are one of ${appName()}'s example profiles, made up so Browse is never empty, so nobody will write back here. When a real profile says yes to you, you talk with them right here, just like this.`;
 
 // `scripted`: an example profile said yes by script, so it says hello and that it is fictional.
-function openConversation(state: State, knock: Knock, at: Date, scripted = false): Conversation {
-  const [a, b] = [knock.from_household_id, knock.to_household_id].sort() as [string, string];
+function openConversation(state: State, like: Like, at: Date, scripted = false): Conversation {
+  const [a, b] = [like.from_household_id, like.to_household_id].sort() as [string, string];
   state.conversations ??= [];
   state.messages ??= [];
   let c = state.conversations.find((x) => x.household_a === a && x.household_b === b);
@@ -1147,30 +1173,30 @@ function openConversation(state: State, knock: Knock, at: Date, scripted = false
       id: uid("cv"),
       household_a: a,
       household_b: b,
-      knock_id: knock.id,
+      like_id: like.id,
       created_at: at.toISOString(),
-      read: { [knock.to_household_id]: at.toISOString() },
+      read: { [like.to_household_id]: at.toISOString() },
     };
     state.conversations.push(c);
   } else delete c.closed;
-  c.kind = matchKindOf(knock);
+  c.kind = matchKindOf(like);
   // The chat starts with the message the like carried, from the one who liked, dated at the like.
   // Once per like, however often the pair meets again.
-  const sender = knock.sent_by ? findPerson(state, knock.sent_by) : null;
-  if ((!knock.sent_by || sender) && !state.messages.some((m) => m.knock_id === knock.id)) {
+  const sender = like.sent_by ? findPerson(state, like.sent_by) : null;
+  if ((!like.sent_by || sender) && !state.messages.some((m) => m.like_id === like.id)) {
     state.messages.push({
       id: uid("msg"),
       seq: nextSeq(state),
       conversation_id: c.id,
-      household_id: knock.from_household_id,
-      ...(knock.sent_by ? { person_id: knock.sent_by } : {}),
-      via: knock.sent_via,
-      text: knock.reason,
-      at: knock.created_at,
-      knock_id: knock.id,
+      household_id: like.from_household_id,
+      ...(like.sent_by ? { person_id: like.sent_by } : {}),
+      via: like.sent_via,
+      text: like.reason,
+      at: like.created_at,
+      like_id: like.id,
     });
   }
-  const to = state.households.find((h) => h.id === knock.to_household_id);
+  const to = state.households.find((h) => h.id === like.to_household_id);
   if (scripted && to?.example) {
     state.messages.push({
       id: uid("msg"),
@@ -1213,7 +1239,7 @@ function messageView(state: State, m: Message, hh: string): MessageView {
     via: m.via,
     text: m.text,
     at: m.at,
-    ...(m.knock_id ? { knock_id: m.knock_id } : {}),
+    ...(m.like_id ? { like_id: m.like_id } : {}),
   };
 }
 
@@ -1224,7 +1250,7 @@ function conversationView(state: State, c: Conversation, hh: string): Conversati
   const readAt = c.read?.[hh] ?? "";
   return {
     id: c.id,
-    ...(c.knock_id ? { knock_id: c.knock_id } : {}),
+    ...(c.like_id ? { like_id: c.like_id } : {}),
     created_at: c.created_at,
     closed: Boolean(c.closed),
     kind: c.kind ?? "date",
@@ -1238,7 +1264,7 @@ function conversationView(state: State, c: Conversation, hh: string): Conversati
     },
     ...(last ? { last_message: messageView(state, last, hh) } : {}),
     // the message a like carried is never unread: one side wrote it, the other read it to say yes
-    unread: msgs.filter((m) => m.household_id !== hh && !m.knock_id && m.at > readAt).length,
+    unread: msgs.filter((m) => m.household_id !== hh && !m.like_id && m.at > readAt).length,
   };
 }
 
@@ -1291,8 +1317,13 @@ export function sendMessage(
   const { person, household } = mine(state, ctx);
   const c = myConversation(state, household.id, input.conversation_id);
   if (c.closed) throw new ProtocolError("closed", "This conversation is closed.");
+  const other = state.households.find(
+    (h) => h.id === (c.household_a === household.id ? c.household_b : c.household_a),
+  );
+  if (other?.sample || other?.example)
+    throw new ProtocolError("sample_profile", FICTIONAL_SAMPLE_REFUSAL);
   const text = cleanMessage(input.text);
-  const sent = (state.messages ?? []).filter((m) => m.household_id === household.id && !m.knock_id);
+  const sent = (state.messages ?? []).filter((m) => m.household_id === household.id && !m.like_id);
   const within = (ms: number) =>
     sent.filter((m) => now.getTime() - new Date(m.at).getTime() < ms).length;
   if (within(60_000) >= MESSAGES_PER_MINUTE) {
@@ -1304,7 +1335,7 @@ export function sendMessage(
   if (within(24 * 3600_000) >= MESSAGES_PER_DAY) {
     throw new ProtocolError(
       "daily_limit",
-      `Your porch has sent ${MESSAGES_PER_DAY} messages today, the most for one day. Try again tomorrow.`,
+      `Your account has sent ${MESSAGES_PER_DAY} messages today, the most for one day. Try again tomorrow.`,
     );
   }
   const m: Message = {
@@ -1331,7 +1362,7 @@ export function sendMessage(
 export function setMandate(
   ctx: Ctx,
   door: Door,
-  patch: { may?: Partial<Mandate["may"]>; knocks_per_day?: number },
+  patch: { may?: Partial<Mandate["may"]>; likes_per_day?: number },
 ): Mandate {
   requirePerson(door, "change what the assistant may do");
   const state = ctx.store.load();
@@ -1342,8 +1373,8 @@ export function setMandate(
     state.mandates.push(m);
   }
   if (patch.may) m.may = { ...m.may, ...patch.may };
-  if (patch.knocks_per_day !== undefined) {
-    m.knocks_per_day = Math.max(0, Math.min(50, Math.round(patch.knocks_per_day)));
+  if (patch.likes_per_day !== undefined) {
+    m.likes_per_day = Math.max(0, Math.min(50, Math.round(patch.likes_per_day)));
   }
   log(
     state,

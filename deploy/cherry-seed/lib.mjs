@@ -90,6 +90,8 @@ export function generateInstance({ name, slug, appId, appPort, apiPort, homePort
       CS_FEED_TOKEN: token(),
       CS_WEBHOOK_TOKEN: token(),
       CS_MANAGED_KEY: randomBytes(32).toString('base64'),
+      // The key the database's job (or the lab) shows the chat copy writer of odp-managed (ODP_CHAT_COPIES_KEY).
+      CS_CHAT_COPIES_KEY: randomBytes(32).toString('base64url'),
       CS_PLC_PG_PASSWORD: hex(24),
       CS_PDS_JWT_SECRET: hex(32),
       CS_PDS_ADMIN_PASSWORD: hex(32),
@@ -128,7 +130,7 @@ export function readInstance(dir) {
  * `home` names the home's slug and https port; an instance with its own home is that home, and the apps of
  * the kept demo each point at the one home they share.
  */
-export function sharedHomeSettings(values, { slug, port, spaceUri }) {
+export function sharedHomeSettings(values, { slug, port, spaceUri, pdsHost, accountsHost }) {
   // Service names end in .localhost so a browser resolves them to loopback; atproto refuses that
   // ending for handles, which keep the .odp.test domain.
   return {
@@ -137,8 +139,8 @@ export function sharedHomeSettings(values, { slug, port, spaceUri }) {
       primary: 'local',
       defaultBackup: null,
       homes: [{
-        id: 'local', name: 'Local home', pdsUrl: `https://pds.${slug}.localhost:${port}`, handleDomain: `pds.${slug}.odp.test`, backup: false,
-        accountsUrl: `https://accounts.${slug}.localhost:${port}`, spaceUri, appJwk: JSON.parse(values.CS_APP_JWK),
+        id: 'local', name: 'Local home', pdsUrl: `https://${pdsHost ?? `pds.${slug}.localhost:${port}`}`, handleDomain: `pds.${slug}.odp.test`, backup: false,
+        accountsUrl: `https://${accountsHost ?? `accounts.${slug}.localhost:${port}`}`, spaceUri, appJwk: JSON.parse(values.CS_APP_JWK),
       }],
     }),
   }

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { SignInForm, SignUpForm } from "@/components/AccountForms";
 import { GenderPicker } from "@/components/GenderPicker";
 import { IntimateTagsEditor } from "@/components/IntimateTagsEditor";
-import { LightCard } from "@/components/LightCard";
+import { ListingCard } from "@/components/ListingCard";
 import { ProfileSharingEditor } from "@/components/ProfileSharingEditor";
 import { TagPicker } from "@/components/TagPicker";
 import {
@@ -19,10 +19,24 @@ import {
   type GalleryVideo,
   type GallerySnapshot,
 } from "@/lib/open-dating/gallery";
+import {
+  fromRecordKind,
+  leadsFromNew,
+  makeMainPicture,
+  setKindOfNewPicture,
+  type MainTarget,
+} from "@/lib/open-dating/main-picture";
 import { SpaceError } from "@/lib/open-dating/space";
 import { readMediaDraft, writeMediaDraft } from "@/lib/open-dating/draft-media";
 import { squareOrFail, type PictureKind } from "@/lib/cherishly/api";
-import { DRAFT_KEY, moveLegacyDraft, readPictureDraft, writePictureDraft } from "@/lib/draft";
+import { DRAFT_KEY, readPictureDraft, writePictureDraft } from "@/lib/draft";
+import {
+  discardForeignDrafts,
+  draftsAreForeign,
+  stampDrafts,
+} from "@/lib/cherishly/local-leftovers";
+import { useLoginId } from "@/lib/cherishly/use-login-id";
+import { useDraftOwner } from "@/lib/cherishly/use-draft-owner";
 import { ALL_PLACES, OPEN_TO_LABEL, PLACE_LABEL, openToText } from "@/lib/format";
 import {
   draftFromGenders,
@@ -48,8 +62,8 @@ import type {
   CoupleMix,
   Household,
   HouseholdKind,
-  Light,
-  LightWhen,
+  Listing,
+  ListingWhen,
   Meet,
   OpenTo,
   Place,
@@ -131,6 +145,8 @@ type PictureDraft = {
   kind: PictureKind;
   /** the account's stored picture is to go */
   remove: boolean;
+  /** the first new picture was chosen from the gallery as the main one */
+  promote?: boolean;
 };
 
 const NO_PICTURE: PictureDraft = { blob: null, url: "", kind: "photo", remove: false };
@@ -149,7 +165,6 @@ function fixPerson(p: PersonDraft): PersonDraft {
 }
 
 function readDraft(): { draft: Draft; step: number; stepId?: StepId } | null {
-  moveLegacyDraft();
   try {
     const raw = window.localStorage.getItem(DRAFT_KEY);
     if (!raw) return null;
@@ -186,7 +201,7 @@ function clearDraft() {
   writePictureDraft(null);
 }
 
-function fromLight(l: Light, base: Draft): Draft {
+function fromListing(l: Listing, base: Draft): Draft {
   const local = (iso: string) => localInput(new Date(iso));
   return {
     ...base,
@@ -206,11 +221,11 @@ function fromLight(l: Light, base: Draft): Draft {
 }
 
 // Everything the account and its profile say now, as the editor holds it.
-function fromAccount(h: Household, l: Light, personId: string): Draft {
+function fromAccount(h: Household, l: Listing, personId: string): Draft {
   const self = h.people.find((p) => p.id === personId);
   const about = h.about?.trim() ?? "";
   const legacy = !about && l.note ? l.note : "";
-  return fromLight(l, {
+  return fromListing(l, {
     ...EMPTY,
     kind: h.kind,
     me: {
@@ -272,7 +287,7 @@ function autoHeadline(open: OpenTo[]): string {
 }
 
 // A headline someone wrote earlier stays; one that was made from "open to" is made again.
-function keepHeadline(l: Light | null | undefined): string | undefined {
+function keepHeadline(l: Listing | null | undefined): string | undefined {
   if (!l) return undefined;
   return l.headline === autoHeadline(l.open_to) ? undefined : l.headline;
 }
@@ -418,9 +433,31 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
   const [tagPerson, setTagPerson] = useState(-1);
   const heading = useRef<HTMLHeadingElement>(null);
   const tagBaseline = useRef<Record<string, { tags: string[]; interests: string[] }>>({});
+  // This page created the profile already, and only its gallery failed: the button on the last
+  // step then saves the gallery again, never a second profile (an account has one).
+  const [created, setCreated] = useState(false);
 
+  // The account is known once `ready`; a draft another account made is dropped, never shown.
+  // The login's own id, which stays the same when an invite is accepted (the person's id does not).
+  const login = useLoginId();
+  const accountId = login ?? null;
+  const known = ready && login !== undefined;
+  // Signed out (or switched) while this page is open: the state in memory is that account's, so it is
+  // wiped and not written again.
+  const { stale } = useDraftOwner(accountId, loaded && mediaReady, () => {
+    setCreated(false);
+    setDraft(EMPTY);
+    setPic(NO_PICTURE);
+    setExtraImages([]);
+    setVideos([]);
+    setStepIndex(0);
+  });
+  const mediaRead = useRef(false);
   useEffect(() => {
-    void readMediaDraft()
+    if (!known || mediaRead.current) return;
+    mediaRead.current = true;
+    void discardForeignDrafts(accountId)
+      .then((dropped) => (dropped ? null : readMediaDraft()))
       .then((saved) => {
         if (saved) {
           setExtraImages(saved.images);
@@ -429,15 +466,16 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
         setMediaReady(true);
       })
       .catch(() => setMediaReady(true));
-  }, []);
+  }, [known, accountId]);
   useEffect(() => {
-    if (!mediaReady) return;
+    if (!mediaReady || stale) return;
     if (extraImages.length || videos.length) mediaDraftCleared.current = false;
+    if (extraImages.length || videos.length) stampDrafts(accountId);
     if (!mediaDraftCleared.current)
       void writeMediaDraft(
         extraImages.length || videos.length ? { images: extraImages, videos } : null,
       ).catch(() => {});
-  }, [extraImages, videos, mediaReady]);
+  }, [extraImages, videos, mediaReady, accountId, stale]);
 
   const myHousehold = state && me ? householdOfPerson(state, me.person_id) : null;
   const profile = state && myHousehold ? profileOf(state, myHousehold.id) : null;
@@ -498,8 +536,11 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
       setLoaded(true);
       return;
     }
-    if (!ready) return;
-    const saved = readDraft();
+    if (!known) return;
+    // a draft another account made is not read (and is removed)
+    const foreign = draftsAreForeign(accountId);
+    if (foreign) void discardForeignDrafts(accountId);
+    const saved = foreign ? null : readDraft();
     if (saved) {
       setDraft(saved.draft);
       const previous = steps.filter((step) => step !== "tags");
@@ -507,7 +548,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
       const restored = stepId === "account" && me ? "words" : stepId;
       setStepIndex(restored ? Math.max(0, steps.indexOf(restored)) : 0);
     }
-    const stored = readPictureDraft();
+    const stored = foreign ? null : readPictureDraft();
     if (stored) {
       void fetch(stored.url)
         .then((r) => r.blob())
@@ -515,12 +556,15 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
         .catch(() => writePictureDraft(null));
     }
     setLoaded(true);
-  }, [loaded, editMode, state, ready, me, myHousehold, profile, steps]);
+  }, [loaded, editMode, state, ready, me, myHousehold, profile, steps, accountId, known]);
 
   useEffect(() => {
     const current = steps[Math.min(stepIndex, steps.length - 1)];
-    if (loaded && !editMode && current) writeDraft(draft, stepIndex, current);
-  }, [draft, stepIndex, steps, loaded, editMode]);
+    if (loaded && !editMode && current && !stale) {
+      stampDrafts(accountId);
+      writeDraft(draft, stepIndex, current);
+    }
+  }, [draft, stepIndex, steps, loaded, editMode, accountId, stale]);
 
   // An account without a profile yet (rare: its people are there already): "About you" and home
   // base start with what the account says.
@@ -642,7 +686,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
     document.getElementById(`sec-${s}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  const when: LightWhen =
+  const when: ListingWhen =
     draft.when === "window" && draft.from && draft.to
       ? {
           kind: "window",
@@ -651,7 +695,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
         }
       : { kind: "open" };
 
-  const lightInput = () => ({
+  const listingInput = () => ({
     meet: draft.meet,
     ...(draft.meet.includes("couples") && draft.couple_mix.length
       ? { couple_mix: draft.couple_mix }
@@ -721,30 +765,42 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
       return showProblem("picture", "Keep a picture with your videos.");
     setBusy(true);
     const before = myHousehold;
-    const res = await finish({
-      light: lightInput(),
-      ...(editing ? { edit_light_id: editing.id } : {}),
-      ...(editing || !before ? { household: householdInput() } : {}),
-      ...(!editing && before && draft.me.tagEdits ? { self_tags: tagInput(draft.me) } : {}),
-      ...(before && (draft.me.tagEdits || tagPartners.some(({ person }) => person.tagEdits))
-        ? { tag_baseline: tagBaseline.current }
-        : {}),
-    });
-    if (!res.ok) {
-      setBusy(false);
-      if (editMode) {
-        setError(res.error);
-        setErrorAt(null);
-        return;
+    // the profile was created on an earlier press and only its gallery is left to save
+    if (editMode || !created) {
+      const res = await finish({
+        listing: listingInput(),
+        ...(editing ? { edit_listing_id: editing.id } : {}),
+        ...(editing || !before ? { household: householdInput() } : {}),
+        ...(!editing && before && draft.me.tagEdits ? { self_tags: tagInput(draft.me) } : {}),
+        ...(before && (draft.me.tagEdits || tagPartners.some(({ person }) => person.tagEdits))
+          ? { tag_baseline: tagBaseline.current }
+          : {}),
+      });
+      if (!res.ok) {
+        setBusy(false);
+        if (editMode) {
+          setError(res.error);
+          setErrorAt(null);
+          return;
+        }
+        // The account has its profile already (made in another tab, or by its assistant): this
+        // one is not made, and the person goes to the one there is. Pictures and videos chosen
+        // here stay in this browser, and the editor offers them to save.
+        if (res.code === "has_profile") {
+          notify(res.error);
+          void navigate({ to: "/profile", replace: true });
+          return;
+        }
+        return setError(res.error);
       }
-      return setError(res.error);
-    }
-    // an account that was there before the profile keeps its words through updateProfile
-    if (!editing && before) {
-      const about = draft.about.trim();
-      const base = draft.home_base.trim();
-      if (about !== (before.about ?? "").trim() || base !== (before.home_base ?? ""))
-        run({ type: "updateProfile", about, home_base: base });
+      if (!editMode) setCreated(true);
+      // an account that was there before the profile keeps its words through updateProfile
+      if (!editing && before) {
+        const about = draft.about.trim();
+        const base = draft.home_base.trim();
+        if (about !== (before.about ?? "").trim() || base !== (before.home_base ?? ""))
+          run({ type: "updateProfile", about, home_base: base });
+      }
     }
     let gallerySaveError: string | null = null;
     try {
@@ -752,13 +808,15 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
         ...(editMode && galleryOriginal
           ? { original: galleryOriginal, images: savedImages, videos: savedVideos }
           : {}),
-        lead: { blob: pic.blob, remove: pic.remove, kind: pic.kind },
+        lead: { blob: pic.blob, remove: pic.remove, kind: pic.kind, promote: pic.promote === true },
         newImages: extraImages,
         newVideos: videos,
       });
       mediaDraftCleared.current = true;
       setExtraImages([]);
       setVideos([]);
+      // the promoted new picture is saved now; the next load starts from the saved record
+      setPic((current) => (current.promote ? { ...current, promote: false } : current));
       await writeMediaDraft(null);
       if (editMode) setGalleryReload((value) => value + 1);
     } catch (cause) {
@@ -768,8 +826,10 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
       !gallerySaveError &&
       (pic.blob ||
         pic.remove ||
+        pic.promote ||
         extraImages.length ||
         videos.length ||
+        (galleryOriginal && savedImages[0]?.record !== galleryOriginal.images[0]) ||
         (before && pic.kind !== before.picture_kind))
     )
       await reload();
@@ -786,7 +846,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
     if (!gallerySaveError) clearDraft();
     notify(
       gallerySaveError
-        ? `Your profile text was saved, but the gallery was not: ${gallerySaveError} Your files are still here to retry.`
+        ? `Your profile is made, but its gallery was not saved: ${gallerySaveError} Your files are still here: press Save the gallery again.`
         : "Your profile is on. These are the profiles that fit you.",
     );
     if (!gallerySaveError) void navigate({ to: "/browse" });
@@ -822,7 +882,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
     verified: myHousehold?.verified ?? false,
     last_active: now.toISOString(),
   };
-  const preview: Light = {
+  const preview: Listing = {
     id: "preview",
     household_id: previewHousehold.id,
     meet: draft.meet.length ? draft.meet : ["Woman"],
@@ -884,8 +944,10 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
             pic={pic}
             setPic={(p) => {
               setPic(p);
-              if (!editMode)
+              if (!editMode) {
+                stampDrafts(accountId);
                 writePictureDraft(p.blob && p.url ? { url: p.url, kind: p.kind } : null);
+              }
             }}
             initials={previewPeople
               .map((p) => p.name.charAt(0).toUpperCase())
@@ -1090,7 +1152,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                   <label htmlFor="game">Which game and server or world?</label>
                   <input
                     id="game"
-                    placeholder="Final Fantasy XIV, Light data centre"
+                    placeholder="Final Fantasy XIV, Listing data centre"
                     value={draft.game}
                     onChange={(e) => set({ game: e.target.value })}
                   />
@@ -1333,14 +1395,14 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
   const previewCard = (
     <aside className="pl-preview" aria-label="Preview">
       <h2>How it will look in Browse</h2>
-      <LightCard light={preview} household={previewHousehold} now={now} preview />
+      <ListingCard listing={preview} household={previewHousehold} now={now} preview />
     </aside>
   );
 
   // ---- the editor: every question on one page, filled in, saved in one go ----
   if (editMode && editing) {
     const held = me?.held;
-    const visible = isLive(editing, now) && !held;
+    const visible = isLive(editing, now) && !held && !me?.reading;
     return (
       <>
         <header className="pl-pagehead pl-editor-head">
@@ -1357,14 +1419,16 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                     ? "Hidden while we look at it"
                     : editing.status === "off"
                       ? "Hidden from Browse"
-                      : "Not in Browse: its time window is over"}
+                      : me?.reading
+                        ? "Not in Browse yet"
+                        : "Not in Browse: its time window is over"}
               </span>
               {editing.status === "on" ? (
                 <button
                   type="button"
                   className="pl-btn pl-btn-ghost pl-btn-sm"
                   onClick={() => {
-                    const r = run({ type: "turnOffLight", light_id: editing.id });
+                    const r = run({ type: "removeListing", listing_id: editing.id });
                     if (!r.ok) return notify(r.error);
                     notify("Your profile is hidden. Nobody new finds it in Browse.");
                   }}
@@ -1376,7 +1440,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                   type="button"
                   className="pl-btn pl-btn-ghost pl-btn-sm"
                   onClick={() => {
-                    const r = run({ type: "turnBackOn", light_id: editing.id });
+                    const r = run({ type: "turnBackOn", listing_id: editing.id });
                     if (!r.ok) return notify(r.error);
                     notify("Your profile is visible in Browse again.");
                   }}
@@ -1461,7 +1525,9 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
           {body(step)}
           {step === "words" ? (
             <p className="pl-meta">
-              New profiles appear on {appName()} only. You can choose other apps in My profile.
+              {created
+                ? "Your profile is made. Only its pictures and videos are left to save. Its answers can be changed in My profile."
+                : `New profiles appear on ${appName()} only. You can choose other apps in My profile.`}
             </p>
           ) : null}
 
@@ -1471,7 +1537,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
 
           {step !== "account" ? (
             <div className="pl-wizard-nav">
-              {index > 0 ? (
+              {index > 0 && !created ? (
                 <button type="button" className="pl-btn pl-btn-ghost" onClick={() => go(index - 1)}>
                   Back
                 </button>
@@ -1487,7 +1553,9 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                 {busy
                   ? "One moment"
                   : step === "words"
-                    ? "Create your profile"
+                    ? created
+                      ? "Save the gallery again"
+                      : "Create your profile"
                     : step === "picture" && !pic.url
                       ? "Skip for now"
                       : "Next"}
@@ -1529,7 +1597,7 @@ function SignedInFinisher({ step, submit }: { step: StepId; submit: () => Promis
 
 // The picture: optional while creating, changed or removed in the editor. Any image the browser
 // can read, made square and small before it leaves the device; saved with the profile.
-function PictureStep({
+export function PictureStep({
   pic,
   setPic,
   initials,
@@ -1564,24 +1632,37 @@ function PictureStep({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => onBusy(busy), [busy, onBusy]);
   const [imagePreviews, setImagePreviews] = useState<string[]>([]);
   const [videoPreviews, setVideoPreviews] = useState<string[]>([]);
-  const extraSavedStart = pic.remove ? 2 : 1;
+  const extraSavedStart = pic.promote ? 0 : pic.remove ? 2 : 1;
   const remainingPictures =
     savedImages.length -
     (pic.remove && savedImages.length ? 1 : 0) +
     (pic.blob && !savedImages.length ? 1 : 0) +
     extraImages.length;
-  const stagedLead =
-    !pic.blob &&
-    (pic.remove ? savedImages.length <= 1 : savedImages.length === 0) &&
-    extraImages.length > 0;
-  const mainPictureUrl =
-    pic.url ||
-    (pic.remove ? savedImages[1]?.url : savedImages[0]?.url) ||
-    (stagedLead ? imagePreviews[0] : "");
+  const stagedLead = leadsFromNew({ pic, saved: savedImages, extras: extraImages });
+  const mainPictureUrl = pic.promote
+    ? imagePreviews[0] || pic.url
+    : pic.url ||
+      (pic.remove ? savedImages[1]?.url : savedImages[0]?.url) ||
+      (stagedLead ? imagePreviews[0] : "");
+
+  // Make a picture from the gallery the main one; the former main picture goes into the gallery.
+  const makeMain = async (target: MainTarget) => {
+    const next = makeMainPicture({ pic, saved: savedImages, extras: extraImages }, target);
+    if (next.saved === savedImages && next.extras === extraImages) return;
+    const lead = next.extras[0];
+    // A new picture has no address yet: the live preview needs one.
+    const url =
+      target.from === "new" && lead ? await blobToDataUrl(lead).catch(() => "") : next.pic.url;
+    setSavedImages(next.saved);
+    setExtraImages(next.extras);
+    setPic({ ...next.pic, url });
+    setNotice("That picture is now your main picture. The one before it is in your gallery.");
+  };
 
   useEffect(() => {
     const urls = extraImages.map((file) => URL.createObjectURL(file));
@@ -1623,6 +1704,15 @@ function PictureStep({
     const url = await blobToDataUrl(r.blob).catch(() => "");
     setBusy(false);
     if (!url) return setError("That picture could not be shown. Try another one.");
+    setNotice("");
+    if (pic.promote && stagedLead) {
+      // The main picture is the first new one: the chosen picture takes its place, and the
+      // saved pictures stay where they are.
+      const file = new File([r.blob], "main.webp", { type: r.blob.type || "image/webp" });
+      setKindOfNewPicture(file, pic.kind);
+      setExtraImages([file, ...extraImages.slice(1)]);
+      return setPic({ ...pic, url });
+    }
     setPic({ ...pic, blob: r.blob, url, remove: false });
   };
 
@@ -1717,7 +1807,16 @@ function PictureStep({
               className="pl-btn pl-btn-ghost"
               disabled={busy}
               onClick={() => {
-                if (pic.blob) {
+                if (pic.promote && stagedLead) {
+                  // the promoted new picture goes; the saved picture behind it leads again
+                  setExtraImages(extraImages.slice(1));
+                  setPic({
+                    ...pic,
+                    url: savedImages[0]?.url ?? "",
+                    promote: false,
+                    kind: fromRecordKind(savedImages[0]?.record["kind"]),
+                  });
+                } else if (pic.blob) {
                   setPic({ ...pic, blob: null, url: "", remove: savedImages.length > 0 });
                 } else if (pic.remove && savedImages.length > 1) {
                   const next = savedImages.filter((_, index) => index !== 1);
@@ -1765,6 +1864,9 @@ function PictureStep({
           ))}
         </div>
       </fieldset>
+      <p className="pl-fine" role="status">
+        {notice}
+      </p>
       <div className="pl-gallery-more">
         <h3>More photos and short videos</h3>
         <div className="pl-gallery-grid">
@@ -1773,7 +1875,7 @@ function PictureStep({
               {item.url ? (
                 <img
                   src={item.url}
-                  alt={`Saved profile picture ${index + 2}`}
+                  alt={`Saved profile picture ${index + extraSavedStart + 1}`}
                   width={160}
                   height={160}
                 />
@@ -1783,10 +1885,19 @@ function PictureStep({
               <button
                 type="button"
                 className="pl-btn pl-btn-ghost pl-btn-sm"
+                disabled={busy || !item.url}
+                onClick={() => void makeMain({ from: "saved", item })}
+                aria-label={`Make saved picture ${index + extraSavedStart + 1} the main picture`}
+              >
+                Make main picture
+              </button>
+              <button
+                type="button"
+                className="pl-btn pl-btn-ghost pl-btn-sm"
                 onClick={() =>
                   setSavedImages(savedImages.filter((_, i) => i !== index + extraSavedStart))
                 }
-                aria-label={`Remove saved picture ${index + 2}`}
+                aria-label={`Remove saved picture ${index + extraSavedStart + 1}`}
               >
                 Remove picture
               </button>
@@ -1802,6 +1913,15 @@ function PictureStep({
                   height={160}
                 />
               ) : null}
+              <button
+                type="button"
+                className="pl-btn pl-btn-ghost pl-btn-sm"
+                disabled={busy}
+                onClick={() => void makeMain({ from: "new", file })}
+                aria-label={`Make new picture ${index + 1} the main picture`}
+              >
+                Make main picture
+              </button>
               <button
                 type="button"
                 className="pl-btn pl-btn-ghost pl-btn-sm"

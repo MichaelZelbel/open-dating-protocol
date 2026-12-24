@@ -5,7 +5,7 @@ select t.as_user('00000000-0000-4000-8000-0000000000a1');
 set local role authenticated;
 select public.finish_wizard(
   '{"kind":"couple","me":{"genders":["Trans woman (MTF)","Woman"]},"partners":[{"name":"Ari","genders":["agender","Sparkle"],"age":30}]}',
-  t.light(array['Woman'], array['social', 'invite_single'], array['vrchat'], 'Words for who we are'));
+  t.listing(array['Woman'], array['social', 'invite_single'], array['vrchat'], 'Words for who we are'));
 reset role;
 
 select t.ok((select genders = array['Trans woman (MTF)', 'Woman'] from public.people where name = 'Anna'),

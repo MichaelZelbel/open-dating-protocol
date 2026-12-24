@@ -3,14 +3,18 @@ import { siteOrigin } from "@/lib/mcp-address";
 import { createFileRoute } from "@tanstack/react-router";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { runAfterSaveForKey } from "@/extensions/registry";
+import { queuesCheck } from "@/lib/cherishly/check-queue";
+import { clientOf } from "@/protocol/client-address";
 import { mcpHandle, toResponse } from "@/protocol/mcp";
+import { MAX_BODY_BYTES, readCappedText } from "@/protocol/body-limit";
 import { ProtocolError } from "@/protocol/rules";
+import { addressAsTyped } from "@/lib/forward";
+import { ownDoorFor } from "@/extensions/registry";
 
 // The assistant door. Streamable HTTP, JSON responses, no SSE. See src/protocol/mcp.ts.
 // With a personal key (?key=... or "Authorization: Bearer ...") the request acts for that one person
-// on the shared street in the database (src/lib/cherishly/mcp-key.ts). Without a key it is the
-// anonymous in-memory demo. The v1 neighbourhood codes (?n=CODE) are retired and answered with a
-// pointer to Your account.
+// on the shared browse in the database (src/lib/cherishly/mcp-key.ts). Without a key it is the
+// anonymous in-memory demo.
 function requestId(text: string): string | number | null {
   try {
     const id = (JSON.parse(text) as { id?: unknown }).id;
@@ -36,20 +40,29 @@ function keyOf(request: Request, url: URL): string | null {
 }
 
 async function handle({ request }: { request: Request }): Promise<Response> {
+  // togethertest.org/mcp (reached through the proxy, which names the address in x-original-host) is
+  // the Together Test's own door, answered here as typed. Every other address is the member door.
+  const own = ownDoorFor(addressAsTyped(request)?.hostname);
+  if (own) return own.handle(request);
   if (request.method !== "POST")
     return toResponse(await mcpHandle(request.method, request.headers.get("mcp-session-id"), ""));
 
-  const text = await request.text();
-  const url = new URL(request.url);
-  if (url.searchParams.has("n") || request.headers.has("x-porchlight-neighbourhood")) {
+  const read = await readCappedText(request, MAX_BODY_BYTES);
+  if (read === null)
     return rpcError(
-      410,
-      `Neighbourhood codes are retired. Every person now has their own assistant address: sign in at ${siteOrigin() || "the site"}, open Your account, and copy the address that ends in ?key=...`,
-      requestId(text),
+      413,
+      `That request is too large. ${appName()} accepts at most ${MAX_BODY_BYTES / 1024} KB per request.`,
+      null,
     );
-  }
+  const text = read;
+  const url = new URL(request.url);
   const key = keyOf(request, url);
-  if (!key) return toResponse(await mcpHandle("POST", request.headers.get("mcp-session-id"), text));
+  if (!key)
+    return toResponse(
+      await mcpHandle("POST", request.headers.get("mcp-session-id"), text, {
+        client: clientOf(request),
+      }),
+    );
 
   const { anonClient } = await import("@/lib/cherishly/client");
   const { mcpForKey } = await import("@/lib/cherishly/mcp-key");
@@ -72,7 +85,7 @@ async function handle({ request }: { request: Request }): Promise<Response> {
     reply = await mcpForKey(
       async (fn, args) => {
         const { data, error } = await client.rpc(fn, args);
-        if (!error && (fn === "turn_on_light" || fn === "edit_light")) profileWritten = true;
+        if (!error && queuesCheck(fn)) profileWritten = true;
         return { data, error };
       },
       key,
@@ -106,6 +119,16 @@ async function handle({ request }: { request: Request }): Promise<Response> {
             )
           ).tagsByPerson,
       },
+      {
+        call: async (operation, args = {}) => {
+          const result = await requestManagedSpace(
+            { operation: `assistant-${operation}`, args },
+            `${appName()} could not complete that profile-home action. Try again.`,
+          );
+          if (operation === "create-profile") profileWritten = true;
+          return result;
+        },
+      },
     );
   } catch (e) {
     console.error(e);
@@ -127,7 +150,7 @@ async function handle({ request }: { request: Request }): Promise<Response> {
 
 // Waits for what the extensions do after a save (the automatic check), because the worker can drop
 // work that outlives its response. An outage or a slow answer only ends the wait: the profile is
-// shown after its 30 seconds either way.
+// checked by the two-minute schedule either way.
 async function checkWrittenProfile(client: SupabaseClient, key: string) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

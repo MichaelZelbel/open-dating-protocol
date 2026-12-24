@@ -1,26 +1,51 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { P256Keypair } from "@atproto/crypto";
+import { ODP_BIND_ORIGIN } from "../odp-bind/security.ts";
+import { acceptedOrigin } from "../_shared/origins.ts";
 import { patchProfileInterests, type InterestChange } from "./assistant-interests.ts";
-import {
+import { matchesListingTarget,
   canonicalPolicy, connectedApps, currentHome, ensureOwnerSpace,
   getSpacePolicy, ownAppId, ownerSpaceUri, pdsJson, PROFILE_COLLECTION, selectApps, setSpacePolicy, withHome,
   SpaceRequestError, type App, type NativePolicy, type Sharing,
 } from "../_shared/owner-spaces.ts";
 import { LINK_COLUMNS, migrateManagedLink, moveExistingOwner, ownRecord, removeOwnedProfileSource, type OwnerLink } from "./migrate-owner.ts";
 import { homeById, homeConfig, type Home, type HomeConfig } from "../_shared/homes.ts";
-import { webhookToken } from "../_shared/settings.ts";
+import { appName, webhookToken } from "../_shared/settings.ts";
+import { HomeRefusal, leaveOwnAccount, OwnAccount, ownAccountOf, ownPasswordChosen } from "../_shared/own-account.ts";
 import {
   backupStatus, dropSealedIntimate, enrollBackup, finishTakeover, sealIntimate, takenOver, withdrawBackup,
   type BackupContext, type BackupHome, type StandbyState,
 } from "./backup-adapter.ts";
 import { isStandbyClient, recoveryKeypair } from "./standby.ts";
+import { answerCopyChats, forgetCopySession, TryLater, type ChatCopyDeps } from "./chat-copies.ts";
+import {
+  allowedApps, backOnSharingList, deleteChatSpace, emailAtHome, emptyProfileSpace, emptySharedSpace, endHomeSession,
+  forgetHomeEmail, holdCopies, leaveSharingList, leavingOf, NotYet, otherApps, passOnHomeEmail,
+} from "./leave.ts";
+import { keepBackupEmail, keepsEmail, memberEmail, noteBackupEmail } from "./backup-email.ts";
 import { plcDirectory } from "../_shared/lab.ts";
-import { acceptedOrigin, PRODUCTION_ORIGIN } from "../_shared/origins.ts";
-import { IntimateRequestError, ownerIntimateSettings, retireIntimateSettings, viewIntimateTags } from "./intimate-settings.ts";
+import { EXPORT_LIMIT, RECENT_SIGN_IN, sessionIdOf, signedInRecently } from "./recovery-export.ts";
+import { IntimateRequestError, intimateSpacesOf, ownerIntimateSettings, retireIntimateSettings, viewIntimateTags } from "./intimate-settings.ts";
+import {
+  MAX_IMAGE_BYTES,
+  MAX_IMAGES,
+  MAX_VIDEO_BYTES,
+  MAX_VIDEOS,
+  backupZip,
+  mediaView,
+  move,
+  newTid,
+  portableRecords,
+  readSource,
+  requireSquare,
+  videoDurationMs,
+  writeMedia,
+  type Value,
+} from "./assistant-home.ts";
 
 const cors = {
   "access-control-allow-headers": "authorization, apikey, content-type, x-client-info",
-  "access-control-allow-methods": "POST, OPTIONS",
+  "access-control-allow-methods": "GET, POST, OPTIONS",
   "content-type": "application/json",
   "cache-control": "no-store",
 };
@@ -39,11 +64,12 @@ type Managed = {
   sharing_mode?: Sharing["mode"]; sharing_app_ids?: string[]; sharing_client_ids?: string[];
   directory_pending?: boolean;
   home?: string; backup_home?: string | null; backup_enabled?: boolean; backup_enrolled_at?: string | null;
+  own_password_at?: string | null;
 };
-const MANAGED_COLUMNS = "user_id,did,handle,encrypted_secret,sharing_mode,sharing_app_ids,sharing_client_ids,directory_pending,home,backup_home,backup_enabled,backup_enrolled_at";
+const MANAGED_COLUMNS = "user_id,did,handle,encrypted_secret,sharing_mode,sharing_app_ids,sharing_client_ids,directory_pending,home,backup_home,backup_enabled,backup_enrolled_at,own_password_at";
 type Input = { operation?: string; profileId?: string; householdId?: unknown; people?: unknown; key?: unknown;
   mode?: unknown; appIds?: unknown; settings?: unknown; personIds?: unknown;
-  enabled?: unknown; backupHome?: unknown };
+  enabled?: unknown; backupHome?: unknown; args?: Record<string, unknown> };
 type ManagedUser = { id: string; email?: string; email_confirmed_at?: string };
 
 async function key(): Promise<CryptoKey> {
@@ -72,12 +98,16 @@ async function xrpc(path: string, body: unknown, token?: string): Promise<Record
     body: JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(10000),
   });
   const value = await response.json().catch(() => ({})) as Record<string, unknown>;
-  if (!response.ok) throw new Error(`PDS ${path} failed (${response.status})`);
+  if (!response.ok) throw new HomeRefusal(response.status, typeof value.error === "string" ? value.error : "", path);
   return value;
 }
 
 /** The home's admission service refused because it is still working on this member's earlier request. */
 class AccountBusy extends Error {}
+/** Any other refusal of that service; `reason` is its own word for it. */
+class AdmissionRefused extends Error {
+  constructor(public status: number, public reason: string, path: string) { super(`Space admission ${path} failed (${status})`); }
+}
 /** Pauses between tries of a busy admission, and the most time one admission may spend waiting (tests shorten both). */
 export const accountRetry = { delaysMs: [150, 300, 600, 1000, 1500, 2000, 3000], budgetMs: 12_000 };
 
@@ -90,7 +120,7 @@ async function accountRequest(path: string, token: string, body: unknown): Promi
   if (!response.ok) {
     // The admission service runs one admission per member at a time and says so with this exact 409.
     if (response.status === 409 && /admission is already in progress/i.test(String(value.error ?? ""))) throw new AccountBusy(`Space admission ${path} is in progress`);
-    throw new Error(`Space admission ${path} failed (${response.status})`);
+    throw new AdmissionRefused(response.status, String(value.error ?? ""), path);
   }
   return value;
 }
@@ -129,6 +159,18 @@ async function sharedDelegation(accessJwt: string): Promise<string> {
   return delegation.token;
 }
 
+async function createAccount(account: Record<string, unknown>): Promise<void> {
+  const response = await fetch(`${currentHome().pdsUrl}/xrpc/com.atproto.server.createAccount`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(account),
+    redirect: "error", signal: AbortSignal.timeout(10000),
+  });
+  const value = await response.json().catch(() => ({})) as Record<string, unknown>;
+  if (response.ok) return;
+  // The home has no code of its own for this, only the sentence.
+  if (response.status === 400 && /^email already taken/i.test(String(value.message ?? ""))) throw new AddressTaken("");
+  throw new HomeRefusal(response.status, typeof value.error === "string" ? value.error : "", "com.atproto.server.createAccount");
+}
+
 async function loadManagedAccount(admin: SupabaseClient, userId: string): Promise<Managed | null> {
   const { data, error } = await admin.from("odp_managed_accounts")
     .select(MANAGED_COLUMNS).eq("user_id", userId).maybeSingle();
@@ -137,15 +179,24 @@ async function loadManagedAccount(admin: SupabaseClient, userId: string): Promis
 }
 
 class ManagedIdentityBusy extends Error {}
+/** The home has an account with this member's address already: they left once, and want a new one. */
+class AddressTaken extends Error {
+  constructor(home: string) {
+    super(`There is already an account with your email address at ${home}. To go on with it, choose "I already have a dating profile from another app".`);
+  }
+}
 /** The standby took the account over and Cherishly has recorded the new home: run the request again. */
 class HomeChanged extends Error {}
 
-function activateManagedIdentity(admin: SupabaseClient, user: ManagedUser, bearer: string, current: Managed | null) {
+async function activateManagedIdentity(admin: SupabaseClient, user: ManagedUser, bearer: string, current: Managed | null) {
+  // A member who connected their own dating account never gets one from Cherishly, and a password its
+  // owner replaced is never tried again (issue #331).
+  await leaveOwnAccount(admin, user.id, current);
   const config = homeConfig();
   // A new account gets the configured primary home and default backup; an existing one keeps
   // the home it was created on (never replaced, so its DID stays valid).
   const home = current ? homeById(config, current.home) : config.primary;
-  return withHome(home.endpoints, () => activateInHome(admin, user, bearer, current, config, home));
+  return await withHome(home.endpoints, () => activateInHome(admin, user, bearer, current, config, home));
 }
 
 async function activateInHome(admin: SupabaseClient, user: ManagedUser, bearer: string, current: Managed | null,
@@ -166,6 +217,8 @@ async function activateInHome(admin: SupabaseClient, user: ManagedUser, bearer: 
     const inserted = await admin.from("odp_managed_accounts").insert(record).select(MANAGED_COLUMNS).single();
     if (inserted.error) {
       if (inserted.error.code === "23505") throw new ManagedIdentityBusy();
+      // The member connected their own account while this request ran: the database refuses a second one.
+      if (inserted.error.hint === "own_account") throw new OwnAccount("own_account", null);
       throw inserted.error;
     }
     managed = inserted.data;
@@ -179,9 +232,15 @@ async function activateInHome(admin: SupabaseClient, user: ManagedUser, bearer: 
     if (!session) {
       const invite = await accountRequest("/v1/invites", bearer, {});
       if (invite.pdsUrl !== home.pdsUrl || typeof invite.inviteCode !== "string") throw new Error("Unexpected account host");
-      await xrpc("com.atproto.server.createAccount", {
+      await createAccount({
         handle: managed.handle, email: user.email, password: credentials.password,
         inviteCode: invite.inviteCode, recoveryKey: credentials.recoveryDid,
+      }).catch(async (error: unknown) => {
+        if (!(error instanceof AddressTaken)) throw error;
+        // nothing was made: the member may connect the account they have
+        const dropped = await admin.from("odp_managed_accounts").delete().eq("user_id", user.id).is("did", null);
+        if (dropped.error) throw dropped.error;
+        throw new AddressTaken(home.name);
       });
       session = await xrpc("com.atproto.server.createSession", { identifier: managed.handle, password: credentials.password });
     }
@@ -195,11 +254,14 @@ async function activateInHome(admin: SupabaseClient, user: ManagedUser, bearer: 
   catch (error) {
     // The home may be gone and a standby may have taken the account over: if so, move to the new home.
     if (await recordTakeover(admin, config, managed, credentials, managed.did)) throw new HomeChanged();
+    if (await ownPasswordChosen(admin, { ...managed, did: managed.did }, home.pdsUrl, error)) throw new OwnAccount("own_password", managed.did);
     throw error;
   }
   if (!managed.did || session.did !== managed.did || typeof session.accessJwt !== "string") throw new Error("PDS session identity mismatch");
   await finishPendingTakeover(admin, config, managed, credentials, managed.did, session.accessJwt);
-  return { managed, credentials, did: managed.did, token: session.accessJwt };
+  return { managed, credentials, did: managed.did, token: session.accessJwt,
+    refresh: typeof session.refreshJwt === "string" ? session.refreshJwt : "",
+    email: typeof session.email === "string" ? session.email : "", emailConfirmed: session.emailConfirmed === true };
 }
 
 const toBackupHome = ({ id, name, pdsUrl, endpoints, standbyToken }: Home): BackupHome =>
@@ -248,6 +310,29 @@ async function sealExistingIntimate(admin: SupabaseClient, managed: Managed, did
   } catch (error) { console.error("The intimate settings could not be sealed for the backup", error); }
 }
 
+/** What the writer of chat copies (chat-copies.ts) needs of the managed accounts here. */
+function chatCopyDeps(admin: SupabaseClient): ChatCopyDeps<Managed> {
+  const config = homeConfig();
+  return {
+    load: (userId) => loadManagedAccount(admin, userId),
+    home: (managed) => homeById(config, managed.home),
+    signIn: async (managed) => {
+      try { return await activateManagedIdentity(admin, { id: managed.user_id }, "", managed); }
+      catch (error) {
+        if (error instanceof HomeChanged) throw new TryLater();
+        // The account is marked now (own_password_at): from here on its owner's browser writes the copies.
+        if (error instanceof OwnAccount) throw Object.assign(error, { status: 401 });
+        throw error;
+      }
+    },
+    reader: (managed) => {
+      const backup = managed.backup_enrolled_at ? chosenBackup(config, managed) : null;
+      return backup && standbyClientOf(backup);
+    },
+    alone: (userId, run) => withOwnerLease(admin, userId, run),
+  };
+}
+
 /** One request at a time works on a member's identity entry and Space policy (the sharing code's lease). */
 async function withOwnerLease<T>(admin: SupabaseClient, userId: string, run: () => Promise<T>): Promise<T | null> {
   const claim = await admin.rpc("claim_odp_owner_migration", { p_user_id: userId });
@@ -260,16 +345,24 @@ async function withOwnerLease<T>(admin: SupabaseClient, userId: string, run: () 
   }
 }
 
+/** Makes the copy at `backup`, which also gets the member's address for a sign-in there after a takeover. */
+async function enrollWithEmail(admin: SupabaseClient, managed: Managed, ctx: BackupContext, backup: Home, replace?: Home) {
+  ctx.email = await memberEmail(admin, managed.user_id);
+  const status = await enrollBackup(ctx, toBackupHome(backup), replace && toBackupHome(replace));
+  if (ctx.email) await noteBackupEmail(admin, managed.user_id, backup.id, ctx.email, keepsEmail(status));
+}
+
 /** Starts the copy when one is wanted and none exists yet. Never blocks the member, and never hammers a sick standby. */
 async function ensureBackup(admin: SupabaseClient, config: HomeConfig, managed: Managed, credentials: Secret, did: string, token: string) {
   const backup = chosenBackup(config, managed);
-  if (!backup || managed.backup_enrolled_at) return;
+  if (!backup) return;
+  if (managed.backup_enrolled_at) return await keepBackupEmail(admin, managed.user_id, did, toBackupHome(backup));
   if (credentials.standbyRetryAt && credentials.standbyRetryAt > Date.now()) return;
   try {
     await withOwnerLease(admin, managed.user_id, async () => {
       const ctx = await backupContext(admin, managed, credentials, did, token);
       try {
-        await enrollBackup(ctx, toBackupHome(backup));
+        await enrollWithEmail(admin, managed, ctx, backup);
         await markCopy(admin, managed, true);
         delete credentials.standbyRetryAt;
         await ctx.save();
@@ -295,20 +388,27 @@ async function sealIntimateCopy(config: HomeConfig, managed: Managed | null, set
 }
 
 /**
- * The copies of an account are removed with the profile: every standby it was ever enrolled with. A
- * standby that cannot be reached must not stop a member deleting their profile; its key and read
- * access are removed first, and what could not be removed is logged.
+ * The copies of an account are removed with the profile: every standby it was ever enrolled with. With
+ * `strict` (somebody leaves or deletes everything) a copy that could not be removed stops them, so that
+ * nobody is told it is gone; asked again, the rest is removed. Otherwise it is logged: the standby's key
+ * and read access are removed first. A home that is no longer configured can never be asked again.
  */
-async function removeAllCopies(admin: SupabaseClient, config: HomeConfig, managed: Managed, credentials: Secret, did: string, token: string) {
+async function removeAllCopies(admin: SupabaseClient, config: HomeConfig, managed: Managed, credentials: Secret, did: string, token: string,
+  strict = false) {
   const slots = Object.keys(credentials.standby ?? {});
   if (!slots.length) return;
   const ctx = await backupContext(admin, managed, credentials, did, token);
+  let left = false;
   for (const id of slots) {
     const home = config.homes.find((item) => item.id === id);
     if (!home) { console.error(`A backup copy at ${id} could not be removed: that home is no longer configured`); continue; }
     try { await withdrawBackup(ctx, toBackupHome(home)); }
-    catch (error) { console.error(`The backup copy at ${id} could not be removed; it must be removed by hand`, error); }
+    catch (error) {
+      left = true;
+      console.error(`The backup copy at ${id} could not be removed${strict ? "" : "; it must be removed by hand"}`, error);
+    }
   }
+  if (left && strict) throw new NotYet("backup_left", "The backup copy of your profile and chats could not be deleted yet. Try again in a few minutes.");
   await markCopy(admin, managed, false);
 }
 
@@ -416,7 +516,7 @@ async function changeBackup(admin: SupabaseClient, config: HomeConfig, managed: 
   // Switching to another home: the new copy is made first and takes the old one's place; switching off
   // removes the copy. Either way the old copy is deleted, with the standby's signed receipt checked.
   if (next && (changed || !managed.backup_enrolled_at)) {
-    await enrollBackup(ctx, toBackupHome(next), previous && previous.id !== next.id ? toBackupHome(previous) : undefined);
+    await enrollWithEmail(admin, managed, ctx, next, previous && previous.id !== next.id ? previous : undefined);
     await sealExistingIntimate(admin, managed, did, next);
   }
   for (const home of config.homes) {
@@ -451,22 +551,30 @@ function intimateOwnerSession(admin: SupabaseClient, user: ManagedUser, bearer?:
   };
 }
 
-function intimateResponseError(error: unknown, answer: (status: number, value: unknown) => Response) {
+/** Intimate tags of an account the server cannot open: only Cherishly's server writes them today. */
+const INTIMATE_OF_OWN_ACCOUNT = "Intimate tags cannot be changed for a dating account of your own yet.";
+
+/** `asking`: the app only wants to know the settings, which it does with every page. For an account of
+ * the member's own "there are none here" is a plain answer to that, not a refusal. */
+function intimateResponseError(error: unknown, answer: (status: number, value: unknown) => Response, asking = false) {
+  if (error instanceof OwnAccount)
+    return answer(asking ? 200 : 409, { ...(asking ? { ok: false } : {}), code: error.code, error: INTIMATE_OF_OWN_ACCOUNT });
+  if (error instanceof NotYet) return answer(409, { code: error.code, error: error.message });
   if (error instanceof IntimateRequestError) return answer(error.status, { code: error.code, error: error.message });
   if (error instanceof HomeChanged) return answer(409, { code: "home_changed", error: "Your profile moved to another home. Try again." });
   if (error instanceof ManagedIdentityBusy || error instanceof AccountBusy)
     return answer(409, { code: "try_again", error: "Your Space is being prepared. Try again in a moment." });
   console.error("An intimate Space request could not be completed");
-  return answer(503, { code: "space_partial", error: "Cherishly could not update your intimate Space. Try again." });
+  return answer(503, { code: "space_partial", error: "Your intimate Space could not be updated. Try again." });
 }
 
 function sameApps(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((id) => b.includes(id));
 }
 
+const standbyClientOf = (home: Home) => `${home.endpoints.accounts}/v1/standby/client-metadata.json`;
 /** The reader identities of the standby homes Cherishly is configured with, and no others. */
-const isKnownStandby = (clientId: string) =>
-  homeConfig().homes.some((home) => clientId === `${home.endpoints.accounts}/v1/standby/client-metadata.json`);
+const isKnownStandby = (clientId: string) => homeConfig().homes.some((home) => clientId === standbyClientOf(home));
 // Anything that looks like a standby reader is hidden from the member's app choices; only configured ones are kept.
 const withoutStandby = (clientIds: readonly string[]) => clientIds.filter((clientId) => !isStandbyClient(clientId));
 
@@ -570,6 +678,7 @@ async function operatorMigration(admin: SupabaseClient, bearer: string, househol
     .eq("user_id", link.author_user_id).eq("did", link.did).maybeSingle();
   if (error) throw error;
   if (!managed) return answer(404, { error: "No managed portable profile" });
+  await leaveOwnAccount(admin, link.author_user_id, managed);
   return await withHome(homeById(homeConfig(), managed.home).endpoints, async () => {
     const credentials = await decrypt(managed.encrypted_secret);
     const session = await xrpc("com.atproto.server.createSession", { identifier: link.did, password: credentials.password });
@@ -579,37 +688,179 @@ async function operatorMigration(admin: SupabaseClient, bearer: string, househol
   });
 }
 
+/** Records what came of a recovery file ask (migration 0082). True when it was given and counts. */
+async function finishRecoveryExport(admin: SupabaseClient, askId: number, given: boolean): Promise<boolean> {
+  const { data, error } = await admin.rpc("finish_recovery_export", { p_ask_id: askId, p_given: given });
+  if (error) {
+    if (given) throw error;
+    console.error("Could not log a failed recovery file ask", error);
+  }
+  return data === true;
+}
+
+/** True when no other joined member is left in the household. */
+async function onlyJoinedMember(admin: SupabaseClient, householdId: string, personId: string): Promise<boolean> {
+  const { data, error } = await admin.from("people").select("id")
+    .eq("household_id", householdId).eq("joined", true).neq("id", personId).limit(1);
+  if (error) throw error;
+  return (data ?? []).length === 0;
+}
+
+/** Hides the profile: this app alone may read it, and the source of it goes. The account and its chats stay. */
 async function retireProfileSharing(admin: SupabaseClient, managed: Managed, link: OwnerLink | null,
-  did: string, accessJwt: string, bearer: string, clear: boolean): Promise<boolean> {
-  const claim = await admin.rpc("claim_odp_owner_migration", { p_user_id: managed.user_id });
-  if (claim.error) throw claim.error;
-  if (!claim.data) return false;
-  try {
+  did: string, accessJwt: string, bearer: string): Promise<boolean> {
+  return await withOwnerLease(admin, managed.user_id, async () => {
     if (link?.space_uri) {
       const sharing = { mode: "cherishly-only" as const, appIds: [ownAppId()] };
       await writeSharing(admin, managed, did, accessJwt, bearer, sharing, canonicalPolicy());
     }
-    if (clear) {
-      await pdsJson("com.atproto.space.clearRecords", accessJwt, {}, { space: ownerSpaceUri(did), repo: did })
-        .catch((error: unknown) => {
-          if (!(error instanceof SpaceRequestError && ["SpaceNotFound", "RepoNotFound"].includes(error.code))) throw error;
-        });
-      await xrpc("com.atproto.space.clearRecords", { space: currentHome().sharedSpace, repo: did }, accessJwt);
-      await accountRequest("/v1/withdraw", bearer, { delegationToken: await sharedDelegation(accessJwt) });
-    } else {
-      // Remove the native source while this claim still excludes new sharing changes.
-      // This leaves the owner's AT identity and any other clients' listing records alone.
-      await removeOwnedProfileSource(did, accessJwt);
-    }
-    if (link?.space_uri) {
-      const removed = await admin.rpc("inactivate_odp_profile", { p_household_id: link.household_id });
-      if (removed.error) throw removed.error;
-    }
+    // Remove the native source while this claim still excludes new sharing changes.
+    // This leaves the owner's AT identity and any other clients' listing records alone.
+    await removeOwnedProfileSource(did, accessJwt);
+    if (link?.space_uri) await takeOffThisApp(admin, link, "empty");
     return true;
-  } finally {
-    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: managed.user_id, p_claimed: claim.data });
-    if (released.error) console.error("Could not release the profile retirement claim", released.error);
+  }) === true;
+}
+
+/** Nobody sees the profile here any more. Before leaving it is only hidden: whoever stays after all has it whole. */
+async function takeOffThisApp(admin: SupabaseClient, link: OwnerLink, how: "hide" | "empty") {
+  const removed = await admin.rpc(how === "hide" ? "hide_odp_profile" : "inactivate_odp_profile", { p_household_id: link.household_id });
+  if (removed.error) throw removed.error;
+}
+
+type OpenAccount = Awaited<ReturnType<typeof activateInHome>>;
+const SHARING_BUSY = "Your profile sharing is updating. Try again in a moment.";
+
+/** The member is no longer in the home's admission Space, nor in its list of profiles for other apps. */
+async function withdrawMember(bearer: string, accessJwt: string): Promise<void> {
+  try { await accountRequest("/v1/withdraw", bearer, { delegationToken: await sharedDelegation(accessJwt) }); }
+  catch (error) {
+    // done already, by an earlier try whose later step failed
+    if (!(error instanceof AdmissionRefused && error.status === 409 && /not an active member/i.test(error.reason))) throw error;
   }
+}
+
+/** This app at every home it knows: a profile that moved to another home may still name the old one. */
+const ourClientIds = (config: HomeConfig) => config.homes.map((home) => home.endpoints.clientId);
+
+/**
+ * "Delete everything" in an account Cherishly keeps: the backup copies, the profile and the chats. Every
+ * step can be done again. The account itself, empty, stays at its home: only its owner could end it.
+ */
+async function emptyAccount(admin: SupabaseClient, config: HomeConfig, session: OpenAccount, link: OwnerLink | null, bearer: string) {
+  const { managed, credentials, did, token } = session;
+  const done = await withOwnerLease(admin, managed.user_id, async () => {
+    await removeAllCopies(admin, config, managed, credentials, did, token, true);
+    await emptyProfileSpace(did, token);
+    await emptySharedSpace(did, token);
+    await withdrawMember(bearer, token);
+    if (link?.space_uri) await takeOffThisApp(admin, link, "empty");
+    await deleteChatSpace(did, token);
+    return true;
+  });
+  if (!done) throw new NotYet("try_again", SHARING_BUSY);
+  await forgetHomeEmail(did, token);
+  forgetCopySession(did);
+  await endHomeSession(session.refresh);
+}
+
+/**
+ * "Leave Cherishly" in an account Cherishly keeps: its profile and chats stay as they are, and Cherishly
+ * goes off its sharing list. The home still knows the profile for the other apps on that list.
+ */
+async function leaveAccount(admin: SupabaseClient, config: HomeConfig, session: OpenAccount, link: OwnerLink, bearer: string) {
+  const { managed, credentials, did, token } = session;
+  const done = await withOwnerLease(admin, managed.user_id, async () => {
+    await removeAllCopies(admin, config, managed, credentials, did, token, true);
+    const others = await leaveSharingList(did, token, ourClientIds(config));
+    if (!others.length) {
+      await emptySharedSpace(did, token);
+      await withdrawMember(bearer, token);
+    }
+    await takeOffThisApp(admin, link, "hide");
+    return true;
+  });
+  if (!done) throw new NotYet("try_again", SHARING_BUSY);
+  forgetCopySession(did);
+  await endHomeSession(session.refresh);
+}
+
+/** The backup readers in an account of the member's own that Cherishly once named there. */
+const readersOf = async (row: Managed | null): Promise<string[]> => row?.own_password_at
+  ? Object.values((await decrypt(row.encrypted_secret)).standby ?? {}).flatMap((slot) => slot.clientId ? [slot.clientId] : []) : [];
+
+/**
+ * What Cherishly keeps for an account only its owner can open: the entry in Browse and the backup copies.
+ * The member's browser does the rest. A copy that is still there (its home waits until the account names it
+ * no longer) is told, not hidden: the browser then does not go on.
+ */
+async function forgetOwnAccount(admin: SupabaseClient, config: HomeConfig, row: Managed | null, link: OwnerLink | null,
+  how: "hide" | "empty"): Promise<{ copyLeft: boolean }> {
+  let copyLeft = false;
+  if (row?.did) {
+    try { await removeAllCopies(admin, config, row, await decrypt(row.encrypted_secret), row.did, "", true); }
+    catch (error) {
+      if (!(error instanceof NotYet)) throw error;
+      copyLeft = true;
+    }
+  }
+  if (link) await takeOffThisApp(admin, link, how);
+  return { copyLeft };
+}
+
+/** "leave-look" says what the member reads before they decide; "leave" does it. */
+async function answerLeaving(admin: SupabaseClient, config: HomeConfig, user: ManagedUser, bearer: string, row: Managed | null,
+  own: OwnAccount | null, look: boolean, answer: (status: number, value: unknown) => Response): Promise<Response> {
+  const state = await leavingOf(admin, user.id);
+  if (look && (state.account === null || state.account === "someone_else")) return answer(200, { ok: true, ...state });
+  if (!state.alone || state.account === null || state.account === "someone_else")
+    return look ? answer(200, { ok: true, ...state }) : answer(409, { code: "no_own_account", error: "There is no account of your own that keeps your profile and chats." });
+  const { data: linked, error: linkError } = await admin.from("odp_profile_links").select(LINK_COLUMNS).eq("author_user_id", user.id).maybeSingle();
+  if (linkError) throw linkError;
+  if (!linked) throw new Error("The profile link of the member could not be read");
+  const link = linked as OwnerLink;
+  const waits = () => new NotYet("copies_waiting", "Some of your messages are not in your account yet. Try again in a minute.");
+
+  if (own) {
+    if (look) return answer(200, { ok: true, ...state, did: own.did, home: row?.own_password_at ? homeById(config, row.home).name : null, ownSpaces: await intimateSpacesOf(admin, user.id), readers: await readersOf(row) });
+    if (state.waiting) throw waits();
+    const ownSpaces = await retireIntimateSettings(admin, user.id, null);
+    return answer(200, { ok: true, did: own.did, own: own.code, ownSpaces, ...await forgetOwnAccount(admin, config, row, link, "hide") });
+  }
+
+  // Asked before anything is changed: afterwards nobody but the member can open the account.
+  const session = await activateManagedIdentity(admin, user, bearer, row);
+  const address = await emailAtHome(admin, user.id, session);
+  const reason = "reason" in address ? address.reason : state.waiting ? "copies_waiting" : null;
+  if (look) {
+    const apps = (await allowedApps(session.did, session.token))?.apps ?? [];
+    return answer(200, { ok: true, ...state, home: homeById(config, session.managed.home).name, email: "email" in address ? address.email : null,
+      elsewhere: otherApps(apps, ourClientIds(config)).length > 0, reason });
+  }
+  if ("reason" in address) throw new NotYet(address.reason, "Your account's home has no email address of yours, so you could not get in afterwards.");
+  if (state.waiting) throw waits();
+  // a profile of the first months moves into the member's own account before it stays there alone
+  await moveExistingOwner(admin, link, session.did, user.id, session.token);
+  await retireIntimateSettings(admin, user.id, intimateOwnerSession(admin, user));
+  await leaveAccount(admin, config, session, link, bearer);
+  return answer(200, { ok: true, did: session.did });
+}
+
+/**
+ * Somebody leaves a profile whose others stay, and Cherishly keeps its account under their login. It goes
+ * on with one of the others, whose address the home gets now, so that the one who leaves can no longer ask
+ * for a sign-in code. When none of the others can have it, nothing stays in it: the profile gets a new one.
+ */
+async function handOverAccount(admin: SupabaseClient, config: HomeConfig, user: ManagedUser, bearer: string, row: Managed | null) {
+  const { data, error } = await admin.rpc("shared_account", { p_user: user.id });
+  if (error) throw new Error("The account of the shared profile could not be read");
+  const shared = data as { did: string; email: string | null } | null;
+  if (!shared || !row) return;
+  if (!shared.email) await holdCopies(admin, user.id);
+  const session = await activateManagedIdentity(admin, user, bearer, row);
+  if (session.did !== shared.did) throw new Error("The shared profile is in another account");
+  if (!shared.email) await emptyAccount(admin, config, session, null, bearer);
+  else if (session.email.toLowerCase() !== shared.email.toLowerCase()) await passOnHomeEmail(session.did, session.token, shared.email);
 }
 
 async function changeAssistantInterests(
@@ -627,25 +878,33 @@ async function changeAssistantInterests(
   const space = ownerSpaceUri(plan.did);
   const record = { space, repo: plan.did, collection: "com.opendatingprotocol.profile", rkey: "self" };
   if (plan.profile_uri !== `${space}/${plan.did}/${record.collection}/self`)
-    return answer(409, { code: "portable_edit_required", error: "Open this profile in Cherishly to reconnect it before editing." });
+    return answer(409, { code: "portable_edit_required", error: `Open this profile in ${appName()} to reconnect it before editing.` });
   const { data: managed, error: lookupError } = await admin.from("odp_managed_accounts")
-    .select("did,handle,encrypted_secret,home").eq("user_id", plan.user_id).eq("did", plan.did).maybeSingle();
+    .select("user_id,did,handle,encrypted_secret,home,own_password_at").eq("user_id", plan.user_id).eq("did", plan.did).maybeSingle();
   if (lookupError) throw lookupError;
+  const own = await ownAccountOf(admin, plan.user_id, managed);
+  if (own) return answer(409, { code: own.code, error: own.forAssistant });
   if (!managed || !managed.encrypted_secret)
-    return answer(409, { code: "portable_edit_required", error: "Edit this portable profile in Cherishly first." });
+    return answer(409, { code: "portable_edit_required", error: `Edit this portable profile in ${appName()} first.` });
   return await withHome(homeById(homeConfig(), managed.home).endpoints, () =>
     editInterests(admin, plan, managed, record, answer));
 }
 
 async function editInterests(admin: SupabaseClient,
   plan: { user_id: string; did: string; profile_uri: string; changes: InterestChange[] },
-  managed: { handle: string; encrypted_secret: string }, record: Record<string, string>,
+  managed: { user_id: string; did: string; handle: string; encrypted_secret: string }, record: Record<string, string>,
   answer: (status: number, value: unknown) => Response): Promise<Response> {
   const credentials = await decrypt(managed.encrypted_secret);
-  const session = await xrpc("com.atproto.server.createSession", { identifier: plan.did, password: credentials.password });
+  let session: Record<string, unknown>;
+  try { session = await xrpc("com.atproto.server.createSession", { identifier: plan.did, password: credentials.password }); }
+  catch (error) {
+    if (!(await ownPasswordChosen(admin, managed, currentHome().pdsUrl, error))) throw error;
+    const own = new OwnAccount("own_password", plan.did);
+    return answer(409, { code: own.code, error: own.forAssistant });
+  }
   if (session.did !== plan.did || typeof session.accessJwt !== "string") throw new Error("PDS session identity mismatch");
   if (!(await getSpacePolicy(plan.did, session.accessJwt)).allowedApps.includes(currentHome().clientId))
-    return answer(403, { code: "portable_edit_required", error: "This profile's Space does not allow Cherishly." });
+    return answer(403, { code: "portable_edit_required", error: `This profile's Space does not allow ${appName()}.` });
   const read = async () => {
     const response = await fetch(`${currentHome().pdsUrl}/xrpc/com.atproto.space.getRecord?${new URLSearchParams(record)}`, {
       headers: { authorization: `Bearer ${session.accessJwt}` },
@@ -657,18 +916,751 @@ async function editInterests(admin: SupabaseClient,
   const current = await read();
   const patch = patchProfileInterests(current, plan.changes);
   if (!patch)
-    return answer(409, { code: "profile_changed", error: "This portable profile has changed. Open it in Cherishly to refresh it before retrying." });
+    return answer(409, { code: "profile_changed", error: `This portable profile has changed. Open it in ${appName()} to refresh it before retrying.` });
   if (patch.changed) {
     await xrpc("com.atproto.space.putRecord", { ...record, record: patch.profile, validate: false }, session.accessJwt);
     if (!patchProfileInterests(await read(), patch.changes.map((change) => ({ ...change, previous: change.interests }))))
-      return answer(409, { code: "profile_changed", error: "The portable profile changed while saving. Open it in Cherishly to check your changes." });
+      return answer(409, { code: "profile_changed", error: `The portable profile changed while saving. Open it in ${appName()} to check your changes.` });
   }
   const projection = await admin.rpc("project_assistant_tag_write", {
     p_did: plan.did, p_user_id: plan.user_id, p_changes: patch.changes,
   });
   if (projection.error)
-    return answer(503, { code: "space_partial", error: "The portable interests were saved. Try again to refresh the profile on Cherishly." });
+    return answer(503, { code: "space_partial", error: `The portable interests were saved. Try again to refresh the profile on ${appName()}.` });
   return answer(200, { ok: true });
+}
+
+type AssistantActor = {
+  user_id: string;
+  person_id: string;
+  email: string;
+  email_confirmed_at: string;
+};
+class AssistantRefusal extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function assistantInput<T>(work: () => T | Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof AssistantRefusal) throw error;
+    throw new AssistantRefusal(
+      400,
+      "bad_input",
+      error instanceof Error ? error.message : "That input could not be used.",
+    );
+  }
+}
+
+const assistantOperation = (raw: string) => raw.replace(/^assistant-/, "");
+
+async function prepareAssistant(
+  admin: SupabaseClient,
+  keyValue: unknown,
+  operation: string,
+): Promise<AssistantActor> {
+  if (typeof keyValue !== "string" || !keyValue || keyValue.length > 200)
+    throw new AssistantRefusal(401, "bad_key", "An assistant key is required.");
+  const { data, error } = await admin.rpc("prepare_assistant_home_operation", {
+    p_key: keyValue,
+    p_operation: operation,
+  });
+  if (error || !data?.user_id || !data?.person_id || !data?.email)
+    throw new AssistantRefusal(
+      403,
+      error?.hint ?? "not_permitted",
+      error?.message ?? "This assistant cannot manage the profile home.",
+    );
+  return data as AssistantActor;
+}
+
+async function finishAssistantAudit(
+  admin: SupabaseClient,
+  actor: AssistantActor,
+  operation: string,
+  outcome: "succeeded" | "refused" | "failed",
+) {
+  const { error } = await admin.rpc("finish_assistant_home_operation", {
+    p_user_id: actor.user_id,
+    p_person_id: actor.person_id,
+    p_operation: operation,
+    p_outcome: outcome,
+  });
+  if (error) console.error("Assistant profile-home audit could not be completed", error);
+}
+
+/** A normal Supabase session is minted without sending mail, held only in this worker, then revoked. */
+export async function mintAssistantSession(
+  auth: SupabaseClient,
+  admin: SupabaseClient,
+  actor: AssistantActor,
+) {
+  const generated = await admin.auth.admin.generateLink({ type: "magiclink", email: actor.email });
+  const tokenHash = generated.data?.properties?.hashed_token;
+  if (generated.error || !tokenHash) throw new Error("A scoped member session could not be minted");
+  const verified = await auth.auth.verifyOtp({ type: "magiclink", token_hash: tokenHash });
+  const accessToken = verified.data.session?.access_token;
+  if (verified.error || !accessToken)
+    throw new Error("The minted member session did not match the assistant key");
+  if (verified.data.user?.id !== actor.user_id) {
+    await admin.auth.admin.signOut(accessToken, "local");
+    throw new Error("The minted member session did not match the assistant key");
+  }
+  return {
+    accessToken,
+    revoke: async () => {
+      const { error } = await admin.auth.admin.signOut(accessToken, "local");
+      if (error) console.error("A minted assistant session could not be revoked", error);
+    },
+  };
+}
+
+async function callBind(
+  url: string,
+  publicKey: string,
+  bearer: string,
+  body: Record<string, unknown>,
+) {
+  const response = await fetch(`${url}/functions/v1/odp-bind`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${bearer}`,
+      apikey: publicKey,
+      "content-type": "application/json",
+      origin: ODP_BIND_ORIGIN,
+    },
+    body: JSON.stringify(body),
+    redirect: "error",
+    signal: AbortSignal.timeout(20_000),
+  });
+  const value = (await response.json().catch(() => ({}))) as {
+    error?: string;
+    code?: string;
+    ok?: boolean;
+  };
+  if (!response.ok || !value.ok)
+    throw new AssistantRefusal(
+      response.status,
+      value.code ?? "space_write",
+      value.error ?? "The profile could not be linked to its home.",
+    );
+  return value;
+}
+
+async function uploadBlob(
+  token: string,
+  media: { mime: string; bytes: Uint8Array },
+): Promise<Value> {
+  const response = await fetch(`${currentHome().pdsUrl}/xrpc/com.atproto.repo.uploadBlob`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": media.mime },
+    body: new Blob([media.bytes as BlobPart], { type: media.mime }),
+    redirect: "error",
+    signal: AbortSignal.timeout(20_000),
+  });
+  const value = (await response.json().catch(() => ({}))) as { blob?: Value };
+  if (!response.ok || !value.blob) throw new Error("The profile home refused the media upload");
+  return value.blob;
+}
+
+function assistantProfile(state: Value, personId: string) {
+  const households = Array.isArray(state.households) ? (state.households as Value[]) : [];
+  const household = households.find(
+    (item) =>
+      Array.isArray(item.people) && (item.people as Value[]).some((person) => person.id === personId),
+  );
+  const listings = Array.isArray(state.listings) ? (state.listings as Value[]) : [];
+  const listing = household && listings.find(
+    (item) => item.household_id === household.id && item.status !== "retired" && !item.retired_at,
+  );
+  return { household, listing };
+}
+
+async function profileHomeUnavailable(
+  admin: SupabaseClient,
+  actor: AssistantActor,
+  keyValue: string,
+): Promise<never> {
+  const { data, error } = await admin.rpc("assistant_view", { p_key: keyValue });
+  if (error || data?.person_id !== actor.person_id || !data?.state)
+    throw new Error("The profile account could not be read");
+  if (assistantProfile(data.state as Value, actor.person_id).listing)
+    throw new AssistantRefusal(
+      409,
+      "portable_edit_required",
+      `This profile's home could not be opened. Open the profile in ${appName()} and try again.`,
+    );
+  throw new AssistantRefusal(409, "no_profile", "Create the profile before using its home.");
+}
+
+async function ownerListingKey(did: string, token: string): Promise<string> {
+  const page = await pdsJson("com.atproto.space.listRecords", token, {
+    space: ownerSpaceUri(did),
+    repo: did,
+    collection: "com.opendatingprotocol.listing",
+    limit: "100",
+  }).catch((error: unknown) => {
+    if (
+      error instanceof SpaceRequestError &&
+      ["RepoNotFound", "RecordNotFound"].includes(error.code)
+    )
+      return { records: [] };
+    throw error;
+  });
+  const profile = `${ownerSpaceUri(did)}/${did}/${PROFILE_COLLECTION}/self`;
+  const found = (
+    Array.isArray(page.records) ? (page.records as { rkey?: unknown; value?: Value }[]) : []
+  ).find(
+    (item) =>
+      typeof item.rkey === "string" &&
+      /^[234567abcdefghijklmnopqrstuvwxyz]{13}$/.test(item.rkey) &&
+      item.value?.createdBy === "https://cherishly.love" &&
+      matchesListingTarget(item.value.profile, profile),
+  )?.rkey;
+  return typeof found === "string" ? found : newTid();
+}
+
+async function assistantManagedSession(
+  admin: SupabaseClient,
+  actor: AssistantActor,
+  keyValue: string,
+) {
+  const managed = await loadManagedAccount(admin, actor.user_id);
+  await leaveOwnAccount(admin, actor.user_id, managed);
+  if (!managed?.did) return await profileHomeUnavailable(admin, actor, keyValue);
+  const config = homeConfig();
+  return { config, ...(await activateManagedIdentity(admin, { id: actor.user_id }, "", managed)) };
+}
+
+async function withAssistantProfile<T>(
+  admin: SupabaseClient,
+  actor: AssistantActor,
+  keyValue: string,
+  work: (session: Awaited<ReturnType<typeof assistantManagedSession>>, profile: Value) => Promise<T>,
+) {
+  const session = await assistantManagedSession(admin, actor, keyValue);
+  return await withHome(homeById(session.config, session.managed.home).endpoints, async () => {
+    const profile = await ownRecord(
+      session.did,
+      ownerSpaceUri(session.did),
+      PROFILE_COLLECTION,
+      "self",
+      session.token,
+    );
+    if (!profile) return await profileHomeUnavailable(admin, actor, keyValue);
+    return await work(session, profile);
+  });
+}
+
+async function createAssistantProfile(
+  auth: SupabaseClient,
+  admin: SupabaseClient,
+  actor: AssistantActor,
+  keyValue: string,
+  args: Record<string, unknown>,
+  url: string,
+  publicKey: string,
+) {
+  const account = args.account;
+  const household =
+    account && typeof account === "object" && !Array.isArray(account)
+      ? {
+          ...(account as Value),
+          me: { genders: (account as Value).genders },
+          partners: (account as Value).partners ?? [],
+        }
+      : null;
+  const listing = args.listing;
+  if (!listing || typeof listing !== "object" || Array.isArray(listing))
+    throw new AssistantRefusal(400, "bad_input", "Profile details are required.");
+  const minted = await mintAssistantSession(auth, admin, actor);
+  try {
+    const config = homeConfig();
+    const row = await loadManagedAccount(admin, actor.user_id);
+    return await withHome(
+      (row ? homeById(config, row.home) : config.primary).endpoints,
+      async () => {
+        const session = await activateManagedIdentity(
+          admin,
+          {
+            id: actor.user_id,
+            email: actor.email,
+            email_confirmed_at: actor.email_confirmed_at,
+          },
+          minted.accessToken,
+          row,
+        );
+        await ensureOwnerSpace(session.did, session.token);
+        await admitMember(minted.accessToken, session.token);
+        const before = await admin.rpc("assistant_view", { p_key: keyValue });
+        if (before.error || !before.data?.state)
+          throw new Error("The profile account could not be read");
+        const { household: ownHousehold, listing: existingListing } = assistantProfile(
+          before.data.state as Value,
+          actor.person_id,
+        );
+        let writtenData: unknown = existingListing;
+        if (existingListing) {
+          const linked = await admin
+            .from("odp_profile_links")
+            .select("household_id")
+            .eq("household_id", ownHousehold!.id)
+            .maybeSingle();
+          if (linked.error) throw linked.error;
+          if (linked.data)
+            throw new AssistantRefusal(
+              409,
+              "has_profile",
+              "This account already has a profile. Use change_profile.",
+            );
+          // A previous request saved the database action but lost the home write: resume it instead
+          // of creating a second profile. This is the same partial-save recovery the app promises.
+        } else {
+          const written = await admin.rpc("finish_wizard", {
+            p_household: household,
+            p_listing: listing,
+            p_edit_listing_id: null,
+            p_key: keyValue,
+          });
+          if (written.error)
+            throw new AssistantRefusal(
+              400,
+              written.error.hint ?? "bad_input",
+              written.error.message,
+            );
+          writtenData = written.data;
+        }
+        const view = existingListing
+          ? before
+          : await admin.rpc("assistant_view", { p_key: keyValue });
+        if (view.error || !view.data?.state)
+          throw new Error("The new profile could not be read back");
+        const space = ownerSpaceUri(session.did);
+        const records = await portableRecords(
+          view.data.state as Value,
+          actor.person_id,
+          session.did,
+          space,
+        );
+        await pdsJson(
+          "com.atproto.space.putRecord",
+          session.token,
+          {},
+          {
+            space,
+            repo: session.did,
+            collection: PROFILE_COLLECTION,
+            rkey: "self",
+            record: records.profile,
+            validate: false,
+          },
+        );
+        await pdsJson(
+          "com.atproto.space.putRecord",
+          session.token,
+          {},
+          {
+            space,
+            repo: session.did,
+            collection: "com.opendatingprotocol.listing",
+            rkey: await ownerListingKey(session.did, session.token),
+            record: records.listing,
+            validate: false,
+          },
+        );
+        await callBind(url, publicKey, minted.accessToken, {
+          operation: "bindOwner",
+          ownerMemberKey: records.ownerMemberKey,
+        });
+        await ensureBackup(
+          admin,
+          config,
+          session.managed,
+          session.credentials,
+          session.did,
+          session.token,
+        );
+        return { ok: true, profile: writtenData };
+      },
+    );
+  } finally {
+    await minted.revoke();
+  }
+}
+
+async function refreshOwner(
+  url: string,
+  publicKey: string,
+  auth: SupabaseClient,
+  admin: SupabaseClient,
+  actor: AssistantActor,
+) {
+  const minted = await mintAssistantSession(auth, admin, actor);
+  try {
+    await callBind(url, publicKey, minted.accessToken, { operation: "refreshOwner" });
+  } finally {
+    await minted.revoke();
+  }
+}
+
+async function assistantMedia(
+  auth: SupabaseClient,
+  admin: SupabaseClient,
+  actor: AssistantActor,
+  keyValue: string,
+  operation: string,
+  args: Record<string, unknown>,
+  url: string,
+  publicKey: string,
+) {
+  return await withAssistantProfile(admin, actor, keyValue, async (session, profile) => {
+    const images = Array.isArray(profile.images) ? ([...profile.images] as Value[]) : [];
+    const videos = Array.isArray(profile.videos) ? ([...profile.videos] as Value[]) : [];
+    if (operation === "list-media") return mediaView(profile);
+    if (operation === "add-picture") {
+      if (images.length >= MAX_IMAGES)
+        throw new AssistantRefusal(409, "gallery_full", "The profile already has 12 pictures.");
+      const media = await assistantInput(() =>
+        readSource(args.source, ["image/jpeg", "image/png", "image/webp"], MAX_IMAGE_BYTES),
+      );
+      await assistantInput(() => requireSquare(media.bytes, media.mime));
+      const kind = typeof args.picture_kind === "string" ? args.picture_kind : "photo";
+      if (!["photo", "avatar", "game_character"].includes(kind))
+        throw new AssistantRefusal(400, "bad_input", "Choose photo, avatar or game_character.");
+      images.push({
+        image: await uploadBlob(session.token, media),
+        kind: kind.replaceAll("_", "-"),
+        alt: String(args.alt ?? "Profile picture").slice(0, 300),
+      });
+    } else if (operation === "add-video") {
+      if (!images.length)
+        throw new AssistantRefusal(409, "picture_required", "Add a picture before adding a video.");
+      if (videos.length >= MAX_VIDEOS)
+        throw new AssistantRefusal(409, "gallery_full", "The profile already has three videos.");
+      const duration = Number(args.duration_ms);
+      if (!Number.isInteger(duration) || duration < 1 || duration > 30_000)
+        throw new AssistantRefusal(400, "bad_input", "Videos must be 30 seconds or shorter.");
+      const [video, poster] = await Promise.all([
+        assistantInput(() => readSource(args.source, ["video/mp4", "video/webm"], MAX_VIDEO_BYTES)),
+        assistantInput(() =>
+          readSource(args.poster, ["image/jpeg", "image/png", "image/webp"], MAX_IMAGE_BYTES),
+        ),
+      ]);
+      const observedDuration = Math.round(
+        await assistantInput(() => videoDurationMs(video.bytes, video.mime)),
+      );
+      if (observedDuration > 30_000 || Math.abs(observedDuration - duration) > 1000)
+        throw new AssistantRefusal(
+          400,
+          "bad_input",
+          "The video's actual duration must match duration_ms and be 30 seconds or shorter.",
+        );
+      videos.push({
+        video: await uploadBlob(session.token, video),
+        poster: await uploadBlob(session.token, poster),
+        durationMs: observedDuration,
+        alt: String(args.alt ?? "Profile video").slice(0, 300),
+      });
+    } else if (operation === "remove-media") {
+      const items = args.media === "video" ? videos : args.media === "picture" ? images : null;
+      const index = Number(args.index);
+      if (!items || !Number.isInteger(index) || index < 0 || index >= items.length)
+        throw new AssistantRefusal(400, "bad_input", "Choose an existing picture or video.");
+      items.splice(index, 1);
+    } else if (operation === "reorder-media") {
+      if (args.media === "picture")
+        images.splice(
+          0,
+          images.length,
+          ...(await assistantInput(() => move(images, Number(args.from), Number(args.to)))),
+        );
+      else if (args.media === "video")
+        videos.splice(
+          0,
+          videos.length,
+          ...(await assistantInput(() => move(videos, Number(args.from), Number(args.to)))),
+        );
+      else throw new AssistantRefusal(400, "bad_input", "Choose picture or video.");
+    } else if (operation === "change-picture-kind") {
+      const index = Number(args.index);
+      const kind = args.picture_kind;
+      if (
+        !Number.isInteger(index) ||
+        index < 0 ||
+        index >= images.length ||
+        typeof kind !== "string" ||
+        !["photo", "avatar", "game_character"].includes(kind)
+      )
+        throw new AssistantRefusal(400, "bad_input", "Choose an existing picture and its kind.");
+      images[index] = { ...images[index], kind: kind.replaceAll("_", "-") };
+    } else throw new AssistantRefusal(400, "bad_input", "Unknown profile media operation.");
+    const next = await assistantInput(() => writeMedia(profile, images, videos));
+    await pdsJson(
+      "com.atproto.space.putRecord",
+      session.token,
+      {},
+      {
+        space: ownerSpaceUri(session.did),
+        repo: session.did,
+        collection: PROFILE_COLLECTION,
+        rkey: "self",
+        record: next,
+        validate: false,
+      },
+    );
+    await refreshOwner(url, publicKey, auth, admin, actor);
+    return mediaView(next);
+  });
+}
+
+const b64url = (value: Uint8Array) =>
+  btoa(String.fromCharCode(...value))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+const fromB64url = (value: string) =>
+  fromBytes(value.replaceAll("-", "+").replaceAll("_", "/") + "===".slice((value.length + 3) % 4));
+
+// A download address lives five minutes (DOWNLOAD_LINK_MS). It is signed with its own key, derived
+// from ODP_MANAGED_ENCRYPTION_KEY with HKDF under a label of its own, so the key that signs links is
+// never the key that encrypts members' passwords (it needs no secret of its own). Addresses signed
+// earlier with the encryption key itself stop working; none of them outlived five minutes anyway.
+const DOWNLOAD_LINK_MS = 5 * 60_000;
+const DOWNLOAD_LINK_LABEL = "cherishly odp-managed download link signing v1";
+
+export async function downloadToken(userId: string, now = Date.now()) {
+  const payload = new TextEncoder().encode(
+    JSON.stringify({ u: userId, e: now + DOWNLOAD_LINK_MS, n: crypto.randomUUID() }),
+  );
+  const signature = await crypto.subtle.sign("HMAC", await downloadSigningKey(), payload);
+  return `${b64url(payload)}.${b64url(new Uint8Array(signature))}`;
+}
+
+export async function tokenUser(token: string, now = Date.now()): Promise<string | null> {
+  const [raw, sent] = token.split(".");
+  if (!raw || !sent) return null;
+  try {
+    const payload = fromB64url(raw);
+    const signature = fromB64url(sent);
+    if (!(await crypto.subtle.verify("HMAC", await downloadSigningKey(), signature, payload)))
+      return null;
+    const value = JSON.parse(new TextDecoder().decode(payload)) as { u?: unknown; e?: unknown };
+    return typeof value.u === "string" &&
+      typeof value.e === "number" &&
+      value.e >= now &&
+      value.e <= now + DOWNLOAD_LINK_MS
+      ? value.u
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function downloadSigningKey(): Promise<CryptoKey> {
+  const raw = Deno.env.get("ODP_MANAGED_ENCRYPTION_KEY");
+  if (!raw) throw new Error("Managed identity encryption key is unavailable");
+  const secret = fromBytes(raw);
+  if (secret.length !== 32) throw new Error("Managed identity encryption key is unavailable");
+  const base = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveKey"]);
+  return await crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: new Uint8Array(32),
+      info: new TextEncoder().encode(DOWNLOAD_LINK_LABEL),
+    },
+    base,
+    { name: "HMAC", hash: "SHA-256", length: 256 },
+    false,
+    ["sign", "verify"],
+  );
+}
+
+async function listOwnerRecords(did: string, token: string, collection: string): Promise<Value[]> {
+  const records: Value[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await pdsJson("com.atproto.space.listRecords", token, {
+      space: ownerSpaceUri(did),
+      repo: did,
+      collection,
+      limit: "100",
+      ...(cursor ? { cursor } : {}),
+    });
+    if (!Array.isArray(page.records)) throw new Error("Profile records could not be listed");
+    records.push(
+      ...(page.records as { value?: Value }[])
+        .map((item) => item.value)
+        .filter((v): v is Value => Boolean(v)),
+    );
+    cursor = typeof page.cursor === "string" ? page.cursor : undefined;
+  } while (cursor && records.length < 1000);
+  return records;
+}
+
+async function profileDownload(admin: SupabaseClient, userId: string): Promise<Response> {
+  const row = await loadManagedAccount(admin, userId);
+  if (!row?.did) return new Response("Download link expired", { status: 404 });
+  const config = homeConfig();
+  return await withHome(homeById(config, row.home).endpoints, async () => {
+    const session = await activateManagedIdentity(admin, { id: userId }, "", row);
+    const profile = await ownRecord(
+      session.did, ownerSpaceUri(session.did), PROFILE_COLLECTION, "self", session.token,
+    );
+    if (!profile) return new Response("This profile download is no longer available.", { status: 404 });
+    const listings = await listOwnerRecords(
+      session.did,
+      session.token,
+      "com.opendatingprotocol.listing",
+    );
+    const bytes = await backupZip(
+      profile,
+      listings,
+      async (cid) => {
+        const query = new URLSearchParams({
+          space: ownerSpaceUri(session.did),
+          repo: session.did,
+          cid,
+        });
+        const response = await fetch(
+          `${currentHome().pdsUrl}/xrpc/com.atproto.space.getBlob?${query}`,
+          {
+            headers: { authorization: `Bearer ${session.token}` },
+            redirect: "error",
+            signal: AbortSignal.timeout(20_000),
+          },
+        );
+        if (!response.ok) throw new Error("Profile media could not be downloaded");
+        return new Uint8Array(await response.arrayBuffer());
+      },
+      session.did,
+      ownerSpaceUri(session.did),
+    );
+    return new Response(bytes as BodyInit, {
+      status: 200,
+      headers: {
+        "content-type": "application/zip",
+        "content-disposition": 'attachment; filename="open-dating-profile-backup.zip"',
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  });
+}
+
+async function runAssistantOperation(
+  auth: SupabaseClient,
+  admin: SupabaseClient,
+  input: Input,
+  url: string,
+  publicKey: string,
+  answer: (status: number, value: unknown) => Response,
+): Promise<Response> {
+  const operation = assistantOperation(input.operation ?? "");
+  let actor: AssistantActor;
+  try {
+    actor = await prepareAssistant(admin, input.key, operation);
+  } catch (error) {
+    if (error instanceof AssistantRefusal)
+      return answer(error.status, { code: error.code, error: error.message });
+    throw error;
+  }
+  try {
+    const args = input.args ?? {};
+    const keyValue = input.key as string; // prepareAssistant validated it.
+    let result: unknown;
+    if (operation === "create-profile")
+      result = await createAssistantProfile(
+        auth,
+        admin,
+        actor,
+        keyValue,
+        args,
+        url,
+        publicKey,
+      );
+    else if (
+      [
+        "list-media",
+        "add-picture",
+        "add-video",
+        "remove-media",
+        "reorder-media",
+        "change-picture-kind",
+      ].includes(operation)
+    )
+      result = await assistantMedia(auth, admin, actor, keyValue, operation, args, url, publicKey);
+    else if (operation === "home-settings")
+{
+      const row = await loadManagedAccount(admin, actor.user_id);
+      await leaveOwnAccount(admin, actor.user_id, row);
+      result = await homeSettingsView(homeConfig(), row);
+    }
+    else if (operation === "set-backup") {
+      if (args.enabled === undefined && args.backupHome === undefined)
+        throw new AssistantRefusal(
+          400,
+          "bad_input",
+          "Say whether the backup is on, or choose a backup home.",
+        );
+      const session = await assistantManagedSession(admin, actor, keyValue);
+      result = await withHome(
+        homeById(session.config, session.managed.home).endpoints,
+        async () => {
+          const response = await changeBackup(
+            admin,
+            session.config,
+            session.managed,
+            session.credentials,
+            session.token,
+            { enabled: args.enabled, backupHome: args.backupHome },
+            answer,
+          );
+          if (!response.ok) {
+            const body = (await response.json().catch(() => ({}))) as {
+              error?: string;
+              code?: string;
+            };
+            throw new AssistantRefusal(
+              response.status,
+              body.code ?? "space_write",
+              body.error ?? "The backup setting was refused.",
+            );
+          }
+          return await response.json();
+        },
+      );
+    } else if (operation === "download-profile") {
+      const token = await withAssistantProfile(admin, actor, keyValue, () =>
+        downloadToken(actor.user_id),
+      );
+      result = {
+        ok: true,
+        url: `${url}/functions/v1/odp-managed?download=${encodeURIComponent(token)}`,
+        expires_at: new Date(Date.now() + DOWNLOAD_LINK_MS).toISOString(),
+      };
+    } else throw new AssistantRefusal(400, "bad_input", "Unknown profile home operation.");
+    await finishAssistantAudit(admin, actor, operation, "succeeded");
+    return answer(200, result);
+  } catch (caught) {
+    const error = caught instanceof OwnAccount
+      ? new AssistantRefusal(409, caught.code, caught.forAssistant) : caught;
+    const refusal = error instanceof AssistantRefusal;
+    await finishAssistantAudit(admin, actor, operation, refusal ? "refused" : "failed");
+    if (refusal) return answer(error.status, { code: error.code, error: error.message });
+    console.error("Assistant profile-home operation failed", error);
+    return answer(503, {
+      code: "space_write",
+      error: "The profile home could not complete that action. Try again.",
+    });
+  }
 }
 
 export async function handle(request: Request): Promise<Response> {
@@ -685,11 +1677,11 @@ async function handleOnce(request: Request): Promise<Response> {
   const permittedStagingOrigin = stagingOrigin && /^https:\/\/[a-z0-9.-]+(?::\d+)?$/.test(stagingOrigin) ? stagingOrigin : null;
   const origin = request.headers.get("origin");
   const allowedOrigin = origin && permittedStagingOrigin && origin === permittedStagingOrigin
-    ? origin : acceptedOrigin(origin) ?? PRODUCTION_ORIGIN;
+    ? origin : acceptedOrigin(origin) ?? "https://cherishly.love";
   const headers = { ...cors, "access-control-allow-origin": allowedOrigin };
   const answer = (status: number, value: unknown) => new Response(JSON.stringify(value), { status, headers });
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
-  if (request.method !== "POST") return answer(405, { error: "Method not allowed" });
+  if (request.method !== "POST" && request.method !== "GET") return answer(405, { error: "Method not allowed" });
   try {
     const bearer = request.headers.get("authorization")?.replace(/^Bearer /i, "") ?? "";
     const url = Deno.env.get("SUPABASE_URL");
@@ -700,9 +1692,19 @@ async function handleOnce(request: Request): Promise<Response> {
     if (!url || !publicKey || !adminKey) throw new Error("Supabase function keys are unavailable");
     const auth = createClient(url, publicKey, { auth: { persistSession: false } });
     const admin = createClient(url, adminKey, { auth: { persistSession: false } });
+    if (request.method === "GET") {
+      const token = new URL(request.url).searchParams.get("download") ?? "";
+      const userId = await tokenUser(token);
+      if (!userId) return answer(404, { error: "This download address has expired." });
+      return await profileDownload(admin, userId);
+    }
     const input = await request.json().catch(() => ({})) as Input;
     if (input.operation === "migrate-owner") return await operatorMigration(admin, bearer, input.householdId, answer);
+    if (input.operation === "copy-chats") return await answerCopyChats(admin, auth, bearer, chatCopyDeps(admin), answer);
     if (input.operation === "assistant-interests") return await changeAssistantInterests(admin, input, answer);
+    if (input.operation?.startsWith("assistant-") && ![
+      "assistant-interests", "assistant-intimate-settings", "assistant-save-intimate-settings", "assistant-intimate-view",
+    ].includes(input.operation)) return await runAssistantOperation(auth, admin, input, url, publicKey, answer);
     if (input.operation === "assistant-intimate-settings" || input.operation === "assistant-save-intimate-settings" ||
         input.operation === "assistant-intimate-view") {
       if (typeof input.key !== "string" || !input.key || input.key.length > 200)
@@ -724,100 +1726,157 @@ async function handleOnce(request: Request): Promise<Response> {
     }
     const { data: userData, error: authError } = await auth.auth.getUser(bearer);
     const user = userData.user;
-    if (authError || !user || !user.email_confirmed_at) return answer(401, { error: "Cherishly sign-in required" });
+    if (authError || !user || !user.email_confirmed_at) return answer(401, { error: `Sign in to ${appName()} first` });
     const { data: account, error: accountError } = await admin.from("accounts")
       .select("person_id, age, adult_confirmed_at, consent_at").eq("user_id", user.id).single();
     if (accountError || !account || account.age < 18 || !account.adult_confirmed_at || !account.consent_at)
-      return answer(403, { error: "An adult Cherishly account is required" });
+      return answer(403, { error: `You need an adult account on ${appName()}` });
     const config = homeConfig();
     const ownRow = await loadManagedAccount(admin, user.id);
+    // Set when only the member's own browser can act on their account (issue #331).
+    const own = await ownAccountOf(admin, user.id, ownRow);
     // Everything below talks to the member's own home, which is the one their account was created on.
     return await withHome((ownRow ? homeById(config, ownRow.home) : config.primary).endpoints, async () => {
     if (["intimate-settings", "save-intimate-settings", "intimate-view", "intimate-retire"].includes(input.operation ?? "")) {
       const open = intimateOwnerSession(admin, user, bearer);
       try {
+        // Reading a match's tags needs a proof from the reader's account, which the server cannot give here.
+        if (own && input.operation === "intimate-view") return answer(200, { ok: true, tagsByPerson: {} });
         if (input.operation === "intimate-view") return answer(200, await viewIntimateTags(admin, user.id, open, input.personIds));
         if (input.operation === "intimate-retire") {
-          await retireIntimateSettings(admin, user.id, open);
+          const ownSpaces = await retireIntimateSettings(admin, user.id, own ? null : open);
           await sealIntimateCopy(config, ownRow, null);
-          return answer(200, { ok: true });
+          if (!own) await handOverAccount(admin, config, user, bearer, ownRow);
+          return answer(200, { ok: true, ...(own ? { ownSpaces } : {}) });
         }
+        if (own) throw own;
         const result = await ownerIntimateSettings(admin, user.id, open,
           input.operation === "save-intimate-settings", input.settings, true);
         if (input.operation === "save-intimate-settings") await sealIntimateCopy(config, ownRow, (result as { settings?: unknown }).settings ?? null);
         return answer(200, result);
-      } catch (error) { return intimateResponseError(error, answer); }
+      } catch (error) { return intimateResponseError(error, answer, input.operation === "intimate-settings"); }
     }
-    if (!["session", "owner-session", "status", "export", "home-settings", "set-backup", "retire", "retire-sharing", "profile-sharing", "set-profile-sharing"].includes(input.operation ?? ""))
+    if (!["session", "owner-session", "status", "export", "home-settings", "set-backup", "leave-look", "leave", "retire", "retire-sharing", "profile-sharing", "set-profile-sharing"].includes(input.operation ?? ""))
       return answer(400, { error: "Unknown operation" });
     if (input.operation === "status") {
-      const { data: own, error: ownError } = await admin.from("odp_managed_accounts")
-        .select("did").eq("user_id", user.id).maybeSingle();
-      if (ownError) throw ownError;
-      return answer(200, { managed: Boolean(own?.did), did: own?.did ?? null });
+      return answer(200, { managed: Boolean(ownRow?.did) && !own, did: own?.did ?? ownRow?.did ?? null });
     }
     if (input.operation === "home-settings" || input.operation === "set-backup") {
-      const own = ownRow;
-      if (input.operation === "home-settings") return answer(200, await homeSettingsView(config, own));
-      if (!own) return answer(409, { error: "Your profile is not created yet." });
-      const session = await activateManagedIdentity(admin, user, bearer, own);
+      // The home and its backup copy are Cherishly's to set only for an account Cherishly keeps.
+      if (input.operation === "home-settings") return answer(200, await homeSettingsView(config, own ? null : ownRow));
+      if (own) throw own;
+      if (!ownRow) return answer(409, { error: "Your profile is not created yet." });
+      const session = await activateManagedIdentity(admin, user, bearer, ownRow);
       return await changeBackup(admin, config, session.managed, session.credentials, session.token, input, answer);
     }
+    if (input.operation === "leave-look" || input.operation === "leave")
+      return await answerLeaving(admin, config, user, bearer, ownRow, own, input.operation === "leave-look", answer);
+    if (own && input.operation !== "retire") throw own;
 
     const { data: person, error: personError } = await admin.from("people")
-      .select("household_id").eq("id", account.person_id).maybeSingle();
+      .select("household_id, joined").eq("id", account.person_id).maybeSingle();
     if (personError) throw personError;
     let link: OwnerLink | null = null;
+    // Account deletion by the last joined member of a household whose profile link someone else
+    // made (who has since left, or whose account is gone and the link's author with it). Their own
+    // portable identity is retired as usual; delete_my_account then removes the household and its link.
+    let lastMemberRetire = false;
     if (person?.household_id) {
       const { data: linked, error: linkError } = await admin.from("odp_profile_links")
         .select(LINK_COLUMNS).eq("household_id", person.household_id).maybeSingle();
       if (linkError) throw linkError;
       link = linked as OwnerLink | null;
+      if (input.operation === "retire" && link && link.author_user_id !== user.id && person.joined === true)
+        lastMemberRetire = await onlyJoinedMember(admin, person.household_id, account.person_id);
       const { data: existingManaged, error: managedError } = await admin.from("odp_managed_accounts")
         .select("did").eq("user_id", user.id).maybeSingle();
       if (managedError) throw managedError;
-      if (linked?.did && linked.did !== existingManaged?.did)
+      if (!lastMemberRetire && linked?.did && linked.did !== (own?.did ?? existingManaged?.did))
         return answer(409, { error: "This profile already has a portable identity" });
     }
+    const mayRetire = !link || link.author_user_id === user.id || lastMemberRetire;
 
     const current = ownRow;
     if (input.operation === "retire") {
-      if (link && link.author_user_id !== user.id) return answer(403, { error: "Only the profile owner can retire it" });
-      try { await retireIntimateSettings(admin, user.id, intimateOwnerSession(admin, user)); }
+      if (!mayRetire) return answer(403, { error: "Only the profile owner can retire it" });
+      let ownSpaces: string[];
+      try { ownSpaces = await retireIntimateSettings(admin, user.id, own ? null : intimateOwnerSession(admin, user)); }
       catch (error) { return intimateResponseError(error, answer); }
+      if (own) {
+        const left = await forgetOwnAccount(admin, config, ownRow, link && link.author_user_id === user.id ? link : null, "empty");
+        return answer(200, { ok: true, did: own.did, own: own.code, ownSpaces, ...left });
+      }
+      if (current) await holdCopies(admin, user.id);
     }
     if (!current && input.operation === "retire") return answer(200, { ok: true, did: null });
-    if (!current && input.operation === "retire-sharing") return answer(409, { error: "This profile is not managed by Cherishly" });
+    if (!current && input.operation === "retire-sharing") return answer(409, { error: `This profile is not managed by ${appName()}` });
     if (!current && input.operation === "export") return answer(404, { error: "No portable account to export" });
-    if (!current && !user.email) return answer(403, { error: "Confirm your Cherishly email before creating a profile" });
-    const { managed, credentials, did, token: accessJwt } = await activateManagedIdentity(admin, user, bearer, current);
-    if (input.operation === "export") return answer(200, {
-      did, handle: managed.handle, password: credentials.password,
-      recoveryKey: credentials.recoveryKey, recoveryDid: credentials.recoveryDid,
-    });
+    if (!current && !user.email) return answer(403, { error: "Confirm your email address before creating a profile" });
+    // The recovery file is permanent control of the member's identity: it outlives a password
+    // reset and the account itself. So it needs a fresh sign-in a stolen session cannot make by
+    // itself, not just a valid session, and at most three a day. Every ask is logged with what came of it.
+    let exportAsk: number | null = null;
+    if (input.operation === "export") {
+      const sessionId = sessionIdOf(bearer);
+      if (!signedInRecently(bearer)) {
+        const { error: logError } = await admin.rpc("log_recovery_export_refusal", {
+          p_user_id: user.id, p_session_id: sessionId, p_reason: "sign_in_too_old",
+        });
+        if (logError) console.error("Could not log a refused recovery file ask", logError);
+        return answer(403, { code: "recent_sign_in", error: RECENT_SIGN_IN });
+      }
+      const { data: ask, error: limitError } = await admin.rpc("claim_recovery_export", {
+        p_user_id: user.id, p_session_id: sessionId,
+      });
+      if (limitError) throw limitError;
+      if (typeof ask !== "number") return answer(429, { code: "export_limit", error: EXPORT_LIMIT });
+      exportAsk = ask;
+    }
+    let session: Awaited<ReturnType<typeof activateManagedIdentity>>;
+    try {
+      session = await activateManagedIdentity(admin, user, bearer, current);
+    } catch (error) {
+      // busy, or the home changed: the ask is logged as failed and does not use up one of the three
+      if (exportAsk !== null) await finishRecoveryExport(admin, exportAsk, false);
+      throw error;
+    }
+    const { managed, credentials, did, token: accessJwt } = session;
+    if (exportAsk !== null) {
+      if (!(await finishRecoveryExport(admin, exportAsk, true)))
+        throw new Error("The recovery file ask ran out before it could be given");
+      return answer(200, {
+        did, handle: managed.handle, password: credentials.password,
+        recoveryKey: credentials.recoveryKey, recoveryDid: credentials.recoveryDid,
+      });
+    }
     const spaceUri = ownerSpaceUri(did);
     // Keep older browser versions working during deployment. Once moved, only the new client
     // may obtain a session from this app. This operation never starts a migration.
     if (input.operation === "session") {
-      if (link?.space_uri) return answer(409, { error: "Reload Cherishly to open your profile in its own Space." });
+      if (link?.space_uri) return answer(409, { error: `Reload ${appName()} to open your profile in its own Space.` });
       await admitMember(bearer, accessJwt);
       return answer(200, { ok: true, did, accessJwt });
     }
     if (input.operation === "retire" || input.operation === "retire-sharing") {
-      if (link && link.author_user_id !== user.id) return answer(403, { error: "Only the profile owner can retire it" });
-      // The backup copy goes with the profile (account deletion, or the profile being retired).
+      if (!mayRetire) return answer(403, { error: "Only the profile owner can retire it" });
+      if (input.operation === "retire") {
+        await emptyAccount(admin, config, session, link, bearer);
+        return answer(200, { ok: true, did });
+      }
+      // The backup copy goes with the profile.
       await removeAllCopies(admin, config, managed, credentials, did, accessJwt);
-      const retired = await retireProfileSharing(admin, managed, link, did, accessJwt, bearer, input.operation === "retire");
-      if (!retired) return answer(409, { error: "Your profile sharing is updating. Try again in a moment." });
+      if (!(await retireProfileSharing(admin, managed, link, did, accessJwt, bearer))) return answer(409, { error: SHARING_BUSY });
       return answer(200, { ok: true, did });
     }
     if (link) await moveExistingOwner(admin, link, did, user.id, accessJwt);
+    await backOnSharingList(did, accessJwt, link);
     const native = await ensureOwnerSpace(did, accessJwt);
     if (!link && !sameApps(withoutStandby(native.allowedApps), [currentHome().clientId]))
-      return answer(409, { error: "A new profile must use a Space that only Cherishly can read." });
+      return answer(409, { error: `A new profile must use a Space that only ${appName()} can read.` });
     await admitMember(bearer, accessJwt);
     // Sign-up, or switching the backup on: the copy starts here, once the member's Space exists.
-    await ensureBackup(admin, config, managed, credentials, did, accessJwt);
+    // Not for a profile that was taken off this app: its backup copy has just been deleted.
+    if (link?.active !== false) await ensureBackup(admin, config, managed, credentials, did, accessJwt);
     const sharingSettings = input.operation === "profile-sharing" || input.operation === "set-profile-sharing";
     if (sharingSettings || managed.sharing_mode === "all" || managed.directory_pending) {
       if (input.operation === "set-profile-sharing" && !link)
@@ -828,10 +1887,13 @@ async function handleOnce(request: Request): Promise<Response> {
       if ("notPublished" in result) return answer(409, { error: "Publish the profile before sharing it with other apps." });
       if (sharingSettings) return answer(200, { ok: true, ...result });
     }
-    if (!native.allowedApps.includes(currentHome().clientId)) return answer(409, { error: "This Space does not allow Cherishly." });
+    if (!native.allowedApps.includes(currentHome().clientId)) return answer(409, { error: `This Space does not allow ${appName()}.` });
     return answer(200, { ok: true, did, accessJwt, spaceUri, pdsUrl: currentHome().pdsUrl });
     });
   } catch (error) {
+    if (error instanceof OwnAccount) return answer(409, error.reply);
+    if (error instanceof NotYet) return answer(409, { code: error.code, error: error.message });
+    if (error instanceof AddressTaken) return answer(409, { code: "address_taken", error: error.message });
     if (error instanceof HomeChanged) return answer(409, { code: "home_changed", error: "Your profile moved to another home. Try again." });
     if (error instanceof ManagedIdentityBusy || error instanceof AccountBusy) return answer(409, { code: "try_again", error: "Your profile is being prepared. Try again." });
     console.error("Managed profile session failed", error);

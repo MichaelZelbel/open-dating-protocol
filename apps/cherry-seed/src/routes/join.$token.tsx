@@ -91,7 +91,8 @@ function Join() {
         <p>
           {me ? "Join" : "Create your own sign-in to join"} {joinList(others)}. With your own login
           you can answer likes and write in your profile&rsquo;s chats too, with the same say as
-          everyone else in your account.
+          everyone else in your account. You can also read all its chats, even earlier ones from
+          another app.
         </p>
       </header>
       {me && me.household_id ? (
