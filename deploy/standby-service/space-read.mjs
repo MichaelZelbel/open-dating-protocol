@@ -5,6 +5,9 @@ import { HttpError, jfetch } from './common.mjs'
 
 export const DATING_SPACE = 'com.opendatingprotocol.datingSpace'
 export const ownerSpace = did => `at:space/${did}/${DATING_SPACE}/profile`
+// The member's chats: a Space of their own, apart from the profile (see docs/STANDBY-HOME.md, "Chats").
+export const CHAT_SPACE = 'com.opendatingprotocol.chatSpace'
+export const chatSpace = did => `at:space/${did}/${CHAT_SPACE}/chats`
 export const clientMetadataUrl = origin => `${origin}/v1/standby/client-metadata.json`
 // A host may return fewer than `limit` items per page, so the page ceiling is generous; the item caps do the real bounding.
 const MAX_PAGES = 200
@@ -69,7 +72,7 @@ export async function openReader({ pds, did, space, key, clientId, kem, guard = 
       })
     },
     // A hostile host can page forever, so the caller says how many it will accept.
-    async records(max) {
+    async records(max, { maxPages = MAX_PAGES } = {}) {
       const out = []
       let cursor
       for (let pages = 0; ; pages += 1) {
@@ -77,7 +80,7 @@ export async function openReader({ pds, did, space, key, clientId, kem, guard = 
         out.push(...page.records)
         if (out.length > max) throw new HttpError(413, `The Space holds more than ${max} records`)
         if (!page.cursor) return out
-        if (page.cursor === cursor || !page.records.length || pages >= MAX_PAGES) throw new HttpError(502, 'The host does not stop paging')
+        if (page.cursor === cursor || !page.records.length || pages >= maxPages) throw new HttpError(502, 'The host does not stop paging')
         cursor = page.cursor
       }
     },

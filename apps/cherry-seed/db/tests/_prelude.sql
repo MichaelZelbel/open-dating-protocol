@@ -36,14 +36,22 @@ end
 $$;
 
 -- A confirmed test user, with the metadata the sign-up form sends. The trigger makes the account.
+-- The sign-up sends a date of birth (0102 took the age number away). The age number is all the tests
+-- below this line care about, so the test user keeps the date out of its row: its age is the number
+-- given, as it was for every test written before 0.5.5. 48_birth_date.sql and 60_closed_no_age_number.sql
+-- test the date itself (t.born, or an insert into auth.users).
 create function t.user(id uuid, email text, name text, age integer default 30) returns void
-language sql as $$
+language plpgsql as $$
+begin
   insert into auth.users (id, instance_id, aud, role, email, encrypted_password,
                           email_confirmed_at, raw_user_meta_data, raw_app_meta_data,
                           created_at, updated_at)
   values (id, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', email, '',
-          now(), jsonb_build_object('name', name, 'age', age, 'adult', true, 'consent', true),
-          '{"provider":"email","providers":["email"]}', now(), now())
+          now(), jsonb_build_object('name', name, 'consent', true, 'birth_date',
+                 to_char(current_date - make_interval(years => age) - interval '2 days', 'YYYY-MM-DD')),
+          '{"provider":"email","providers":["email"]}', now(), now());
+  update public.accounts set birth_date = null where user_id = id;
+end
 $$;
 
 create function t.as_user(id uuid) returns void
@@ -62,10 +70,15 @@ language sql security definer as $$
   select person_id from public.accounts where user_id = id
 $$;
 
--- A light input as the wizard sends it.
-create function t.light(meet text[], open_to text[], places text[], headline text) returns jsonb
+-- A listing input as the wizard sends it.
+create function t.listing(meet text[], open_to text[], places text[], headline text) returns jsonb
 language sql immutable as $$
   select jsonb_build_object('meet', meet, 'open_to', open_to, 'where', places, 'headline', headline)
 $$;
 
 grant execute on all functions in schema t to anon, authenticated;
+
+-- Who was here before the test began. A real database is never empty: the tests count and change only the
+-- rows of their own people ("household_id not in (select id from t.before)"), never a stranger's.
+create table t.before as select id as hh from public.households;
+grant select on t.before to anon, authenticated, service_role;

@@ -22,6 +22,7 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 
 import { SignInForm, SignUpForm } from "./AccountForms";
+import { CaptchaWidget, useCaptcha } from "./Captcha";
 import { requestPasswordReset, signIn, signUp } from "@/lib/cherishly/api";
 
 const TEST_KEY = "1x00000000000000000000AA";
@@ -61,7 +62,7 @@ afterEach(() => {
 describe("the robot check", () => {
   it("renders the widget on sign-in and sends the token, then resets", async () => {
     setKey(TEST_KEY);
-    render(<SignInForm onDone={() => {}} />);
+    render(<SignInForm onDone={() => {}} startWithCode={false} />);
     await waitFor(() => expect(render_).toHaveBeenCalled());
     expect(render_.mock.calls[0]?.[0]).toMatchObject({ sitekey: TEST_KEY, size: "flexible" });
     fireEvent.change(document.querySelector("input[type=email]")!, { target: { value: "a@b.co" } });
@@ -75,6 +76,22 @@ describe("the robot check", () => {
     await waitFor(() => expect(reset).toHaveBeenCalledWith("w1"));
   });
 
+  it("sets an action on the widget only when the form asks for one", async () => {
+    setKey(TEST_KEY);
+    render(<SignInForm onDone={() => {}} />);
+    await waitFor(() => expect(render_).toHaveBeenCalled());
+    expect(render_.mock.calls[0]?.[0]).not.toHaveProperty("action");
+    cleanup();
+    render_.mockClear();
+    function Form() {
+      const captcha = useCaptcha();
+      return <CaptchaWidget captcha={captcha} action="waitlist" />;
+    }
+    render(<Form />);
+    await waitFor(() => expect(render_).toHaveBeenCalled());
+    expect(render_.mock.calls[0]?.[0]).toMatchObject({ sitekey: TEST_KEY, action: "waitlist" });
+  });
+
   it("renders the widget on sign-up", async () => {
     setKey(TEST_KEY);
     render(<SignUpForm submitLabel="Join" />);
@@ -83,7 +100,7 @@ describe("the robot check", () => {
 
   it("passes the token on every auth call", async () => {
     await signUp(
-      { email: "a@b.co", password: "12345678", name: "A", age: 30, adult: true, consent: true },
+      { email: "a@b.co", password: "12345678", name: "A", birth_date: "1996-03-14", consent: true },
       undefined,
       undefined,
       "t",
@@ -97,7 +114,7 @@ describe("the robot check", () => {
 
   it("with no key: no widget, no script, no token", async () => {
     setKey("");
-    render(<SignInForm onDone={() => {}} />);
+    render(<SignInForm onDone={() => {}} startWithCode={false} />);
     expect(render_).not.toHaveBeenCalled();
     expect(document.querySelector("script[src*=cloudflare]")).toBeNull();
     fireEvent.change(document.querySelector("input[type=email]")!, { target: { value: "a@b.co" } });
@@ -109,8 +126,7 @@ describe("the robot check", () => {
       email: "a@b.co",
       password: "12345678",
       name: "A",
-      age: 30,
-      adult: true,
+      birth_date: "1996-03-14",
       consent: true,
     });
     expect(mocks.signUp.mock.calls[0]?.[0].options).not.toHaveProperty("captchaToken");

@@ -1,8 +1,8 @@
 // Who an owner-held listing says it wants to meet, in the words Cherishly stores.
 //
 // The protocol's vocabulary is wider than Cherishly's: a listing may say "anyone", the singulars
-// "couple" and "group", or the old group words, in any case. `lights.meet` stores the exact 24
-// words of SPEC.md §11 and the database's `lights_meet_check` holds it to them. So the projector
+// "couple" and "group", or the old group words, in any case. `listings.meet` stores the exact 24
+// words of SPEC.md §11 and the database's `listings_meet_check` holds it to them. So the projector
 // translates here and the database keeps its exact list: a word that is none of them is dropped,
 // never stored, and a listing left with no audience at all is treated as unreadable rather than
 // half-written.
@@ -41,7 +41,7 @@ export const ANOTHER_WORD = "Another word";
 /** What "anyone" selects: every word for a person, not couples and not groups (SPEC.md §11). */
 export const MEET_PEOPLE = [...GENDER_WORDS, ANOTHER_WORD];
 
-/** Every word `lights.meet` may hold. The database checks the same list. */
+/** Every word `listings.meet` may hold. The database checks the same list. */
 export const MEET_ALL = [...MEET_PEOPLE, "couples", "groups"];
 
 // Spellings the protocol allows for a word Cherishly stores differently. The old group names stay
@@ -70,7 +70,7 @@ function storedWord(entry: string): string | null {
 }
 
 /**
- * A listing's audience in the words `lights.meet` holds: "anyone" opened out to every word for a
+ * A listing's audience in the words `listings.meet` holds: "anyone" opened out to every word for a
  * person, aliases resolved, unknown words dropped, each word once. Empty means the listing names
  * no audience Cherishly can store, and the caller hides it instead of projecting it.
  */

@@ -46,7 +46,7 @@ export function intimateSettings(value: unknown, previousApps = [ownAppId()]): I
 export function intimateSpaceUri(did: string, skey: string): string {
   ownerSpaceUri(did); // The DID must be valid before using it in an AT record address.
   if (!SPACE_KEY.test(skey)) throw new Error("Invalid intimate Space key");
-  return `at://${did}/space/${SPACE_TYPE}/${skey}`;
+  return `at:space/${did}/${SPACE_TYPE}/${skey}`;
 }
 
 function spaceKey(did: string, space: string): string {

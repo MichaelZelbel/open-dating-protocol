@@ -1,0 +1,30 @@
+{
+  "lexicon": 1,
+  "id": "com.opendatingprotocol.chatMessage",
+  "description": "One message of a chat, in the owner's copy. The record key is the same in both people's copies. It never holds the other side's name, DID, handle, picture or link outside the text people wrote themselves.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["chat", "mine", "text", "createdAt"],
+        "properties": {
+          "chat": { "type": "string", "description": "Key of the owner's chat record.", "format": "tid" },
+          "mine": { "type": "boolean", "description": "True when the owner's side wrote the message." },
+          "person": { "type": "string", "description": "The memberKey of the person in the owner's own profile who wrote it. Only when mine is true.", "minLength": 1, "maxLength": 80 },
+          "speaker": { "type": "integer", "description": "Small number that tells two people of the other side apart, without a name. Only when mine is false.", "minimum": 1, "maximum": 99 },
+          "text": { "type": "string", "minLength": 1, "maxLength": 8000, "maxGraphemes": 2000 },
+          "createdAt": { "type": "string", "format": "datetime" },
+          "via": {
+            "type": "string",
+            "description": "How the message came to be; readers must handle unfamiliar values.",
+            "knownValues": ["person", "assistant", "app"],
+            "minLength": 1,
+            "maxLength": 40
+          }
+        }
+      }
+    }
+  }
+}

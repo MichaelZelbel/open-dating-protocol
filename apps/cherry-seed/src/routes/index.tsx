@@ -10,14 +10,14 @@ import {
   Together,
   WhoIsHere,
 } from "@/components/FrontSections";
-import { FrontSlots } from "@/extensions/slots";
+import { FrontClosingSlots, FrontSlots } from "@/extensions/slots";
 import { Hero } from "@/components/Hero";
 import { Dashboard } from "@/components/Dashboard";
 import { useDemo } from "@/state/demo";
 
 const TITLE = `${appName()}: find your kind of together`;
 const DESCRIPTION =
-  "Dating for every kind of together: singles, couples and groups, in person or in VR. You only meet people who want what you want.";
+  "Dating for every kind of together: singles, couples and groups, every gender and orientation, in person or in VR. You only meet people who want what you want.";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -26,6 +26,8 @@ export const Route = createFileRoute("/")({
       { name: "description", content: DESCRIPTION },
       { property: "og:title", content: TITLE },
       { property: "og:description", content: DESCRIPTION },
+      { name: "twitter:title", content: TITLE },
+      { name: "twitter:description", content: DESCRIPTION },
     ],
   }),
   component: Index,
@@ -57,6 +59,7 @@ function Index() {
         <Couples />
         <Assistant />
         <Places />
+        <FrontClosingSlots />
         <FinalCall />
       </main>
       {!ready ? (

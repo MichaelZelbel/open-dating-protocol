@@ -1,5 +1,5 @@
 // The assistant door with a personal key: every MCP tool runs for the key's person on the real
-// street in the database, with the publishable key only. The key itself is the credential: the
+// browse in the database, with the publishable key only. The key itself is the credential: the
 // database hashes it, finds the person, and applies that person's mandate (db/migrations/0003).
 //
 // - Writes (create_profile, change_profile, hide_profile, send_like, reply_to_like, send_message) and
@@ -12,14 +12,14 @@
 //   functions with the same p_key.
 import { extensionTools, whoamiExtras } from "@/extensions/registry";
 import { appName } from "@/config/settings";
-import { householdOfPerson } from "@/protocol/ops";
+import { householdOfPerson, whoami } from "@/protocol/ops";
 import {
   accountProfile,
-  changedLight,
+  changedListing,
   hasListingChange,
   mcpHandle,
   NO_PROFILE_YET,
-  lightFromArgs,
+  listingFromArgs,
   str,
   tagCatalogue,
   TOOLS,
@@ -27,18 +27,57 @@ import {
   type ToolCaller,
   isPlain,
 } from "@/protocol/mcp";
-import { ProtocolError } from "@/protocol/rules";
+import { isEarlierChat, ProtocolError } from "@/protocol/rules";
 import { MemoryStore } from "@/protocol/store";
-import type { AppChoices, OpenTo, Person, State } from "@/protocol/types";
+import type { AppChoices, Mandate, OpenTo, Person, State } from "@/protocol/types";
+import { DOOR_CALLS, listChats, readEarlier } from "./mcp-key-door";
 import { call, type Rpc } from "./rpc";
 
-const READS = new Set(["whoami", "find_matching_profiles", "get_profile", "list_likes"]);
+const READS = new Set(["find_matching_profiles", "get_profile", "list_likes"]);
+
+const TOOL_SWITCH: Partial<Record<string, keyof Mandate["may"]>> = {
+  find_matching_profiles: "browse",
+  get_profile: "browse",
+  list_likes: "browse",
+  block_profile: "browse",
+  unblock_profile: "browse",
+  list_blocked_profiles: "browse",
+  report_profile: "browse",
+  create_profile: "post_listings",
+  change_profile: "post_listings",
+  hide_profile: "post_listings",
+  show_profile: "post_listings",
+  update_my_details: "post_listings",
+  update_partner_details: "post_listings",
+  get_intimate_tag_settings: "post_listings",
+  list_profile_media: "post_listings",
+  add_profile_picture: "post_listings",
+  add_profile_video: "post_listings",
+  remove_profile_media: "post_listings",
+  reorder_profile_media: "post_listings",
+  change_profile_picture_kind: "post_listings",
+  get_profile_home: "post_listings",
+  get_partner_invites: "post_listings",
+  set_profile_backup: "post_listings",
+  download_profile: "post_listings",
+  send_like: "send_likes",
+  withdraw_like: "send_likes",
+  reply_to_like: "answer_likes",
+  list_conversations: "chat",
+  read_messages: "chat",
+  send_message: "chat",
+  mark_conversation_read: "chat",
+  note_earlier_chat: "chat",
+};
 
 type WritePortableInterests = (profileId: string | undefined, people: unknown) => Promise<void>;
 export type PortableIntimate = {
   get: () => Promise<unknown>;
   save: (settings: unknown) => Promise<void>;
   view: (personIds: string[]) => Promise<Record<string, string[]>>;
+};
+export type AssistantHome = {
+  call: (operation: string, args?: Record<string, unknown>) => Promise<unknown>;
 };
 
 export function keyCaller(
@@ -47,6 +86,7 @@ export function keyCaller(
   writePortableInterests?: WritePortableInterests,
   intimate?: PortableIntimate,
   offered?: readonly OpenTo[],
+  home?: AssistantHome,
 ): ToolCaller {
   const plain = isPlain(offered);
   const notOffered = () => new ProtocolError("bad_tags", "This app does not offer these settings.");
@@ -63,15 +103,23 @@ export function keyCaller(
         "bad_input",
         `This app does not offer that choice. It offers: ${offered.join(", ")}.`,
       );
+    if (name === "whoami") {
+      const { state, person_id } = await view();
+      const result = whoami({ store: new MemoryStore(() => state), actor: person_id });
+      const tools = TOOLS.filter(({ name }) => {
+        if (plain && name === "get_intimate_tag_settings") return false;
+        if (name === "create_profile" && !result.household) return Boolean(home);
+        const permission = TOOL_SWITCH[name];
+        return permission === undefined || result.mandate.may[permission];
+      }).map(({ name }) => name);
+      return { ...result, ...(await whoamiExtras(rpc, key)), tools };
+    }
     if (READS.has(name)) {
       const v = await view();
       const tool = TOOLS.find((t) => t.name === name);
       if (!tool) throw new ProtocolError("unknown_tool", `Unknown tool: ${name}`);
       const ctx = { store: new MemoryStore(() => v.state), actor: v.person_id };
       const result = await tool.run(ctx, a);
-      if (name === "whoami") {
-        return { ...(result as object), ...(await whoamiExtras(rpc, key)) };
-      }
       if (intimate && (name === "get_profile" || name === "find_matching_profiles")) {
         const profiles = (Array.isArray(result) ? result : [result]) as Array<{
           household?: { people?: Person[] };
@@ -111,9 +159,14 @@ export function keyCaller(
         return intimate ? intimate.get() : call(rpc, "my_intimate_tags", { p_key: key });
       case "create_profile": {
         const v = await view();
+        if (home)
+          return home.call("create-profile", {
+            listing: definedOnly(listingFromArgs(a)),
+            ...(a["account"] !== undefined ? { account: a["account"] } : {}),
+          });
         if (!householdOfPerson(v.state, v.person_id))
-          throw new ProtocolError("no_light", NO_PROFILE_YET);
-        return call(rpc, "turn_on_light", { p_light: definedOnly(lightFromArgs(a)), p_key: key });
+          throw new ProtocolError("no_listing", NO_PROFILE_YET);
+        return call(rpc, "create_listing", { p_listing: definedOnly(listingFromArgs(a)), p_key: key });
       }
       case "change_profile": {
         // the account's profile as it is, with only the given fields changed
@@ -146,9 +199,9 @@ export function keyCaller(
           else await call(rpc, "save_intimate_tags", { p_key: key, p_settings: a["intimate"] });
         }
         if (hasPeople || hasIntimate) return { ok: true };
-        return call(rpc, "edit_light", {
-          p_light_id: current.id,
-          p_light: definedOnly(changedLight(current, a)),
+        return call(rpc, "edit_listing", {
+          p_listing_id: current.id,
+          p_listing: definedOnly(changedListing(current, a)),
           p_key: key,
         });
       }
@@ -160,44 +213,76 @@ export function keyCaller(
           const v = await view();
           id = accountProfile(v.state, v.person_id, undefined).id;
         }
-        return call(rpc, "turn_off_light", { p_light_id: id, p_key: key });
+        return call(rpc, "remove_listing", { p_listing_id: id, p_key: key });
       }
       case "send_like":
-        return call(rpc, "send_knock", {
-          p_light_id: str(a["profile_id"], "profile_id"),
+        return call(rpc, "send_like", {
+          p_listing_id: str(a["profile_id"], "profile_id"),
           p_reason: typeof a["reason"] === "string" ? a["reason"] : "",
           ...(typeof a["kind"] === "string" ? { p_kind: a["kind"] } : {}),
           p_key: key,
         });
       case "reply_to_like":
-        return call(rpc, "answer_knock", {
-          p_knock_id: str(a["like_id"], "like_id"),
+        return call(rpc, "answer_like", {
+          p_like_id: str(a["like_id"], "like_id"),
           p_answer: typeof a["answer"] === "string" ? a["answer"] : "",
           p_key: key,
         });
       case "list_conversations":
-        return call(rpc, "list_conversations", { p_key: key });
-      case "read_messages":
+        return listChats(rpc, key);
+      case "read_messages": {
+        const id = str(a["conversation_id"], "conversation_id");
+        if (isEarlierChat(id)) return readEarlier(rpc, key, id, a);
         return call(rpc, "read_messages", {
-          p_conversation_id: str(a["conversation_id"], "conversation_id"),
+          p_conversation_id: id,
           p_before: typeof a["before"] === "string" ? a["before"] : null,
           p_after: typeof a["after"] === "string" ? a["after"] : null,
           p_limit: typeof a["limit"] === "number" ? a["limit"] : 50,
           p_key: key,
         });
+      }
       case "send_message":
         return call(rpc, "send_message", {
           p_conversation_id: str(a["conversation_id"], "conversation_id"),
           p_text: typeof a["text"] === "string" ? a["text"] : "",
           p_key: key,
         });
+      case "list_profile_media":
+        return requireHome(home).call("list-media");
+      case "add_profile_picture":
+        return requireHome(home).call("add-picture", a);
+      case "add_profile_video":
+        return requireHome(home).call("add-video", a);
+      case "remove_profile_media":
+        return requireHome(home).call("remove-media", a);
+      case "reorder_profile_media":
+        return requireHome(home).call("reorder-media", a);
+      case "change_profile_picture_kind":
+        return requireHome(home).call("change-picture-kind", a);
+      case "get_profile_home":
+        return requireHome(home).call("home-settings");
+      case "set_profile_backup":
+        return requireHome(home).call("set-backup", {
+          ...(a["on"] !== undefined ? { enabled: a["on"] } : {}),
+          ...(a["backup_home"] !== undefined ? { backupHome: a["backup_home"] } : {}),
+        });
+      case "download_profile":
+        return requireHome(home).call("download-profile");
       default: {
+        const door = DOOR_CALLS[name];
+        if (door) return door(rpc, key, a, view);
         const extra = extensionTools().find((e) => e.tool.name === name);
         if (!extra) throw new ProtocolError("unknown_tool", `Unknown tool: ${name}`);
-        return extra.run(rpc, key);
+        return extra.run(rpc, key, a);
       }
     }
   };
+}
+
+function requireHome(home?: AssistantHome): AssistantHome {
+  if (!home)
+    throw new ProtocolError("space_write", "The profile home is unavailable right now. Try again.");
+  return home;
 }
 
 function definedOnly(o: object): Record<string, unknown> {
@@ -211,6 +296,7 @@ export async function mcpForKey(
   text: string,
   writePortableInterests?: WritePortableInterests,
   intimate?: PortableIntimate,
+  home?: AssistantHome,
 ): Promise<McpReply | null> {
   if (!key || key.length > 200) return null;
   const ok = await call<boolean>(rpc, "assistant_key_ok", { p_key: key });
@@ -220,7 +306,7 @@ export async function mcpForKey(
     throw e;
   });
   return mcpHandle("POST", null, text, {
-    call: keyCaller(rpc, key, writePortableInterests, intimate, choices?.open_to),
+    call: keyCaller(rpc, key, writePortableInterests, intimate, choices?.open_to, home),
     ...(choices ? { offered: choices.open_to } : {}),
   });
 }

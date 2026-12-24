@@ -1,0 +1,7 @@
+{
+  "description": "Test vector for the chat commitment (spec/PROTOCOL.md, Chats).",
+  "prefix": "com.opendatingprotocol.chat.v1\n",
+  "secret": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "did": "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa",
+  "peer": "Nk51iyR6l0vGIT3RCErgNW4z5145I5UnBmSBIwr4KKM"
+}

@@ -1,13 +1,14 @@
 import { appName } from "@/config/settings";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import { KnockStatus } from "@/components/KnockStatus";
-import { Portrait } from "@/components/LightCard";
+import { LikeStatus } from "@/components/LikeStatus";
+import { Portrait } from "@/components/ListingCard";
+import { SafetyActions } from "@/components/SafetyActions";
 import { ago, placeText } from "@/lib/format";
 import { LIKE_KIND_LABEL, likeKindOf, openToFriends } from "@/protocol/matching";
 import { householdOfPerson } from "@/protocol/ops";
-import { doorLabel, normalDoor } from "@/protocol/rules";
-import type { Household, Knock, State } from "@/protocol/types";
+import { MADE_UP_NOTICE, doorLabel, normalDoor } from "@/protocol/rules";
+import type { Household, Like, State } from "@/protocol/types";
 import { useDemo, useRequireSignIn } from "@/state/demo";
 
 type Tab = "incoming" | "outgoing";
@@ -25,16 +26,18 @@ export const Route = createFileRoute("/likes")({
       },
     ],
   }),
-  component: Knocks,
+  component: Likes,
 });
 
-function KnockItem({
-  knock,
+// One like. A like received from a real profile carries Block and Report under it, because its
+// message is often the first word a stranger sends; the page stays on Likes after a block.
+export function LikeItem({
+  like,
   state,
   yours,
   direction,
 }: {
-  knock: Knock;
+  like: Like;
   state: State;
   yours: Household;
   direction: Tab;
@@ -42,17 +45,18 @@ function KnockItem({
   const { run, now, notify } = useDemo();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState("");
-  const otherId = direction === "incoming" ? knock.from_household_id : knock.to_household_id;
+  const otherId = direction === "incoming" ? like.from_household_id : like.to_household_id;
   const other = state.households.find((h) => h.id === otherId);
-  const light = state.lights.find((l) => l.id === knock.light_id);
+  const listing = state.listings.find((l) => l.id === like.listing_id);
   const outgoing = direction === "outgoing";
   if (!other) return null;
-  const sender = yours.people.find((p) => p.id === knock.sent_by);
-  const answeredBy = yours.people.find((p) => p.id === knock.answered_by);
+  const madeUp = Boolean(other.example || other.sample);
+  const sender = yours.people.find((p) => p.id === like.sent_by);
+  const answeredBy = yours.people.find((p) => p.id === like.answered_by);
 
   const answer = (a: "yes" | "no" | "yes_as_friends") => {
     setError("");
-    const r = run({ type: "answerKnock", knock_id: knock.id, answer: a });
+    const r = run({ type: "answerLike", like_id: like.id, answer: a });
     if (!r.ok) setError(r.error);
     else if (a !== "no")
       notify(
@@ -61,8 +65,8 @@ function KnockItem({
   };
 
   return (
-    <li className={`pl-knock status-${knock.status}`}>
-      <div className="pl-knock-head">
+    <li className={`pl-like status-${like.status}`}>
+      <div className="pl-like-head">
         <Portrait h={other} />
         <div>
           <h3>
@@ -71,40 +75,41 @@ function KnockItem({
               : `${sender && yours.people.length > 1 ? sender.name : "You"} liked ${other.display_name} and wrote:`}
           </h3>
           <p className="pl-meta">
-            {light ? `${placeText(light.where, light)}. ` : ""}
-            {direction === "incoming" ? "Liked" : "Sent"} {ago(knock.created_at, now)}.
+            {listing ? `${placeText(listing.where, listing)}. ` : ""}
+            {direction === "incoming" ? "Liked" : "Sent"} {ago(like.created_at, now)}.
           </p>
           <p className="pl-tags">
-            <span className="pl-tag">{LIKE_KIND_LABEL[likeKindOf(knock)]} like</span>
+            <span className="pl-tag">{LIKE_KIND_LABEL[likeKindOf(like)]} like</span>
           </p>
-          <p className="pl-door-label">{doorLabel(normalDoor(knock.sent_via), outgoing)}</p>
+          <p className="pl-door-label">{doorLabel(normalDoor(like.sent_via), outgoing)}</p>
         </div>
       </div>
       <blockquote className="pl-reason" aria-label="The message sent with the like">
-        {knock.reason}
+        {like.reason}
       </blockquote>
-      <KnockStatus
-        knock={knock}
+      {other.example ? <p className="pl-fine">{MADE_UP_NOTICE}</p> : null}
+      <LikeStatus
+        like={like}
         incoming={!outgoing}
         theirs={other}
         answeredByName={yours.people.length > 1 ? answeredBy?.name : undefined}
-        onAnswer={answer}
-        asFriends={!!light && openToFriends(light, yours, state.choices?.open_to)}
+        onAnswer={other.example ? undefined : answer}
+        asFriends={!!listing && openToFriends(listing, yours, state.choices?.open_to)}
       />
       {error ? (
         <p className="pl-error" role="alert">
           {error}
         </p>
       ) : null}
-      {outgoing && knock.status === "waiting" ? (
-        <div className="pl-knock-actions">
+      {outgoing && like.status === "waiting" ? (
+        <div className="pl-like-actions">
           {confirming ? (
             <>
               <button
                 type="button"
                 className="pl-btn pl-btn-danger pl-btn-sm"
                 onClick={() => {
-                  const r = run({ type: "withdrawKnock", knock_id: knock.id });
+                  const r = run({ type: "withdrawLike", like_id: like.id });
                   if (!r.ok) setError(r.error);
                   else notify("Like withdrawn.");
                 }}
@@ -130,11 +135,14 @@ function KnockItem({
           )}
         </div>
       ) : null}
+      {!outgoing && !madeUp ? (
+        <SafetyActions householdId={other.id} name={other.display_name} afterBlock="stay" />
+      ) : null}
     </li>
   );
 }
 
-function Knocks() {
+function Likes() {
   const { tab } = Route.useSearch();
   const navigate = useNavigate();
   const { state, me } = useDemo();
@@ -172,14 +180,14 @@ function Knocks() {
       </main>
     );
   }
-  const incoming = state.knocks
+  const incoming = state.likes
     .filter((k) => k.to_household_id === yours.id)
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
-  const outgoing = state.knocks
+  const outgoing = state.likes
     .filter((k) => k.from_household_id === yours.id)
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
   const list = tab === "incoming" ? incoming : outgoing;
-  const needIn = incoming.filter((k: Knock) => k.status === "waiting").length;
+  const needIn = incoming.filter((k: Like) => k.status === "waiting").length;
   const go = (t: Tab) => void navigate({ to: "/likes", search: { tab: t } });
 
   return (
@@ -198,7 +206,7 @@ function Knocks() {
           role="tab"
           id="tab-incoming"
           aria-selected={tab === "incoming"}
-          aria-controls="panel-knocks"
+          aria-controls="panel-likes"
           onClick={() => go("incoming")}
         >
           Likes you received
@@ -209,14 +217,14 @@ function Knocks() {
           role="tab"
           id="tab-outgoing"
           aria-selected={tab === "outgoing"}
-          aria-controls="panel-knocks"
+          aria-controls="panel-likes"
           onClick={() => go("outgoing")}
         >
           Likes you sent
         </button>
       </div>
 
-      <div role="tabpanel" id="panel-knocks" aria-labelledby={`tab-${tab}`}>
+      <div role="tabpanel" id="panel-likes" aria-labelledby={`tab-${tab}`}>
         {list.length === 0 ? (
           <div className="pl-empty">
             <h2>
@@ -232,9 +240,9 @@ function Knocks() {
             </Link>
           </div>
         ) : (
-          <ul className="pl-knocklist">
+          <ul className="pl-likelist">
             {list.map((k) => (
-              <KnockItem key={k.id} knock={k} state={state} yours={yours} direction={tab} />
+              <LikeItem key={k.id} like={k} state={state} yours={yours} direction={tab} />
             ))}
           </ul>
         )}

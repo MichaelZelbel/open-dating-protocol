@@ -1,9 +1,8 @@
 import { appName, PROVIDER_LABEL, type SignInProvider } from "@/config/settings";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { Portrait } from "@/components/LightCard";
+import { Portrait } from "@/components/ListingCard";
 import {
-  deleteAccount,
   myBlocks,
   myIdentities,
   myInvites,
@@ -17,6 +16,8 @@ import {
 } from "@/lib/cherishly/api";
 import { copyText } from "@/lib/clipboard";
 import { AccountSlots } from "@/extensions/slots";
+import { LeaveOrDelete } from "@/components/LeaveOrDelete";
+import { OwnAccountSettings } from "@/components/OwnAccount";
 import { ProfileHomeSettings } from "@/components/ProfileHomeSettings";
 import { plainText } from "@/lib/plain";
 import {
@@ -24,15 +25,15 @@ import {
   householdSummary,
   meetText,
   openToText,
-  porchTitle,
+  accountTitle,
   whenText,
   whereLine,
 } from "@/lib/format";
 import { personalMcpAddress, siteOrigin } from "@/lib/mcp-address";
-import { genderText } from "@/protocol/matching";
+import { genderText, isPlain } from "@/protocol/matching";
 import { householdOfPerson, mandateOf, profileOf } from "@/protocol/ops";
-import { isLive } from "@/protocol/rules";
-import type { Household, Light, Mandate, State } from "@/protocol/types";
+import { activityDoorLabel, isLive } from "@/protocol/rules";
+import type { Household, Listing, Mandate, State } from "@/protocol/types";
 import { useDemo, useRequireSignIn, type Me } from "@/state/demo";
 
 export const Route = createFileRoute("/account")({
@@ -52,22 +53,28 @@ const MAY: { key: keyof Mandate["may"]; label: string; hint: string }[] = [
   {
     key: "browse",
     label: "Search profiles for you",
-    hint: "It only sees profiles that fit you, never a full list.",
+    // the assistant's list of likes is a read like Browse, so it needs this switch too
+    hint: "It only sees profiles that fit you, never a full list. It needs this to read your likes too.",
   },
   {
-    key: "post_lights",
+    key: "post_listings",
     label: "Create, change and hide your profile for you",
     hint: "Each change is marked as made by your assistant.",
   },
   {
-    key: "send_knocks",
+    key: "send_likes",
     label: "Send likes for you",
     hint: "Each one is marked as sent by your assistant.",
   },
   {
-    key: "answer_knocks",
+    key: "answer_likes",
     label: "Reply to likes for you",
     hint: "Yes or not this time. A yes is a match and starts a chat.",
+  },
+  {
+    key: "say_yes",
+    label: "My assistant may say yes to a like",
+    hint: "Turn it off and your assistant can still say not this time, but a yes stays yours.",
   },
   {
     key: "chat",
@@ -105,8 +112,18 @@ function Switch({
 }
 
 // Where the profile stands, in one short phrase.
-function ProfileState({ l, now, held }: { l: Light; now: Date; held?: boolean }) {
-  const on = isLive(l, now) && !held;
+function ProfileState({
+  l,
+  now,
+  held,
+  reading,
+}: {
+  l: Listing;
+  now: Date;
+  held?: boolean;
+  reading?: boolean;
+}) {
+  const on = isLive(l, now) && !held && !reading;
   return (
     <p className="pl-what">
       <span className={`pl-state ${on ? "pl-state-on" : ""}`}>
@@ -114,9 +131,11 @@ function ProfileState({ l, now, held }: { l: Light; now: Date; held?: boolean })
           ? "Hidden from Browse"
           : held
             ? "Hidden while we look at it"
-            : on
-              ? "Visible in Browse"
-              : "Its time window is over"}
+            : reading
+              ? "Not in Browse yet"
+              : on
+                ? "Visible in Browse"
+                : "Its time window is over"}
       </span>
     </p>
   );
@@ -138,10 +157,10 @@ export function Account() {
     );
   }
   const h = householdOfPerson(state, me.person_id);
-  return h ? <PorchOf state={state} me={me} h={h} /> : <NoPorch me={me} />;
+  return h ? <AccountOf state={state} me={me} h={h} /> : <NoAccount me={me} />;
 }
 
-function NoPorch({ me }: { me: Me }) {
+function NoAccount({ me }: { me: Me }) {
   return (
     <main id="main" className="pl-page pl-home">
       <header className="pl-pagehead">
@@ -154,6 +173,7 @@ function NoPorch({ me }: { me: Me }) {
       <AssistantWaitsForProfile />
       <AccountSlots />
       <ProfileHomeSettings />
+      <OwnAccountSettings />
       <AccountSection me={me} soleMember={false} householdId={null} hasProfile={false} />
     </main>
   );
@@ -211,7 +231,7 @@ function BlockedSection() {
   );
 }
 
-function PorchOf({ state, me, h }: { state: State; me: Me; h: Household }) {
+function AccountOf({ state, me, h }: { state: State; me: Me; h: Household }) {
   const { now, run, notify } = useDemo();
   const self = h.people.find((p) => p.id === me.person_id);
   const profile = profileOf(state, h.id);
@@ -243,7 +263,7 @@ function PorchOf({ state, me, h }: { state: State; me: Me; h: Household }) {
   return (
     <main id="main" className="pl-page pl-home">
       <header className="pl-pagehead">
-        <h1>{porchTitle(h)}</h1>
+        <h1>{accountTitle(h)}</h1>
         <p>Your profile at a glance, your assistant and your settings.</p>
       </header>
 
@@ -262,9 +282,16 @@ function PorchOf({ state, me, h }: { state: State; me: Me; h: Household }) {
           <div>
             <h2 id="hh">{h.display_name}</h2>
             <p className="pl-meta">{householdSummary(h)}</p>
-            {profile ? <ProfileState l={profile} now={now} held={Boolean(me?.held)} /> : null}
+            {profile ? (
+              <ProfileState
+                l={profile}
+                now={now}
+                held={Boolean(me?.held)}
+                reading={Boolean(me?.reading)}
+              />
+            ) : null}
             {h.about ? <p className="pl-about">{h.about}</p> : null}
-            {profile ? <LightSummary l={profile} /> : null}
+            {profile ? <ListingSummary l={profile} /> : null}
             <div className="pl-row">
               {profile ? (
                 <>
@@ -276,7 +303,7 @@ function PorchOf({ state, me, h }: { state: State; me: Me; h: Household }) {
                       type="button"
                       className="pl-btn pl-btn-ghost pl-btn-sm"
                       onClick={() => {
-                        const r = run({ type: "turnOffLight", light_id: profile.id });
+                        const r = run({ type: "removeListing", listing_id: profile.id });
                         if (!r.ok) notify(r.error);
                       }}
                     >
@@ -287,7 +314,7 @@ function PorchOf({ state, me, h }: { state: State; me: Me; h: Household }) {
                       type="button"
                       className="pl-btn pl-btn-ghost pl-btn-sm"
                       onClick={() => {
-                        const r = run({ type: "turnBackOn", light_id: profile.id });
+                        const r = run({ type: "turnBackOn", listing_id: profile.id });
                         if (!r.ok) notify(r.error);
                       }}
                     >
@@ -329,7 +356,9 @@ function PorchOf({ state, me, h }: { state: State; me: Me; h: Household }) {
                         <div className="pl-details-body">
                           <p className="pl-fine">
                             Not needed: you can do everything for your profile. If {p.name} would
-                            like to answer and write too, send this personal link. It works once.
+                            like to answer and write too, send this personal link. It works once. With a login,{" "}
+                            {p.name} can read all the chats of your profile, also earlier ones from
+                            another app.
                           </p>
                           <div className="pl-copyrow">
                             <code>{link}</code>
@@ -364,9 +393,7 @@ function PorchOf({ state, me, h }: { state: State; me: Me; h: Household }) {
           <ul className="pl-activity">
             {activity.map((a) => (
               <li key={a.id}>
-                <span className={`pl-door-label door-${a.door}`}>
-                  {a.door === "assistant" ? "Assistant" : "Person"}
-                </span>
+                <span className={`pl-door-label door-${a.door}`}>{activityDoorLabel(a.door)}</span>
                 <span>{plainText(a.text)}</span>
                 <time dateTime={a.at}>{ago(a.at, now)}</time>
               </li>
@@ -376,6 +403,7 @@ function PorchOf({ state, me, h }: { state: State; me: Me; h: Household }) {
       </section>
 
       <ProfileHomeSettings />
+      <OwnAccountSettings />
 
       <AccountSection
         me={me}
@@ -386,7 +414,7 @@ function PorchOf({ state, me, h }: { state: State; me: Me; h: Household }) {
   );
 }
 
-function LightSummary({ l }: { l: Light }) {
+function ListingSummary({ l }: { l: Listing }) {
   return (
     <>
       {l.note ? <p className="pl-note">{l.note}</p> : null}
@@ -398,8 +426,13 @@ function LightSummary({ l }: { l: Light }) {
   );
 }
 
+// Where date likes exist, the reply switch also names the third answer to one.
+const ANSWER_WITH_FRIENDS =
+  "Yes, yes as friends, or not this time. A yes is a match and starts a chat.";
+
 function AssistantSection({ me, mandate }: { me: Me; mandate: Mandate }) {
-  const { run, notify, reload } = useDemo();
+  const { state, run, notify, reload } = useDemo();
+  const plain = isPlain(state?.choices?.open_to);
   const [origin, setOrigin] = useState("");
   const [fresh, setFresh] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
@@ -428,7 +461,7 @@ function AssistantSection({ me, mandate }: { me: Me; mandate: Mandate }) {
             key={m.key}
             checked={mandate.may[m.key]}
             label={m.label}
-            hint={m.hint}
+            hint={m.key === "answer_likes" && !plain ? ANSWER_WITH_FRIENDS : m.hint}
             onChange={(v) => run({ type: "setMandate", may: { [m.key]: v } })}
           />
         ))}
@@ -437,7 +470,7 @@ function AssistantSection({ me, mandate }: { me: Me; mandate: Mandate }) {
         <label htmlFor="perday">Most likes per day, you and your assistant together</label>
         {mandate.limit_fixed ? (
           <output id="perday" aria-live="polite">
-            {mandate.knocks_per_day}
+            {mandate.likes_per_day}
           </output>
         ) : (
           <div className="pl-stepper">
@@ -445,22 +478,18 @@ function AssistantSection({ me, mandate }: { me: Me; mandate: Mandate }) {
               type="button"
               className="pl-btn pl-btn-ghost"
               aria-label="One like fewer per day"
-              onClick={() =>
-                run({ type: "setMandate", knocks_per_day: mandate.knocks_per_day - 1 })
-              }
+              onClick={() => run({ type: "setMandate", likes_per_day: mandate.likes_per_day - 1 })}
             >
               &minus;
             </button>
             <output id="perday" aria-live="polite">
-              {mandate.knocks_per_day}
+              {mandate.likes_per_day}
             </output>
             <button
               type="button"
               className="pl-btn pl-btn-ghost"
               aria-label="One like more per day"
-              onClick={() =>
-                run({ type: "setMandate", knocks_per_day: mandate.knocks_per_day + 1 })
-              }
+              onClick={() => run({ type: "setMandate", likes_per_day: mandate.likes_per_day + 1 })}
             >
               +
             </button>
@@ -564,6 +593,43 @@ function WaysToSignIn({ providers }: { providers: string[] }) {
   );
 }
 
+// Only for an account with an address: an account made in Telegram is never mailed.
+function EmailSwitch({ me }: { me: Me }) {
+  const { reload, notify } = useDemo();
+  const [emails, setEmails] = useState(me.email_notifications);
+  useEffect(() => setEmails(me.email_notifications), [me.email_notifications]);
+  return (
+    <div className="pl-switches" id="emails">
+      <label className="pl-switch">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={emails}
+          onChange={(e) => {
+            const on = e.target.checked;
+            setEmails(on);
+            void setEmailNotifications(on).then(async (r) => {
+              if (!r.ok) {
+                setEmails(!on);
+                return notify(r.error);
+              }
+              await reload();
+              notify(on ? "Emails are on." : "Emails are off.");
+            });
+          }}
+        />
+        <span className="pl-switch-track" aria-hidden="true" />
+        <span className="pl-switch-text">
+          <strong>Email me when something happens</strong>
+          <small>
+            A new like, a new match, a new message (at most one email an hour per chat).
+          </small>
+        </span>
+      </label>
+    </div>
+  );
+}
+
 export function AccountSection({
   me,
   householdId,
@@ -576,61 +642,37 @@ export function AccountSection({
   hasProfile?: boolean;
 }) {
   const { reload, notify } = useDemo();
-  const [emails, setEmails] = useState(me.email_notifications);
-  useEffect(() => setEmails(me.email_notifications), [me.email_notifications]);
   const [identities, setIdentities] = useState<string[]>([]);
   useEffect(() => {
     void myIdentities().then(setIdentities);
   }, []);
   const navigate = useNavigate();
-  const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const leave = async (fn: () => Promise<Done>, text: string) => {
     setBusy(true);
     const res = await fn();
     setBusy(false);
-    if (!res.ok) return notify(res.error);
+    if (!res.ok) {
+      notify(res.error);
+      return res;
+    }
     await reload();
     notify("warning" in res && typeof res.warning === "string" ? res.warning : text);
     void navigate({ to: "/" });
+    return res;
   };
 
   return (
     <section className="pl-section" aria-labelledby="account">
       <h2 id="account">{hasProfile ? "Your account" : "Your login"}</h2>
       <p className="pl-meta">
-        Signed in as {me.name}, {me.email}.
+        {me.email
+          ? `Signed in as ${me.name}, ${me.email}.`
+          : `Signed in as ${me.name}. Signed in with ${me.signed_in_with ?? "another app"}.`}
       </p>
-      <WaysToSignIn providers={identities} />
-      <div className="pl-switches" id="emails">
-        <label className="pl-switch">
-          <input
-            type="checkbox"
-            role="switch"
-            checked={emails}
-            onChange={(e) => {
-              const on = e.target.checked;
-              setEmails(on);
-              void setEmailNotifications(on).then(async (r) => {
-                if (!r.ok) {
-                  setEmails(!on);
-                  return notify(r.error);
-                }
-                await reload();
-                notify(on ? "Emails are on." : "Emails are off.");
-              });
-            }}
-          />
-          <span className="pl-switch-track" aria-hidden="true" />
-          <span className="pl-switch-text">
-            <strong>Email me when something happens</strong>
-            <small>
-              A new like, a new match, a new message (at most one email an hour per chat).
-            </small>
-          </span>
-        </label>
-      </div>
+      {me.email ? <WaysToSignIn providers={identities} /> : null}
+      {me.email ? <EmailSwitch me={me} /> : null}
       <div className="pl-row">
         <button
           type="button"
@@ -649,50 +691,13 @@ export function AccountSection({
           Sign out everywhere
         </button>
       </div>
-      <div className="pl-danger-zone">
-        <h3>Delete account</h3>
-        <p className="pl-fine">
-          Removes you and everything you wrote: your login, your messages and your assistant
-          address.{" "}
-          {!hasProfile
-            ? ""
-            : soleMember
-              ? `It also deletes the dating profile ${appName()} keeps for you, with its pictures and videos, and its backup copy if there is one. Copies already saved by others may remain.`
-              : `This removes your ${appName()} account. The shared profile stays with its owner and pauses here until they update it.`}
-        </p>
-        {confirm ? (
-          <div className="pl-row">
-            <button
-              type="button"
-              className="pl-btn pl-btn-danger pl-btn-sm"
-              disabled={busy}
-              onClick={() =>
-                void leave(
-                  () => deleteAccount(soleMember ? householdId : null),
-                  "Your account is deleted.",
-                )
-              }
-            >
-              Yes, delete my account
-            </button>
-            <button
-              type="button"
-              className="pl-btn pl-btn-ghost pl-btn-sm"
-              onClick={() => setConfirm(false)}
-            >
-              Keep it
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            className="pl-btn pl-btn-danger pl-btn-sm"
-            onClick={() => setConfirm(true)}
-          >
-            Delete account
-          </button>
-        )}
-      </div>
+      <LeaveOrDelete
+        householdId={householdId}
+        alone={soleMember}
+        hasProfile={hasProfile}
+        busy={busy}
+        end={leave}
+      />
     </section>
   );
 }

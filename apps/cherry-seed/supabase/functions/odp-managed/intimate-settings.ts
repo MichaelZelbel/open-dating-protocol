@@ -1,6 +1,7 @@
 import { type SupabaseClient } from "@supabase/supabase-js";
 import { connectedApps, ownAppId, currentHome, type App } from "../_shared/owner-spaces.ts";
 import { homeById, homeConfig } from "../_shared/homes.ts";
+import { appName } from "../_shared/settings.ts";
 import {
   emptyIntimateSettings, intimateSettings, newIntimateSpaceUri, readMatchedIntimateTags, readOwnIntimateSpace,
   removeIntimateSpaceRecord, type IntimateSettings, type TagLabel, writeIntimateSpace,
@@ -85,7 +86,7 @@ async function saveSettings(admin: SupabaseClient, userId: string, requested: un
     existing?.settings ?? intimateSettings(initial.legacy) ?? undefined);
   await prepare(admin, userId, candidate);
   const session = await open(true);
-  if (!session) throw new IntimateRequestError(409, "connect_space", "Open intimate tags in Cherishly to set up your own Space first.");
+  if (!session) throw new IntimateRequestError(409, "connect_space", `Open intimate tags in ${appName()} to set up your own Space first.`);
   const claim = await claimWrite(admin, userId, autoMigrate, usePreviousApps ? previewSpace : undefined);
   const scope = { p_user_id: userId, p_owner_did: session.did, p_claim: claim };
   try {
@@ -140,13 +141,24 @@ export async function ownerIntimateSettings(admin: SupabaseClient, userId: strin
   return { ok: true, settings, apps: appChoices };
 }
 
-export async function retireIntimateSettings(admin: SupabaseClient, userId: string, open: OpenOwner): Promise<void> {
+const spacesOf = (plan: Prepared): string[] =>
+  [...new Set([plan.source?.space_uri, plan.pending_space_uri, ...plan.cleanup_space_uris])]
+    .filter((space): space is string => Boolean(space));
+
+/** The Spaces that hold the member's intimate tags, while the settings still know them. */
+export const intimateSpacesOf = async (admin: SupabaseClient, userId: string): Promise<string[]> =>
+  spacesOf(await prepare(admin, userId));
+
+/**
+ * Forgets the settings and removes their Spaces. For an account only its owner's browser can write to,
+ * `open` is null: the settings go here and the addresses are returned for the browser to remove.
+ */
+export async function retireIntimateSettings(admin: SupabaseClient, userId: string, open: OpenOwner | null): Promise<string[]> {
   const claim = await claimWrite(admin, userId);
   try {
     const plan = await prepare(admin, userId);
-    const spaces = [...new Set([plan.source?.space_uri, plan.pending_space_uri, ...plan.cleanup_space_uris])]
-      .filter((old): old is string => Boolean(old));
-    if (spaces.length) {
+    const spaces = spacesOf(plan);
+    if (spaces.length && open) {
       const session = await open(false);
       if (!session || session.did !== plan.owner_did) throw new Error("The intimate Space owner identity is unavailable");
       await removeOldSpaces(session, spaces);
@@ -155,6 +167,7 @@ export async function retireIntimateSettings(admin: SupabaseClient, userId: stri
       p_user_id: userId, p_owner_did: plan.owner_did, p_claim: claim, p_deleted_space_uris: spaces,
     });
     if (cleared.error) throw new Error("The intimate Space could not be retired");
+    return spaces;
   } finally { await releaseWrite(admin, userId, claim); }
 }
 

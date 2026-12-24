@@ -1,12 +1,15 @@
 import { appName } from "@/config/settings";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
-import { LightCard } from "@/components/LightCard";
+import { ListingCard } from "@/components/ListingCard";
 import { sampleMediaRead, splitBrowse } from "@/lib/browse";
-import { householdOfPerson, liveLightsOf } from "@/protocol/ops";
+import { householdOfPerson, liveListingsOf } from "@/protocol/ops";
 import { inCommon } from "@/protocol/tags";
 import type { Household, Place } from "@/protocol/types";
+import { WaitingNotice } from "@/components/ReadingNotice";
 import { HeldNotice } from "@/components/HeldNotice";
+import { browseIntro } from "@/extensions/registry";
+import { NoProfile } from "@/extensions/slots";
 import { useDemo } from "@/state/demo";
 
 export const Route = createFileRoute("/browse/")({
@@ -15,12 +18,11 @@ export const Route = createFileRoute("/browse/")({
       { title: `Browse profiles | ${appName()}` },
       {
         name: "description",
-        content:
-          `Browse compatible real profiles and fictional samples that show how ${appName()} works.`,
+        content: `Browse compatible real profiles and fictional samples that show how ${appName()} works.`,
       },
     ],
   }),
-  component: Street,
+  component: Browse,
 });
 
 const KINDS: { id: Household["kind"]; label: string }[] = [
@@ -51,14 +53,42 @@ function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; chi
   );
 }
 
-function Street() {
-  const { state, now, me, ready } = useDemo();
+// The board could not be loaded at all: an end to the wait and a way to try again, instead of
+// "Opening Browse" for good. The banner above says what failed.
+function BrowseDidNotLoad({ reload }: { reload: () => Promise<unknown> }) {
+  const [trying, setTrying] = useState(false);
+  return (
+    <main id="main" className="pl-page">
+      <div className="pl-empty">
+        <h1>Browse did not load.</h1>
+        <p>Check your connection, then try again.</p>
+        <div className="pl-row">
+          <button
+            type="button"
+            className="pl-btn pl-btn-ink"
+            disabled={trying}
+            onClick={() => {
+              setTrying(true);
+              void reload().finally(() => setTrying(false));
+            }}
+          >
+            {trying ? "Trying again\u2026" : "Try again"}
+          </button>
+        </div>
+      </div>
+    </main>
+  );
+}
+
+function Browse() {
+  const { state, now, me, ready, error, reload } = useDemo();
   const [kinds, setKinds] = useState<Household["kind"][]>([]);
   const [where, setWhere] = useState<string[]>([]);
 
   const viewer = state && me ? householdOfPerson(state, me.person_id) : null;
+  const Intro = browseIntro();
   const held = Boolean(me?.held);
-  const hasLight = Boolean(!held && state && viewer && liveLightsOf(state, viewer, now).length);
+  const hasListing = Boolean(!held && state && viewer && liveListingsOf(state, viewer, now).length);
 
   // Two boards that never mix: real people, matched both ways as always, and the fictional
   // samples, which the server's allowlist names and which every visitor may read.
@@ -78,6 +108,7 @@ function Street() {
   // illustration or intentional empty gallery, say so rather than implying its picture loaded.
   const mediaRead = sampleMediaRead(sampleItems);
 
+  if (!state && error) return <BrowseDidNotLoad reload={reload} />;
   if (!state || !ready) {
     return (
       <main id="main" className="pl-page">
@@ -92,25 +123,32 @@ function Street() {
     <main id="main" className="pl-page">
       <header className="pl-pagehead">
         <h1>Browse profiles</h1>
-        <p>
-          {!me
-            ? "You are viewing fictional samples. Sign in and create your profile to see compatible real people."
-            : !viewer
-              ? "Create your profile to see compatible real people. You can explore the fictional samples below meanwhile."
-              : hasLight
-                ? "The real profiles here fit yours both ways. Send a like with a first message when you want to meet someone."
-                : "The real profiles here welcome a profile like yours. The fictional samples below are for reading only."}
-        </p>
-        {!me ? (
-          <p>
-            <Link to="/signin" search={{ next: "/browse" }} className="pl-btn pl-btn-ink">
-              Sign in
-            </Link>
-          </p>
-        ) : null}
+        {Intro && !viewer ? (
+          <Intro signedIn={Boolean(me)} />
+        ) : (
+          <>
+            <p>
+              {!me
+                ? "You are viewing fictional samples. Sign in and create your profile to see compatible real people."
+                : !viewer
+                  ? "Create your profile to see compatible real people. You can explore the fictional samples below meanwhile."
+                  : hasListing
+                    ? "The real profiles here fit yours both ways. Send a like with a first message when you want to meet someone."
+                    : "The real profiles here welcome a profile like yours. The fictional samples below are for reading only."}
+            </p>
+            {!me ? (
+              <p>
+                <Link to="/signin" search={{ next: "/browse" }} className="pl-btn pl-btn-ink">
+                  Sign in
+                </Link>
+              </p>
+            ) : null}
+          </>
+        )}
       </header>
 
       {held ? <HeldNotice held={me?.held} /> : null}
+      <WaitingNotice me={me} />
 
       <div className="pl-filters" role="group" aria-label="Filter Browse">
         <div className="pl-filter">
@@ -166,36 +204,40 @@ function Street() {
             <>
               <p className="pl-count-line" aria-live="polite">
                 {realItems.length} {realItems.length === 1 ? "profile" : "profiles"}{" "}
-                {hasLight ? "fit yours" : "welcome yours"}
+                {hasListing ? "fit yours" : "welcome yours"}
               </p>
               <div className="pl-board">
-                {realItems.map(({ light, household, why }) => (
-                  <LightCard
-                    key={light.id}
-                    light={light}
+                {realItems.map(({ listing, household, why }) => (
+                  <ListingCard
+                    key={listing.id}
+                    listing={listing}
                     household={household}
                     now={now}
-                    why={hasLight ? why : undefined}
+                    why={hasListing ? why : undefined}
                     {...(viewer ? { tagMatches: inCommon(viewer.people, household.people) } : {})}
                   />
                 ))}
               </div>
             </>
           ) : (
-            <div className="pl-empty">
-              <p>
-                {anyFilter
-                  ? "No real profile matches those filters."
-                  : held
-                    ? "Real profiles show here again when your profile is published."
-                    : viewer
-                    ? "No real profile fits yours right now. Widen who you would like to meet or where, and let people come to you."
-                    : "Create your own profile to see the real people whose profiles fit yours."}
-              </p>
-              <Link to={viewer ? "/profile" : "/profile/new"} className="pl-btn pl-btn-primary">
-                {viewer ? "See your profile" : "Create your profile"}
-              </Link>
-            </div>
+            <NoProfile where="browse-empty" hasProfile={Boolean(viewer)}>
+              <div className="pl-empty">
+                <p>
+                  {anyFilter
+                    ? "No real profile matches those filters."
+                    : held
+                      ? "Real profiles show here again when your profile is published."
+                      : me.reading
+                        ? "Real profiles show here as soon as your own profile does."
+                        : viewer
+                          ? "No real profile fits yours right now. Widen who you would like to meet or where, and let people come to you."
+                          : "Create your own profile to see the real people whose profiles fit yours."}
+                </p>
+                <Link to={viewer ? "/profile" : "/profile/new"} className="pl-btn pl-btn-primary">
+                  {viewer ? "See your profile" : "Create your profile"}
+                </Link>
+              </div>
+            </NoProfile>
           )}
         </section>
       ) : null}
@@ -212,10 +254,10 @@ function Street() {
               <p className="pl-fine">Some pictures are unavailable right now.</p>
             ) : null}
             <div className="pl-board">
-              {sampleItems.map(({ light, household }) => (
-                <LightCard
-                  key={light.id}
-                  light={light}
+              {sampleItems.map(({ listing, household }) => (
+                <ListingCard
+                  key={listing.id}
+                  listing={listing}
                   household={household}
                   now={now}
                   {...(viewer ? { tagMatches: inCommon(viewer.people, household.people) } : {})}

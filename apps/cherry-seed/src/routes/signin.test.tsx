@@ -1,24 +1,48 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const search = vi.hoisted(() => ({ value: { next: "/likes" } as Record<string, string> }));
+const formProps = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }));
+// The open app makes logins here; a build whose join page replaces making a profile sends new people there.
+const registry = vi.hoisted(() => ({
+  replacement: undefined as undefined | { to: string; label: string },
+}));
+vi.mock("@/extensions/registry", async (original) => ({
+  ...(await original<object>()),
+  createProfileReplacement: () => registry.replacement,
+}));
 
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => (o: Record<string, unknown>) => ({
     ...o,
     useSearch: () => search.value,
   }),
-  Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a>,
+  Link: ({
+    children,
+    to,
+    search,
+  }: {
+    children: React.ReactNode;
+    to?: string;
+    search?: Record<string, string>;
+  }) => <a href={`${to}?${new URLSearchParams(search)}`}>{children}</a>,
   useNavigate: () => vi.fn(),
 }));
+const demo = vi.hoisted(() => ({ person: null as { household_id: string | null } | null, notify: vi.fn() }));
 vi.mock("@/state/demo", () => ({
-  useDemo: () => ({ me: null, ready: true, reload: vi.fn(), notify: vi.fn() }),
+  useDemo: () => ({ me: null, ready: true, reload: async () => demo.person, notify: demo.notify }),
 }));
 vi.mock("@/components/AccountForms", () => ({
   ProviderButtons: () => <div data-testid="buttons">buttons</div>,
-  SignInForm: () => <div data-testid="form">sign-in form</div>,
-  SignUpForm: () => <div data-testid="form">sign-up form</div>,
+  SignInForm: (p: Record<string, unknown>) => {
+    formProps.value = p;
+    return <div data-testid="form">sign-in form</div>;
+  },
+  SignUpForm: (p: Record<string, unknown>) => {
+    formProps.value = p;
+    return <div data-testid="form">sign-up form</div>;
+  },
 }));
 
 import { Route } from "./signin";
@@ -27,6 +51,9 @@ const SignIn = (Route as unknown as { component: () => React.JSX.Element }).comp
 
 afterEach(() => {
   cleanup();
+  demo.notify.mockClear();
+  registry.replacement = undefined;
+  formProps.value = null;
   search.value = { next: "/likes" };
   window.history.replaceState(null, "", "/");
 });
@@ -63,5 +90,151 @@ describe("provider buttons", () => {
     const form = screen.getByTestId("form");
     expect(form.textContent).toBe(formText);
     expect(buttons.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe("the notice after signing in", () => {
+  const signIn = async () => {
+    render(<SignIn />);
+    await (formProps.value?.["onDone"] as () => Promise<void>)();
+  };
+  it("says Welcome back only to somebody who has a profile here", async () => {
+    demo.person = { household_id: "hh_1" };
+    await signIn();
+    expect(demo.notify).toHaveBeenCalledWith("Welcome back.");
+  });
+  it("tells somebody new that they are signed in", async () => {
+    demo.person = { household_id: null };
+    await signIn();
+    expect(demo.notify).toHaveBeenCalledWith("You are signed in.");
+  });
+});
+
+describe("somebody bringing a dating account", () => {
+  it("reads the first step until the code was sent, then no more", () => {
+    search.value = { next: "/open-dating" };
+    const { rerender } = render(<SignIn />);
+    const note = "Sign in with your email first. After that you choose where your dating account is.";
+    expect(screen.getByText(note)).toBeTruthy();
+    act(() => (formProps.value?.["onCodeSent"] as () => void)());
+    rerender(<SignIn />);
+    expect(screen.queryByText(note)).toBeNull();
+  });
+});
+
+describe("the sign-in tab", () => {
+  it("opens the form on the emailed code for everyone, with no next page too", () => {
+    search.value = {};
+    render(<SignIn />);
+    expect(formProps.value).not.toHaveProperty("codeOnly");
+    expect(formProps.value?.["startWithCode"]).toBe(true);
+  });
+});
+
+describe("a fresh sign-in for downloading the keys", () => {
+  it("says why a password is not enough, and offers only the code under the buttons", () => {
+    search.value = { next: "/account?tab=home", fresh: "keys" };
+    render(<SignIn />);
+    expect(screen.getByText(/Your password is not enough here/).textContent).toBe(
+      "To download your keys, sign in with one of the buttons below or with a code we email you. " +
+        "Your password is not enough here, because anyone who got into your account could have changed it.",
+    );
+    expect(formProps.value?.["codeOnly"]).toBe(true);
+    expect(formProps.value?.["next"]).toBe("/account?tab=home");
+    expect(screen.getByTestId("buttons")).toBeTruthy();
+  });
+
+  it("is an ordinary sign-in without it, and on the new-account tab", () => {
+    render(<SignIn />);
+    expect(screen.queryByText(/Your password is not enough here/)).toBeNull();
+    expect(formProps.value).not.toHaveProperty("codeOnly");
+    search.value = { next: "/likes", fresh: "keys", mode: "signup" };
+    cleanup();
+    render(<SignIn />);
+    expect(screen.queryByText(/Your password is not enough here/)).toBeNull();
+    expect(formProps.value).not.toHaveProperty("codeOnly");
+  });
+
+  it("keeps only the one known value", () => {
+    const validate = (
+      Route as unknown as { validateSearch: (s: Record<string, unknown>) => unknown }
+    ).validateSearch;
+    expect(validate({ next: "/a", fresh: "keys" })).toEqual({ next: "/a", fresh: "keys" });
+    expect(validate({ next: "/a", fresh: "yes" })).toEqual({ next: "/a" });
+  });
+});
+
+describe("the page to go on to after a new account confirms its email", () => {
+  const KEEP = "/together/r#2a1b&keep=2a1bc&roles=leader";
+
+  it.each([
+    ["sign-up", { next: KEEP, mode: "signup" }],
+    ["sign-in (a confirmation link sent again)", { next: KEEP }],
+  ])("goes to the %s form", (_name, value) => {
+    search.value = value;
+    render(<SignIn />);
+    expect(formProps.value?.["next"]).toBe(KEEP);
+  });
+
+  it.each([
+    ["no next", { mode: "signup" }],
+    ["another site", { next: "https://evil.test/x", mode: "signup" }],
+    ["a protocol-relative address", { next: "//evil.test", mode: "signup" }],
+  ])("is left out with %s", (_name, value) => {
+    search.value = value as Record<string, string>;
+    render(<SignIn />);
+    expect(formProps.value).not.toHaveProperty("next");
+  });
+});
+
+describe("someone who has a dating account from another app", () => {
+  const CHOICE = "I already have a dating profile from another app";
+  const NOTE = "Sign in with your email first. After that you choose where your dating account is.";
+
+  it.each([
+    ["sign-in", {}],
+    ["new-account", { mode: "signup" }],
+    ["sign-in, on the way to another page,", { next: "/likes" }],
+  ])("finds the second choice on the %s tab, under the form", (_name, value) => {
+    search.value = value as Record<string, string>;
+    render(<SignIn />);
+    const choice = screen.getByText(CHOICE);
+    expect(choice.getAttribute("href")).toBe("/signin?next=%2Fopen-dating");
+    const form = screen.getByTestId("form");
+    expect(form.compareDocumentPosition(choice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+
+  it("signs in by emailed code like everyone, and comes back to choose the account's home", () => {
+    search.value = { next: "/open-dating" };
+    render(<SignIn />);
+    expect(screen.getByText(NOTE)).toBeTruthy();
+    expect(screen.queryByText(CHOICE)).toBeNull();
+    expect(formProps.value).toMatchObject({ next: "/open-dating", startWithCode: true });
+  });
+
+  it("is not offered while a fresh sign-in for the keys is asked for", () => {
+    search.value = { next: "/account", fresh: "keys" };
+    render(<SignIn />);
+    expect(screen.queryByText(CHOICE)).toBeNull();
+  });
+});
+
+describe("a build with a join page", () => {
+  it("sends new people from the new-account tab there, with no sign-up form and no provider buttons", () => {
+    registry.replacement = { to: "/waitlist", label: "Join" };
+    search.value = { mode: "signup" };
+    render(<SignIn />);
+    expect(screen.getByText(/New here\? Start on the join page\./)).toBeTruthy();
+    expect(screen.getByText("Join")).toBeTruthy();
+    expect(screen.queryByTestId("form")).toBeNull();
+    expect(screen.queryByTestId("buttons")).toBeNull();
+  });
+
+  it("keeps the sign-in tab as it is", () => {
+    registry.replacement = { to: "/waitlist", label: "Join" };
+    render(<SignIn />);
+    expect(screen.getByTestId("form").textContent).toBe("sign-in form");
+    expect(screen.getByTestId("buttons")).toBeTruthy();
   });
 });

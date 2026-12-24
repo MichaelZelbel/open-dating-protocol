@@ -22,15 +22,15 @@ export function Dashboard() {
     );
   }
 
-  const incoming = state.knocks.filter(
+  const incoming = state.likes.filter(
     (k) => k.to_household_id === yours.id && k.status === "waiting",
   );
-  const matches = state.knocks.filter(
+  const matches = state.likes.filter(
     (k) =>
       (k.to_household_id === yours.id || k.from_household_id === yours.id) &&
-      k.status === "door_open",
+      k.status === "matched",
   );
-  const outgoing = state.knocks.filter(
+  const outgoing = state.likes.filter(
     (k) => k.from_household_id === yours.id && k.status === "waiting",
   );
   const nameOf = (id: string) => state.households.find((h) => h.id === id)?.display_name;

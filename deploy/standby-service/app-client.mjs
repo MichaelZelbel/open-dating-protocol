@@ -13,8 +13,9 @@ export { newDeliveryKey, open, seal }
 export const standbyCall = (svc, method, path, body) =>
   jfetch(`${svc.url}/v1/standby${path}`, { method, body, token: svc.token, timeout: 120000 })
 
-export const beginEnrollment = (svc, { did, recoveryKey, deliveryPublicJwk, sharedAppIds }) =>
-  standbyCall(svc, 'POST', '/enrollments/begin', { did, recoveryKey, deliveryKey: deliveryPublicJwk, sharedAppIds })
+// `memberEmail` is optional (an older app sends none): the address the member signs in with at the standby after a takeover.
+export const beginEnrollment = (svc, { did, recoveryKey, deliveryPublicJwk, sharedAppIds, memberEmail }) =>
+  standbyCall(svc, 'POST', '/enrollments/begin', { did, recoveryKey, deliveryKey: deliveryPublicJwk, sharedAppIds, ...(memberEmail ? { memberEmail } : {}) })
 
 // Add the standby's key at the lowest rank, optionally replacing keys (a switch). The
 // member's recovery key signs, and must already be a rotation key.
@@ -35,6 +36,8 @@ export const completeEnrollment = (svc, did) => standbyCall(svc, 'POST', `/enrol
 export const enrollmentStatus = (svc, did) => standbyCall(svc, 'GET', `/enrollments/${did}`)
 export const syncNow = (svc, did) => standbyCall(svc, 'POST', `/enrollments/${did}/sync`, {})
 export const setSharedApps = (svc, did, sharedAppIds) => standbyCall(svc, 'PUT', `/enrollments/${did}/settings`, { sharedAppIds })
+// Replaces the stored email address; null removes it.
+export const setMemberEmail = (svc, did, memberEmail) => standbyCall(svc, 'PUT', `/enrollments/${did}/settings`, { memberEmail })
 export const removeEnrollment = (svc, did) => standbyCall(svc, 'POST', `/enrollments/${did}/remove`, {})
 
 // Store a record the standby must not be able to read. `ownKeyPublicJwk` is a key only

@@ -10,7 +10,7 @@ import {
   joinList,
   placeName,
 } from "@/protocol/matching";
-import type { Household, Light, LightWhen, OpenTo, Person, Place } from "@/protocol/types";
+import type { Household, Listing, ListingWhen, OpenTo, Person, Place } from "@/protocol/types";
 
 export { meetLabel, OPEN_TO_LABEL, PLACE_LABEL };
 
@@ -39,23 +39,23 @@ export const ALL_PLACES: Place[] = [
 ];
 
 // "VRChat and in person": the name of a place is only capitalised at the start of a phrase.
-export const placeText = (p: Place[], light?: Pick<Light, "other_vr" | "game">) =>
+export const placeText = (p: Place[], listing?: Pick<Listing, "other_vr" | "game">) =>
   joinList(
     p.map((x, i) => {
-      const name = light ? placeName(light, x) : PLACE_LABEL[x];
-      return i > 0 && (x === "in_person" || x === "call" || (x === "game" && !light?.game))
+      const name = listing ? placeName(listing, x) : PLACE_LABEL[x];
+      return i > 0 && (x === "in_person" || x === "call" || (x === "game" && !listing?.game))
         ? name.toLowerCase()
         : name;
     }),
   );
 
-export function meetText(l: Pick<Light, "meet" | "couple_mix">): string {
+export function meetText(l: Pick<Listing, "meet" | "couple_mix">): string {
   const people = l.meet.filter((m) => m !== "couples" && m !== "groups");
   const everyone = MEET_PEOPLE.every((m) => l.meet.includes(m));
   const parts: string[] = everyone
     ? ["anyone"]
     : people.map((m) =>
-        m === ANOTHER_WORD ? "people using their own word" : m.toLowerCase(),
+        m === ANOTHER_WORD ? "people using their own word" : m,
       );
   for (const m of l.meet) {
     if (m === "couples")
@@ -74,7 +74,7 @@ export const openToText = (o: OpenTo[]) =>
   o.map((x, i) => (i === 0 ? openToLabel(x) : openToLabel(x).toLowerCase())).join(", ");
 
 export function whereLine(
-  l: Pick<Light, "where" | "city" | "radius_km" | "other_vr" | "game">,
+  l: Pick<Listing, "where" | "city" | "radius_km" | "other_vr" | "game">,
 ): string {
   const places = placeText(l.where, l);
   if (!l.city) return places;
@@ -112,7 +112,7 @@ export function profileCopy(h: Household, copy: string): string {
 }
 
 export function personLine(p: Person): string {
-  const word = genderText(p).toLowerCase();
+  const word = genderText(p);
   const age = p.age ? `, ${p.age}` : "";
   return `${p.name}${age}, ${p.pronouns ?? word}`;
 }
@@ -135,7 +135,7 @@ const dayFmt = new Intl.DateTimeFormat("en-GB", {
   hour12: false,
 });
 
-export function whenText(w: LightWhen): string {
+export function whenText(w: ListingWhen): string {
   if (w.kind === "open") return "Open, no fixed time";
   if (w.kind === "now") return "Available now";
   const from = new Date(w.from);
@@ -172,6 +172,6 @@ export const PICTURE_NOTE: Record<Household["picture_kind"], string> = {
 };
 
 // "Your account: Mara and Jonas"
-export function porchTitle(h: Household | null | undefined): string {
+export function accountTitle(h: Household | null | undefined): string {
   return h ? `Your account: ${h.display_name}` : "Your account";
 }

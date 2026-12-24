@@ -31,7 +31,7 @@ export async function signUp(app, person) {
   const session = await api(app, '/auth/v1/token?grant_type=password', { body: { email: person.email, password: person.password } })
   await rpc(app, 'finish_wizard', session.access_token, {
     p_household: { kind: 'single', me: { genders: ['Woman'] }, partners: [] },
-    p_light: { meet: ['Woman', 'Man'], open_to: person.openTo, where: ['vrchat'], headline: person.headline },
+    p_listing: { meet: ['Woman', 'Man'], open_to: person.openTo, where: ['vrchat'], headline: person.headline },
   })
   return session.access_token
 }
@@ -56,7 +56,7 @@ export async function syncHomes(app) {
 
 /** What the app's Browse page asks for: the profiles with this headline, as the member sees them. */
 export const browse = (app, token, headline) =>
-  api(app, `/rest/v1/lights?select=id,headline&headline=eq.${encodeURIComponent(headline)}`, { token })
+  api(app, `/rest/v1/listings?select=id,headline&headline=eq.${encodeURIComponent(headline)}`, { token })
 
 /** The app's link row for a profile (service role: not something a member reads). */
 export async function link(app, did) {

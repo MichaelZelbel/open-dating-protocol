@@ -70,7 +70,7 @@ static() {
     python3 -m json.tool "$f" >/dev/null
   done
   mkdir -p "$tmp/lexicons/com/opendatingprotocol"
-  cp lexicons/com/opendatingprotocol/{defs,profile,listing}.json "$tmp/lexicons/com/opendatingprotocol/"
+  cp lexicons/com/opendatingprotocol/{defs,profile,listing,chat,chatMessage}.json "$tmp/lexicons/com/opendatingprotocol/"
   npx --yes @atproto/lex@0.4.8 build --lexicons "$tmp/lexicons" --out "$tmp/lexicon-build"
   python3 tests/check-space-lexicon.py
   for file in deploy/standby-service/*.mjs demo/standby-home.mjs; do node --check "$file"; done

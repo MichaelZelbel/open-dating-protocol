@@ -20,29 +20,29 @@ const defined = (o: Record<string, unknown>) =>
 
 export function actionToRpc(a: Action): RpcCall {
   switch (a.type) {
-    case "sendKnock":
+    case "sendLike":
       return {
-        fn: "send_knock",
-        args: { p_light_id: a.light_id, p_reason: a.reason, ...(a.kind ? { p_kind: a.kind } : {}) },
+        fn: "send_like",
+        args: { p_listing_id: a.listing_id, p_reason: a.reason, ...(a.kind ? { p_kind: a.kind } : {}) },
       };
-    case "answerKnock":
-      return { fn: "answer_knock", args: { p_knock_id: a.knock_id, p_answer: a.answer } };
-    case "withdrawKnock":
-      return { fn: "withdraw_knock", args: { p_knock_id: a.knock_id } };
-    case "turnOnLight":
-      return { fn: "turn_on_light", args: { p_light: defined(a.light) } };
-    case "editLight":
-      return { fn: "edit_light", args: { p_light_id: a.light_id, p_light: defined(a.light) } };
-    case "turnOffLight":
-      return { fn: "turn_off_light", args: { p_light_id: a.light_id } };
+    case "answerLike":
+      return { fn: "answer_like", args: { p_like_id: a.like_id, p_answer: a.answer } };
+    case "withdrawLike":
+      return { fn: "withdraw_like", args: { p_like_id: a.like_id } };
+    case "createListing":
+      return { fn: "create_listing", args: { p_listing: defined(a.listing) } };
+    case "editListing":
+      return { fn: "edit_listing", args: { p_listing_id: a.listing_id, p_listing: defined(a.listing) } };
+    case "removeListing":
+      return { fn: "remove_listing", args: { p_listing_id: a.listing_id } };
     case "turnBackOn":
-      return { fn: "turn_back_on", args: { p_light_id: a.light_id } };
+      return { fn: "turn_back_on", args: { p_listing_id: a.listing_id } };
     case "setMandate":
       return {
         fn: "set_mandate",
         args: defined({
           p_may: a.may ? defined(a.may) : undefined,
-          p_knocks_per_day: a.knocks_per_day,
+          p_likes_per_day: a.likes_per_day,
         }),
       };
     case "verifyPerson":

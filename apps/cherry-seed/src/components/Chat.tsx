@@ -63,5 +63,15 @@ export function timeOf(iso: string, now: Date): string {
   const sameDay = d.toDateString() === now.toDateString();
   const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
   if (sameDay) return time;
-  return `${d.toLocaleDateString(undefined, { day: "numeric", month: "short" })}, ${time}`;
+  return `${dayOf(iso, now)}, ${time}`;
+}
+
+/** The day, with the year unless it is the one we are in. */
+export function dayOf(iso: string, now?: Date): string {
+  const d = new Date(iso);
+  return d.toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+    ...(d.getFullYear() === now?.getFullYear() ? {} : { year: "numeric" }),
+  });
 }

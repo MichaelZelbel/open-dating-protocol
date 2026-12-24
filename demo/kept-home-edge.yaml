@@ -1,0 +1,39 @@
+# Laid over kept-home.yaml for the chat proof's `--keep`: the lab's one https edge (demo/lab-edge.mjs). Every name a browser or a
+# service uses leads here on the normal https port, inside the lab (the same names are network aliases of the edge on the home's
+# and on every app's network) and outside (one published port, on the address chosen by ODP_DEMO_EDGE_BIND, 127.0.0.1 by default).
+x-names: &names
+  aliases:
+    - pds.${KEPT_HOME_SLUG}.odp.test
+    - accounts.${KEPT_HOME_SLUG}.odp.test
+    - mail.odp.test
+    - start.odp.test
+    # The pages are named under .odp.lab: a home refuses an app whose address ends in .test (an OAuth client's name must not look local).
+    - cherry-seed.odp.lab
+    - city-walks.odp.lab
+    - api.cherry-seed.odp.test
+    - api.city-walks.odp.test
+services:
+  # The home calls itself by its public names (pds.<slug>.odp.test): the edge must already be there when it starts.
+  home:
+    depends_on:
+      edge: { condition: service_started }
+  edge:
+    image: odp-pds-lab:4766ef1ef622
+    entrypoint: [node, /code/lab-edge.mjs]
+    depends_on:
+      mail: { condition: service_started }
+    environment:
+      EDGE_ROUTES: ${KEPT_EDGE_ROUTES:?Run demo/chats-run.sh}
+      EDGE_JOBS: ${KEPT_EDGE_JOBS:-[]}
+    volumes:
+      - ./lab-edge.mjs:/code/lab-edge.mjs:ro
+      - ${ODP_DEMO_TLS_DIR:?Run demo/chats-run.sh}:/tls:ro
+      - ${KEPT_SHEET_DIR:?Run demo/chats-run.sh}:/sheet:ro
+    ports:
+      - ${KEPT_EDGE_BIND:-127.0.0.1}:${KEPT_EDGE_PORT:?Run demo/chats-run.sh}:443/tcp
+    networks:
+      default: *names
+      edge: {}
+      instance-1: *names
+      instance-2: *names
+      instance-3: *names

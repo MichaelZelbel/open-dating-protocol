@@ -7,7 +7,7 @@ select t.as_user('00000000-0000-4000-8000-0000000000f1');
 set local role authenticated;
 select public.finish_wizard(
   '{"kind":"couple","me":{"genders":["Man"]},"partners":[{"name":"Second","genders":["Woman"]}]}',
-  t.light(array['Woman'], array['social'], array['vrchat'], 'Shared profile'));
+  t.listing(array['Woman'], array['social'], array['vrchat'], 'Shared profile'));
 select set_config('t.shared_hh', public.my_account() ->> 'household_id', false);
 select set_config('t.first_person', public.my_account() ->> 'person_id', false);
 select set_config('t.shared_token', public.my_invites() -> 0 ->> 'token', false);
@@ -21,8 +21,8 @@ reset role;
 
 insert into public.odp_profile_links(household_id,did,profile_uri,listing_uri,author_user_id)
 values (current_setting('t.shared_hh'), 'did:plc:sharedfixture',
-  'at://did:plc:authorityfixture/space/com.opendatingprotocol.datingSpace/main/did:plc:sharedfixture/com.opendatingprotocol.profile/self',
-  'at://did:plc:authorityfixture/space/com.opendatingprotocol.datingSpace/main/did:plc:sharedfixture/com.opendatingprotocol.listing/2222222222222',
+  'at:space/did:plc:authorityfixture/com.opendatingprotocol.datingSpace/main/did:plc:sharedfixture/com.opendatingprotocol.profile/self',
+  'at:space/did:plc:authorityfixture/com.opendatingprotocol.datingSpace/main/did:plc:sharedfixture/com.opendatingprotocol.listing/2222222222222',
   '00000000-0000-4000-8000-0000000000f1');
 insert into public.odp_member_links(person_id,household_id,member_key)
 values (current_setting('t.first_person'), current_setting('t.shared_hh'), 'first-key'),
@@ -40,7 +40,7 @@ select t.ok(exists (select 1 from public.odp_profile_links
 select t.ok(exists (select 1 from private.odp_departed_members
   where household_id = current_setting('t.shared_hh') and member_key = 'first-key'),
   'the source member key of the departed owner is remembered');
-select t.ok(not exists (select 1 from public.lights
+select t.ok(not exists (select 1 from public.listings
   where household_id = current_setting('t.shared_hh') and status = 'on'),
   'the shared Cherishly listing pauses when its owner leaves');
 
@@ -49,3 +49,4 @@ set local role authenticated;
 select t.ok(public.my_odp_link() ->> 'did' = 'did:plc:sharedfixture',
   'the remaining partner can still find the linked AT account');
 reset role;
+

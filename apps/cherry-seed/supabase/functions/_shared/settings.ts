@@ -25,6 +25,10 @@ export function appId(brand: Brand = BRAND): string {
   return id;
 }
 
+/** The app's name in a sentence a member reads. Without the setting (`ODP_APP_NAME`, as at the site) and
+ * without a brand it is "this app": no answer ever fails, or names another app, for want of a name. */
+export const appName = (brand: Brand = BRAND): string => setting("ODP_APP_NAME") ?? brand.appName ?? "this app";
+
 /** The secrets. Each reads its neutral name first and still honours the old `ODP_CHERISHLY_*` name. */
 export const appJwkSecret = () => setting("ODP_APP_JWK", "ODP_CHERISHLY_APP_JWK");
 export const feedToken = () => setting("ODP_FEED_TOKEN", "ODP_CHERISHLY_FEED_TOKEN");

@@ -1,8 +1,11 @@
 import { appName } from "@/config/settings";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatAvatar, timeOf } from "@/components/Chat";
-import { listConversations } from "@/lib/cherishly/api";
+import { EarlierChats } from "@/components/EarlierChat";
+import { WaitingNotice } from "@/components/ReadingNotice";
+import { listConversations, listEarlierChats, type EarlierChatRow } from "@/lib/cherishly/api";
+import { bringInMyChats, useChatLook } from "@/lib/open-dating/chat-import";
 import type { ConversationView } from "@/protocol/types";
 import { useDemo, useRequireSignIn } from "@/state/demo";
 
@@ -19,16 +22,22 @@ export const Route = createFileRoute("/chats/")({
 });
 
 // The conversations of the viewer's household, newest first. A chat opens when a like is
-// answered with yes; there is one per pair of profiles.
-function Chats() {
+// answered with yes; there is one per pair of profiles. Below them, chats that can only be read.
+export function Chats() {
   const { with: withId } = Route.useSearch();
   const { me, now } = useDemo();
   const allowed = useRequireSignIn();
   const navigate = useNavigate();
   const [list, setList] = useState<ConversationView[] | null>(null);
+  const [earlier, setEarlier] = useState<EarlierChatRow[] | null>(null);
   const [error, setError] = useState("");
+  const looks = useRef(0);
+  const look = useChatLook();
 
   const load = useCallback(async () => {
+    // they change seldom: with every fourth look
+    if (looks.current++ % 4 === 0)
+      void listEarlierChats().then((r) => setEarlier((had) => (r.ok ? r.chats : (had ?? []))));
     const r = await listConversations();
     if (!r.ok) {
       if (r.code !== "no_household") setError(r.error);
@@ -41,12 +50,24 @@ function Chats() {
 
   useEffect(() => {
     if (!allowed) return;
+    bringInMyChats();
+    looks.current = 0;
     void load();
     const t = window.setInterval(() => {
       if (document.visibilityState === "visible") void load();
     }, 8000);
     return () => window.clearInterval(t);
   }, [allowed, load]);
+
+  // chats from another app were just read: they are here now, not with the next look
+  const { times } = look;
+  const shown = useRef(times);
+  useEffect(() => {
+    if (!allowed || times === shown.current) return;
+    shown.current = times;
+    looks.current = 0;
+    void load();
+  }, [allowed, times, load]);
 
   // "Open the chat" on a like comes here with the other profile; go straight to the chat
   useEffect(() => {
@@ -60,6 +81,11 @@ function Chats() {
       });
   }, [withId, list, navigate]);
 
+  // while the account cannot be reached that is what the page says, not that it looks once more
+  const looking = look.reading === "account" && !(me?.reading && look.end && look.end !== "read");
+  // whether there is anything to look for is known in a moment: not "No chats yet." before that
+  const asking = look.reading === "asked" && !me?.reading;
+
   return (
     <main id="main" className="pl-page pl-chats">
       <header className="pl-pagehead">
@@ -69,7 +95,10 @@ function Chats() {
           whatever you like to meet: a messenger, a world, a place.
         </p>
       </header>
-      {!allowed || !me || list === null ? (
+      {!allowed ||
+      !me ||
+      list === null ||
+      (list.length === 0 && (earlier === null || (asking && !earlier.length && !error))) ? (
         <div className="pl-loading" aria-busy="true">
           <p>Opening your chats&hellip;</p>
         </div>
@@ -77,6 +106,12 @@ function Chats() {
         <p className="pl-error" role="alert">
           {error}
         </p>
+      ) : list.length === 0 && earlier?.length ? null : list.length === 0 && looking ? (
+        <div className="pl-loading" aria-busy="true">
+          <p>Looking for your chats from other dating apps&hellip;</p>
+        </div>
+      ) : list.length === 0 && me.reading ? (
+        <WaitingNotice me={me} />
       ) : list.length === 0 ? (
         <div className="pl-empty">
           <h2>No chats yet.</h2>
@@ -104,7 +139,7 @@ function Chats() {
                   <span className="pl-chatrow-name">
                     {c.other.display_name}
                     {c.other.example ? (
-                      <span className="pl-tag pl-tag-example">Example</span>
+                      <span className="pl-tag pl-tag-example">Fictional sample</span>
                     ) : null}
                   </span>
                   <span className="pl-chatrow-last">
@@ -128,6 +163,12 @@ function Chats() {
           ))}
         </ul>
       )}
+      {allowed && me && list !== null ? <EarlierChats chats={earlier ?? []} now={now} /> : null}
+      {allowed && me && looking && (list?.length || earlier?.length) ? (
+        <p className="pl-fine" role="status">
+          Looking for more chats from other dating apps&hellip;
+        </p>
+      ) : null}
     </main>
   );
 }

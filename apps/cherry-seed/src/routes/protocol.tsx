@@ -3,6 +3,8 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { copyText } from "@/lib/clipboard";
 import { siteOrigin } from "@/lib/mcp-address";
+import { TOOLS } from "@/protocol/mcp";
+import { HUMAN_ONLY } from "@/protocol/human-only";
 import { TwoDoorsArt } from "@/components/FrontSections";
 import {
   DOOR_LABEL,
@@ -40,6 +42,7 @@ const TOC = [
   ["labels", "Labels on actions"],
   ["connect", "Connect an assistant"],
   ["tools", "The tools"],
+  ["more", "Everything else"],
   ["real", "Where your profile lives"],
 ] as const;
 
@@ -47,6 +50,7 @@ type ToolDoc = { name: string; does: string; call: Record<string, unknown>; answ
 
 // One plain line per tool, always visible; the call and the answer open on demand.
 const TOOL_LINE: Record<string, string> = {
+  list_tags: "The exact profile choices and limits this app accepts.",
   whoami: "Who you act for, what you may do, and the likes left today.",
   find_matching_profiles: "Profiles that fit both ways, each with the reason.",
   get_profile: "One profile in full, with the people behind it.",
@@ -62,6 +66,17 @@ const TOOL_LINE: Record<string, string> = {
 };
 
 const TOOL_DOCS: ToolDoc[] = [
+  {
+    name: "list_tags",
+    does: "Lists the exact profile tags, categories, limits and compatible choices accepted by this app. Use these values when creating or changing a profile.",
+    call: {},
+    answer: {
+      categories: [
+        { id: "meet", choices: ["Woman", "Man", "Non-binary", "couples"] },
+        { id: "where", choices: ["vrchat", "chilloutvr", "in_person"] },
+      ],
+    },
+  },
   {
     name: "whoami",
     does: "Says which person you act for, their account, what they allow, and how many likes are left today. Call it first.",
@@ -121,7 +136,7 @@ const TOOL_DOCS: ToolDoc[] = [
   },
   {
     name: "create_profile",
-    does: "Creates the profile of your person's account. An account has one profile, so this is refused when it has one; change_profile changes it. It shows in Browse at once, marked as created by an assistant. meet is a list of exact words, such as Woman, Femboy or Another word, and couples or groups.",
+    does: "Creates the profile of your person's account. An account has one profile, so this is refused when it has one; change_profile changes it. It shows in Browse to the profiles it fits, marked as created by an assistant. meet is a list of exact words, such as Woman, Femboy or Another word, and couples or groups.",
     call: {
       meet: ["couples"],
       open_to: ["social", "soft_swap"],
@@ -348,13 +363,6 @@ function Builders() {
             {MESSAGE_MAX} characters), <code>at</code>, and <code>like_id</code> on the message a
             like carried, which opens the chat.
           </p>
-          <p>
-            <strong>Older names:</strong> the tools were called <code>find_matching_lights</code>,{" "}
-            <code>get_light</code>, <code>turn_on_light</code>, <code>turn_off_light</code>,{" "}
-            <code>knock</code>, <code>list_knocks</code> and <code>answer_knock</code>, and took{" "}
-            <code>light_id</code> and <code>knock_id</code>. Those names still work, so nothing
-            connected breaks. New code should use the names above.
-          </p>
           <Code label="A profile">{json(EXAMPLE_PROFILE)}</Code>
         </div>
       ) : null}
@@ -422,8 +430,9 @@ export function Protocol() {
             </h1>
             <p className="pl-lead">
               {appName()} is a small set of rules, written down so people and their AI assistants
-              can follow the same ones. Your dating profile lives in your own AT account through
-              Open Dating Protocol. {appName()} keeps its own likes and chats.
+              can follow the same ones. Your dating profile and your chats live in your own AT
+              account through Open Dating Protocol. {appName()} keeps its own likes and a copy of
+              your chats.
             </p>
           </header>
 
@@ -487,10 +496,10 @@ export function Protocol() {
               <div>
                 <dt>Account</dt>
                 <dd>
-                  A login: email, password, first name and age, 18 or older. One account is one
-                  person (single), two (a couple) or three and more (a group). Whoever sets it up
-                  fills in the others. Partners can get a login of their own through a personal link
-                  if they like; then they can reply and write too.
+                  A login: email, password, first name and date of birth, 18 or older. One account
+                  is one person (single), two (a couple) or three and more (a group). Whoever sets
+                  it up fills in the others. Partners can get a login of their own through a
+                  personal link if they like; then they can reply and write too.
                 </dd>
               </div>
               <div>
@@ -537,10 +546,11 @@ export function Protocol() {
             <p>
               An account speaks with one voice, like on any other site. Whoever runs it creates and
               changes its profile, sends likes and replies. Partners with a login of their own can
-              do the same, with the same say.
+              do the same, with the same say. They can read all the chats of the account, also
+              earlier ones from another app.
             </p>
             <ul className="pl-plain">
-              <li>A profile shows in Browse as soon as it is created.</li>
+              <li>A profile shows in Browse to the profiles it fits both ways.</li>
               <li>
                 A like is the liking account&rsquo;s yes, with a first message. If the other side
                 likes back, that message opens the chat.
@@ -570,11 +580,27 @@ export function Protocol() {
                 never what.
               </li>
               <li>
+                Chats are not end-to-end encrypted. The home of an account, the backup home and{" "}
+                {appName()} can technically read them.
+              </li>
+              <li>
+                Each message is also kept in the account of both people. So your chats can go along
+                when you sign in to another app that follows the protocol. That app may use them
+                only to show them to you.
+              </li>
+              <li>
+                In the new app, you can write on when the other person is there too. If not, you can
+                read the chat, but not write. It shows no name, picture or link, and the app does
+                not say why. Likes and matches without a chat stay behind.
+              </li>
+              <li>
                 A message an assistant wrote carries a small &ldquo;via assistant&rdquo; mark.
               </li>
               <li>
                 Blocking hides both accounts from each other and closes the chat. A report goes to{" "}
-                {appName()}&rsquo;s support team, who may read the chat it is about.
+                {appName()}&rsquo;s support team, who may read the chat it is about. In another app that
+                follows the protocol, a block holds only where that app knows the old chat and the
+                person comes with the same account.
               </li>
             </ul>
           </section>
@@ -651,8 +677,7 @@ export function Protocol() {
                 their own assistant may do, in the app, one thing at a time.
               </li>
               <li>
-                <strong>Block, report, and run the account:</strong> the picture, the emails, the
-                login itself.
+                <strong>Run the account:</strong> the picture, the emails, the login itself.
               </li>
             </ol>
           </section>
@@ -752,8 +777,8 @@ export function Protocol() {
           <section id="tools">
             <h2>The tools</h2>
             <p>
-              Eleven tools, with the same names and shapes as the actions in the app. Answers are
-              shortened here.
+              The core tools, with the same names and shapes as the actions in the app. Answers are
+              shortened here; the personal-address tools follow below.
             </p>
             <div className="pl-tools">
               {TOOL_DOCS.map((t) => (
@@ -762,13 +787,40 @@ export function Protocol() {
             </div>
           </section>
 
+          <section id="more">
+            <h2>Everything else an assistant can do</h2>
+            <p>
+              With your personal address the assistant has these tools too, so it can do what you
+              can do in the app. Each one runs the same database function as the app, within what
+              you allow it.
+            </p>
+            <ul>
+              {TOOLS.filter((t) => t.personalOnly && !TOOL_DOCS.some((d) => d.name === t.name)).map(
+                (t) => (
+                  <li key={t.name}>
+                    <code>{t.name}</code>: {t.description.split(". ")[0]}.
+                  </li>
+                ),
+              )}
+            </ul>
+            <p>Only a person can do these, never an assistant:</p>
+            <ul>
+              {Object.entries(HUMAN_ONLY).map(([name, reason]) => (
+                <li key={name}>
+                  <code>{name}</code>: {reason}
+                </li>
+              ))}
+            </ul>
+          </section>
+
           <section id="real">
             <h2>Where your profile lives</h2>
             <p>
               Your profile, pictures and short videos are kept in storage that belongs to you, not
-              only on {appName()}. {appName()} keeps its own likes, chats and a matching copy of
-              profile fields. A second, independent place keeps a backup copy by default, so that
-              losing the main place would not lose your profile. You can switch it off, pick another
+              only on {appName()}. Your chats are kept there too. {appName()} keeps its own likes, a
+              copy of your chats and a matching copy of profile fields. A second, independent place
+              keeps a backup copy by default, so that losing the main place would not lose your
+              profile or your chats. You can switch it off, pick another
               place, or download everything, in your account settings. Other services you allow may
               keep copies they already read.
             </p>

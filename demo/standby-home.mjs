@@ -4,6 +4,7 @@ import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from '
 import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
+import net from 'node:net'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
@@ -25,6 +26,9 @@ const PROFILE = 'com.opendatingprotocol.profile'
 const LISTING = 'com.opendatingprotocol.listing'
 const SPACE = 'com.opendatingprotocol.datingSpace'
 const LISTING_KEY = '3lnkwkpgsaa2x'
+const CHAT_SPACE = 'com.opendatingprotocol.chatSpace'
+const CHAT = 'com.opendatingprotocol.chat'
+const CHAT_MESSAGE = 'com.opendatingprotocol.chatMessage'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3sAAAAASUVORK5CYII=', 'base64')
 const mp4 = fs.readFileSync('/code/fixtures/demo-clip.mp4')
 const PLC_LOCAL = 'http://127.0.0.1:31410'
@@ -55,8 +59,9 @@ const homes = [
 }))
 const [homeA, homeB, homeC] = homes
 const members = [
-  { label: 'Example: River', handle: 'river', home: homeA, about: 'An evening in the park.' },
-  { label: 'Example: Rowan', handle: 'rowan', home: homeA, about: 'A walk through the city.' },
+  // River and Rowan have chats (Rowan only a few), Ash none: an account without a chat Space must keep working.
+  { label: 'Example: River', handle: 'river', home: homeA, about: 'An evening in the park.', chatMessages: 230, giveEmail: true },
+  { label: 'Example: Rowan', handle: 'rowan', home: homeA, about: 'A walk through the city.', chatMessages: 3 },
   { label: 'Example: Ash', handle: 'ash', home: homeA, about: 'A quiet virtual world.' },
 ].map(member => ({
   ...member,
@@ -76,6 +81,56 @@ const standbySource = path.join(scratch, 'standby-service')
 const checks = []
 const pass = message => { checks.push(message); console.log(`  ok  ${message}`) }
 const step = message => console.log(`\n${message}`)
+
+// A mail catcher: the homes' mail setting points here (mail.odp.test:2525), so the lab sees the codes a home mails.
+const mailbox = []
+const codeIn = raw => {
+  const flat = raw.replace(/=\r\n/g, '')
+  const direct = /\b([A-Z0-9]{5}-[A-Z0-9]{5})\b/.exec(flat)
+  if (direct) return direct[1]
+  for (const block of raw.match(/[A-Za-z0-9+/=\r\n]{80,}/g) ?? []) {
+    const decoded = /\b([A-Z0-9]{5}-[A-Z0-9]{5})\b/.exec(Buffer.from(block.replace(/\s/g, ''), 'base64').toString('utf8'))
+    if (decoded) return decoded[1]
+  }
+  return null
+}
+function startMailCatcher() {
+  const server = net.createServer(socket => {
+    let mode = 'commands'
+    let buffer = ''
+    let to = []
+    const send = line => socket.write(`${line}\r\n`)
+    send('220 mail.odp.test ESMTP lab mail catcher')
+    socket.on('error', () => {})
+    socket.on('data', chunk => {
+      buffer += chunk.toString('latin1')
+      for (;;) {
+        if (mode === 'data') {
+          const end = buffer.indexOf('\r\n.\r\n')
+          if (end < 0) return
+          const raw = buffer.slice(0, end)
+          buffer = buffer.slice(end + 5)
+          mode = 'commands'
+          mailbox.push({ to, code: codeIn(raw), at: Date.now() })
+          send('250 queued')
+          continue
+        }
+        const newline = buffer.indexOf('\r\n')
+        if (newline < 0) return
+        const line = buffer.slice(0, newline)
+        buffer = buffer.slice(newline + 2)
+        const verb = line.slice(0, 4).toUpperCase()
+        if (verb === 'MAIL') { to = []; send('250 ok') }
+        else if (verb === 'RCPT') { to.push(line.toLowerCase()); send('250 ok') }
+        else if (verb === 'DATA') { mode = 'data'; send('354 end with a single dot') }
+        else if (verb === 'QUIT') { send('221 bye'); socket.end() }
+        else send('250 ok')
+      }
+    })
+  })
+  listeners.push(server)
+  return new Promise((resolve, reject) => server.once('error', reject).listen(2525, '0.0.0.0', resolve))
+}
 
 function diagnostics(url, response, data) {
   return `${new URL(url).pathname}: HTTP ${response.status} (${data?.error ?? 'unknown'}, ${data?.message ?? ''})`
@@ -127,8 +182,10 @@ async function listen(server, port, host) {
 // this the lab's four-thread DNS pool fills with lookups of the vanished container name.
 const deadHosts = new Set()
 async function forward(request, response, target, port) {
+  // A destroyed home does not answer: the connection is dropped, as a real refused or reset connection is. An HTTP
+  // answer (a 502 from this proxy) would read as "something is running there" to the standby's outage check.
+  if (deadHosts.has(target)) return void request.socket.destroy()
   try {
-    if (deadHosts.has(target)) throw new Error('connection refused (home destroyed)')
     const headers = new Headers(request.headers)
     for (const name of ['host', 'connection', 'transfer-encoding', 'content-length', 'accept-encoding'])
       headers.delete(name)
@@ -330,12 +387,28 @@ async function setPolicy(member) {
     space: member.space, policy: policy(member.home, apps, [...member.standbyClients]),
   } })
 }
-const recordKey = (member, collection, key) => ({ space: member.space, repo: member.session.did, collection, rkey: key })
-async function writeRecord(member, session, collection, key, record, home = member.home) {
+const recordKey = (member, collection, key, space = member.space) => ({ space, repo: member.session.did, collection, rkey: key })
+async function writeRecord(member, session, collection, key, record, home = member.home, space = member.space) {
   return rpc(home, 'com.atproto.space.putRecord', { token: session.accessJwt, body: {
-    ...recordKey(member, collection, key), validate: false, record,
+    ...recordKey(member, collection, key, space), validate: false, record,
   } })
 }
+// The member's chats: a Space of their own. Only a backup the member chose is named in its policy.
+const chatPolicy = member => ({
+  $type: 'com.atproto.memberspace.policy', publicRead: member.standbyClients.size > 0, publicWrite: false, allowedApps: [...member.standbyClients],
+})
+const chatText = (member, index) => `Fictional chat line ${index} of ${member.label}`
+async function createChats(member, count) {
+  const home = member.home
+  member.chatSpace = (await rpc(home, 'com.atproto.space.createSpace', { token: member.session.accessJwt, body: { spaceType: CHAT_SPACE, skey: 'chats', policy: chatPolicy(member) } })).space
+  assert.equal(member.chatSpace, `at:space/${member.session.did}/${CHAT_SPACE}/chats`)
+  await writeRecord(member, member.session, CHAT, 'c1', { id: 'c1', app: 'cherishly', startedAt: '2026-12-01T10:00:00Z', ended: false, note: 'Fictional private note' }, home, member.chatSpace)
+  for (let index = 0; index < count; index += 10) {
+    await Promise.all(Array.from({ length: Math.min(10, count - index) }, (_, i) => index + i).map(n =>
+      writeRecord(member, member.session, CHAT_MESSAGE, `m${String(n).padStart(5, '0')}`, { chat: 'c1', mine: n % 2 === 0, text: chatText(member, n), at: `2026-12-01T10:${String(n % 60).padStart(2, '0')}:00Z` }, home, member.chatSpace)))
+  }
+}
+const setChatPolicy = member => rpc(member.home, 'com.atproto.space.updateSpace', { token: member.session.accessJwt, body: { space: member.chatSpace, policy: chatPolicy(member) } })
 async function uploadBlob(home, session, mime, bytes) {
   const response = await fetch(xrpc(home.pds, 'com.atproto.repo.uploadBlob'), {
     method: 'POST', headers: { authorization: `Bearer ${session.accessJwt}`, 'content-type': mime },
@@ -370,13 +443,14 @@ async function createMember(member) {
     delegationToken: await delegation(home, member.session),
   })
   member.did = member.session.did
+  if (member.chatMessages) await createChats(member, member.chatMessages)
 }
-async function ownerRecords(member, home = member.home, session = member.session) {
+async function ownerRecords(member, home = member.home, session = member.session, space = member.space) {
   const out = []
   let cursor
   do {
     const page = await rpc(home, 'com.atproto.space.listRecords', { token: session.accessJwt }, {
-      space: member.space, repo: member.did, limit: '100', ...(cursor ? { cursor } : {}),
+      space, repo: member.did, limit: '100', ...(cursor ? { cursor } : {}),
     })
     out.push(...page.records)
     cursor = page.cursor
@@ -434,11 +508,14 @@ async function enroll(member, standby, { replace = [] } = {}) {
   const begun = await beginEnrollment(standby.svc, {
     did: member.did, recoveryKey: member.recovery.did(), deliveryPublicJwk: deliveryKey.publicJwk,
     sharedAppIds: apps.map(app => app.id),
+    // River's app sends her email (the one her account has on home A); the others behave like an older app that sends none.
+    ...(member.giveEmail ? { memberEmail: `${member.handle}-${member.home.id}@example.test` } : {}),
   })
   await addStandbyKey({ plcUrl: PLC_LOCAL, did: member.did, recoveryKeypair: member.recovery, standbyKey: begun.rotationKey, replace })
   member.standbyClients.add(begun.standbyClientId)
   member.standbyKeys = { ...member.standbyKeys, [standby.id]: begun.rotationKey }
   await setPolicy(member)
+  if (member.chatSpace) await setChatPolicy(member)
   return { begun, status: await completeEnrollment(standby.svc, member.did) }
 }
 const rotationKeys = async did => (await json(`http://plc:3000/${did}/data`)).data.rotationKeys
@@ -446,6 +523,7 @@ const rotationKeys = async did => (await json(`http://plc:3000/${did}/data`)).da
 try {
   for (const home of homes) assert(home.admin, 'Use the isolated lab launcher')
   await startRouting()
+  await startMailCatcher()
   installSources()
   await waitFor('http://plc:3000/_health')
   await Promise.all(homes.map(home => waitFor(`${home.pds}/xrpc/_health`)))
@@ -461,6 +539,8 @@ try {
   pass('three fictional members exist on home A with a profile, listing, photo and video')
   const originalRecords = await ownerRecords(river)
   assert.equal(originalRecords.length, 2)
+  assert.equal((await ownerRecords(river, river.home, river.session, river.chatSpace)).length, 231)
+  pass('River has a chat Space of her own with 231 records (one chat, 230 messages: more than two pages); Rowan has a small one; Ash has none')
 
   step('2. Enrollment: the app enrols River with home B using her recovery key')
   const intimateKey = newDeliveryKey()
@@ -475,6 +555,21 @@ try {
   assert.equal(enrolled.status.copy.blobs, 2)
   assert.equal(enrolled.status.copy.digest, contentDigest(originalRecords.map(({ collection, rkey, value }) => ({ collection, rkey, value }))))
   pass('the first copy holds 2 records and 2 blobs (photo and video) and matches the member\'s own digest')
+  const chatCopyOf = records => contentDigest(records.map(({ collection, rkey, value }) => ({ collection, rkey, value })))
+  const riverChats = await ownerRecords(river, river.home, river.session, river.chatSpace)
+  assert.deepEqual([enrolled.status.chat.state, enrolled.status.chat.records], ['ok', 231])
+  assert.equal(enrolled.status.chat.digest, chatCopyOf(riverChats))
+  assert.equal(enrolled.status.memberEmail, true)
+  pass('the first copy also holds River\'s whole chat Space (231 records, same digest as her own listing), counted in the status')
+  const statusText = JSON.stringify(enrolled.status)
+  assert(!statusText.includes('river-a@example.test') && !statusText.includes('Fictional chat line') && !statusText.includes('Fictional private note'))
+  const standbyFiles = fs.readdirSync(homeB.standbyData, { recursive: true }).join('\n')
+  assert(!standbyFiles.includes('Fictional chat') && !standbyFiles.includes('river-a'))
+  for (const name of fs.readdirSync(homeB.standbyData).filter(file => file.startsWith('standby.sqlite'))) {
+    assert(!fs.readFileSync(path.join(homeB.standbyData, name)).includes('river-a@example.test'), `${name} must not hold the email in the clear`)
+  }
+  assert(fs.existsSync(path.join(copyDir(homeB, river.did), 'chats', 'records.json')))
+  pass('the status shows neither her email nor any chat text; the standby\'s database does not hold her email in readable form; no file name carries either')
   await putSealed(homeB.svc, river.did, 'intimate', intimateKey.publicJwk, intimate)
   pass('the intimate record is stored sealed to a key only the app holds')
   const sealedPeek = fs.readFileSync(path.join(copyDir(homeB, river.did), 'sealed', 'intimate.json'), 'utf8')
@@ -501,6 +596,13 @@ try {
   const pushed = await syncNow(homeB.svc, river.did)
   assert.equal(pushed.copy.digest, contentDigest((await ownerRecords(river)).map(({ collection, rkey, value }) => ({ collection, rkey, value }))))
   pass('the app can also ask for an immediate sync after its own write')
+  await writeRecord(river, river.session, CHAT_MESSAGE, 'm00230', { chat: 'c1', mine: false, text: chatText(river, 230), at: '2026-12-01T11:00:00Z' }, river.home, river.chatSpace)
+  const withNewMessage = await until('the standby to copy the new message', async () => {
+    const status = await enrollmentStatus(homeB.svc, river.did)
+    return status.chat.records === 232 ? status : null
+  }, 20_000)
+  assert.equal(withNewMessage.chat.digest, chatCopyOf(await ownerRecords(river, river.home, river.session, river.chatSpace)))
+  pass('a new chat message reached the standby within the polling interval (232 records, same digest)')
   const ahead = await enrollmentStatus(homeB.svc, river.did)
   assert(ahead.lastSyncedAt && ahead.primary.reachable && ahead.keyInPlc === true)
   pass('status tells the app the last sync time, the primary home health and that the key is still on the PLC entry')
@@ -526,6 +628,7 @@ try {
   step('5. Opt-out: Rowan is enrolled, then removed with proof')
   const rowanEnrolled = await enroll(rowan, homeB)
   assert.equal(rowanEnrolled.status.copy.records, 2)
+  assert.deepEqual([rowanEnrolled.status.chat.state, rowanEnrolled.status.chat.records, rowanEnrolled.status.memberEmail], ['ok', 4, false])
   await assert.rejects(() => removeEnrollment(homeB.svc, rowan.did), /KeyStillInPlc|rotation key/)
   pass('removal is refused while the standby key is still on the PLC entry')
   await removeKey({ plcUrl: PLC_LOCAL, did: rowan.did, recoveryKeypair: rowan.recovery, key: rowanEnrolled.begun.rotationKey })
@@ -533,6 +636,9 @@ try {
   pass('removal is refused while the standby can still read the Space')
   rowan.standbyClients.clear()
   await setPolicy(rowan)
+  await assert.rejects(() => removeEnrollment(homeB.svc, rowan.did), /chat Space policy/)
+  pass('removal is also refused while the standby can still read the chat Space')
+  await setChatPolicy(rowan)
   const rowanDir = copyDir(homeB, rowan.did)
   assert(fs.existsSync(rowanDir))
   const proof = await removeEnrollment(homeB.svc, rowan.did)
@@ -540,6 +646,7 @@ try {
   await assert.rejects(() => verifyDeletionReceipt(proof, { standbyClientId: rowanEnrolled.begun.standbyClientId, did: river.did }), /different identity/)
   assert.equal(proof.receipt.deleted.records, 2)
   assert.equal(proof.receipt.deleted.blobs, 2)
+  assert.equal(proof.receipt.deleted.chatRecords, 4)
   assert(!fs.existsSync(rowanDir), 'the copy directory is gone')
   assert(!(await rotationKeys(rowan.did)).includes(rowanEnrolled.begun.rotationKey))
   await assert.rejects(() => enrollmentStatus(homeB.svc, rowan.did), /NotEnrolled|No enrollment/)
@@ -551,6 +658,8 @@ try {
   step('6. Switching: Ash moves from standby B to standby C')
   const ashB = await enroll(ash, homeB)
   assert.equal(ashB.status.status, 'active')
+  assert.deepEqual([ashB.status.chat.state, ashB.status.chat.records, ashB.status.memberEmail], ['none', 0, false])
+  pass('Ash has no chat Space and sent no email: her enrolment works as before (chat state "none")')
   // Drill: a misbehaving standby uses its key. The member's key ranks above it, so the
   // app sees the operation and overrides it inside PLC's 72-hour window.
   const { keypairFromHex, updatePlc } = await import(pathToFileURL(path.join(standbySource, 'plc.mjs')).href)
@@ -580,6 +689,9 @@ try {
   await putSealed(homeC.svc, ash.did, 'intimate', intimateKey.publicJwk, intimate)
   pass('switch: standby C holds a full copy, standby B\'s key and copy are gone with a receipt')
 
+  const riverChatsBefore = await ownerRecords(river, river.home, river.session, river.chatSpace)
+  assert.equal(riverChatsBefore.length, 232)
+
   step('7. Home A is destroyed for good')
   fs.writeFileSync('/ctl/destroy-pds-a', 'now')
   await until('the launcher to destroy home A', () => fs.existsSync('/ctl/pds-a-destroyed'), 60_000)
@@ -603,6 +715,9 @@ try {
   assert.match(took.stdout, /Space archive imported/)
   assert.match(took.stdout, /"imported": true/)
   assert.match(took.stdout, /"removed": 1/)
+  assert.match(took.stdout, /"chats": \{\s*"restored": true,\s*"records": 232,\s*"imported": true/)
+  assert.match(took.stdout, /"memberEmail": "used"/)
+  assert(!took.stdout.includes('river-a@example.test') && !took.stdout.includes('Fictional chat line'), 'the operator output names neither the email nor chat text')
   assert.match(took.stdout, /fictionalnote\/extra is not in the standby copy; removing it/)
   // Ash's standby has no archive (as if the host had refused to give one): her takeover must still restore every record.
   fs.rmSync(path.join(copyDir(homeC, ash.did), 'space.star'), { force: true })
@@ -611,6 +726,8 @@ try {
   assert.match(planAsh.stdout, /"imported": false/)
   assert.match(planAsh.stdout, /"removed": 0/)
   assert.match(planAsh.stdout, /"records": 2/)
+  assert.match(planAsh.stdout, /"memberEmail": "none"/)
+  assert.match(planAsh.stdout, /"restored": false/)
   pass('takeover ran on B for River (the Space archive imported in one step; an old archive that held one extra record had it removed again) and on C for Ash (no archive: every record written one by one)')
 
   step('9. After the takeover')
@@ -699,6 +816,45 @@ try {
   })
   assert.equal(outside.status, 400)
   pass('authorizeSpaceSync is decided by the Space policy, not by the address path: the standby (client address /v1/standby/..., outside /v1/apps/) is admitted, a client address that is not in the policy is refused')
+
+  step('11. After the takeover River signs in at home B with her own email, and only she reads her chats')
+  const basicAdmin = { authorization: `Basic ${Buffer.from(`admin:${homeB.admin}`).toString('base64')}` }
+  assert.equal((await rpc(homeB, 'com.atproto.admin.getAccountInfo', { headers: basicAdmin }, { did: river.did })).email, 'river-a@example.test')
+  assert.match((await rpc(homeC, 'com.atproto.admin.getAccountInfo', { headers: { authorization: `Basic ${Buffer.from(`admin:${homeC.admin}`).toString('base64')}` } }, { did: ash.did })).email, /^member-[a-z2-7]{8}@example\.test$/)
+  pass('River\'s account at home B has her own email; Ash, who sent none, has the invented one as before')
+  mailbox.length = 0
+  await rpc(homeB, 'com.atproto.server.requestPasswordReset', { body: { email: 'river-a@example.test' } })
+  const mail = await until('the reset mail at the mail catcher', () => mailbox.find(item => item.code && item.to.some(line => line.includes('river-a@example.test'))), 20_000)
+  assert.match(mail.code, /^[A-Z0-9]{5}-[A-Z0-9]{5}$/)
+  pass('home B mailed a reset code to her address (caught by the lab mail catcher)')
+  const newPassword = randomBytes(24).toString('base64url')
+  await rpc(homeB, 'com.atproto.server.resetPassword', { body: { token: mail.code, password: newPassword } })
+  await assert.rejects(() => rpc(homeB, 'com.atproto.server.createSession', { body: { identifier: result.credentials.handle, password: result.credentials.password } }))
+  const signedIn = await rpc(homeB, 'com.atproto.server.createSession', { body: { identifier: result.credentials.handle, password: newPassword } })
+  assert.equal(signedIn.did, river.did)
+  pass('she chose a password with the code and signed in; the old password the app held stopped working')
+  const riverChatsAfter = await ownerRecords(river, homeB, signedIn, river.chatSpace)
+  assert.equal(chatCopyOf(riverChatsAfter), chatCopyOf(riverChatsBefore))
+  assert.deepEqual(
+    riverChatsAfter.map(({ collection, rkey, value }) => ({ collection, rkey, value })).sort((a, b) => `${a.collection}${a.rkey}`.localeCompare(`${b.collection}${b.rkey}`)),
+    riverChatsBefore.map(({ collection, rkey, value }) => ({ collection, rkey, value })).sort((a, b) => `${a.collection}${a.rkey}`.localeCompare(`${b.collection}${b.rkey}`)),
+  )
+  pass('with that sign-in she reads the same 232 chat records as before the takeover, each unchanged')
+  const refusedApps = []
+  for (const app of apps) {
+    const response = await fetch(xrpc(homeB.pds, 'com.atproto.space.authorizeSpaceSync'), {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ space: river.chatSpace, credentialKey: (await P256Keypair.create()).did(), clientAttestation: attestation(app, byHomeApp(homeB, app), river.did) }),
+    })
+    assert.equal(response.status, 400, `${app.name} must be refused`)
+    refusedApps.push(app.name)
+    // the same app still reads her profile (the profile's sharing list did not change)
+    assert.equal((await readFromCurrentHome(app, river)).home, homeB)
+  }
+  pass(`no app of the profile's sharing list can read the restored chat Space (${refusedApps.join(', ')} refused) while all of them still read her profile`)
+  const anonymous = await fetch(xrpc(homeB.pds, 'com.atproto.space.listRecords', { space: river.chatSpace, repo: river.did }))
+  assert(anonymous.status >= 400)
+  pass('an unauthenticated request for the chats is refused')
 
   console.log(`\n${checks.length} checks passed.`)
 } finally {

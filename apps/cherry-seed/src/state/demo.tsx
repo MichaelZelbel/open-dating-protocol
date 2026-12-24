@@ -12,7 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { applyAction, type Action } from "@/protocol/actions";
-import { createStreetState } from "@/protocol/demo-data";
+import { createBrowseState } from "@/protocol/demo-data";
 import { settle } from "@/protocol/ops";
 import { ProtocolError } from "@/protocol/rules";
 import { MemoryStore } from "@/protocol/store";
@@ -20,24 +20,33 @@ import type { State } from "@/protocol/types";
 import {
   finishWizard,
   invalidateSpaceIndex,
-  loadStreet,
+  loadBrowse,
   pendingInvite,
   runAction,
   type FinishInput,
   type Me,
 } from "@/lib/cherishly/api";
-import { db } from "@/lib/cherishly/client";
+import { db, storedLogin } from "@/lib/cherishly/client";
+import { clearLocalLeftovers, noteAccount } from "@/lib/cherishly/local-leftovers";
+import { followLogin } from "@/lib/cherishly/login-change";
 import { syncPortableFromState } from "@/lib/open-dating/bridge";
+import { copyChatsSoon, keepChatCopies } from "@/lib/open-dating/chat-copies";
+import { bringInMyChats, useChatLook } from "@/lib/open-dating/chat-import";
 import { isQuietPath } from "@/extensions/registry";
+import { ToastContext, type Toast } from "./toast";
 
 export type { Me } from "@/lib/cherishly/api";
 
+/** How soon the chats of an account that waits for this are asked for again, when that failed. */
+const READ_AGAIN_MS = 10_000;
+
 type RunResult = { ok: true } | { ok: false; error: string };
 type FinishResult =
-  { ok: true; household_id: string; light_id: string } | { ok: false; error: string };
+  | { ok: true; household_id: string; listing_id: string }
+  | { ok: false; error: string; code: string };
 
 type AppState = {
-  // null on the server and until the street has loaded: nothing is read during render
+  // null on the server and until the browse has loaded: nothing is read during render
   state: State | null;
   now: Date;
   /** the signed-in person, or null; `ready` says whether we know yet */
@@ -50,7 +59,8 @@ type AppState = {
   /** creates the profile, or saves the profile editor; says which account and profile it was */
   finish: (input: FinishInput) => Promise<FinishResult>;
   /** load everything again, for example after signing in or out */
-  reload: () => Promise<void>;
+  /** Loads again; the person as they are now. */
+  reload: () => Promise<Me | null>;
   notify: (message: string) => void;
 };
 
@@ -95,18 +105,22 @@ export function useFinishSignUp(): void {
   }, [unfinished, open, navigate, path]);
 }
 
-// The street lives in the database (src/lib/cherishly). The browser keeps a copy of what this
+// The browse lives in the database (src/lib/cherishly). The browser keeps a copy of what this
 // person may see, applies an action to it at once (so the screen answers instantly and mistakes are
 // refused before anything is sent), sends the same action to the database, and then takes the
-// database's street as the truth.
+// database's browse as the truth.
 export function DemoProvider({ children }: { children: ReactNode }) {
   const mirror = useRef<MemoryStore | null>(null);
   const meRef = useRef<Me | null>(null);
+  const verifiedBoard = useRef(false);
   const inflight = useRef(0);
   const chain = useRef<Promise<void>>(Promise.resolve());
   const pendingSpaceProjection = useRef(false);
   const lastJson = useRef("");
+  // bumped to drop browse replies that raced a reload, an action or another account
   const epoch = useRef(0);
+  // bumped only when the account changes: what was sent for the earlier one says nothing to the next
+  const generation = useRef(0);
   const asked = useRef(false);
 
   const [state, setState] = useState<State | null>(null);
@@ -115,7 +129,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [profileCurrent, setProfileCurrent] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
 
   const publish = useCallback((next: State) => {
     const json = JSON.stringify(next);
@@ -132,10 +146,10 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     setMe(next);
   }, []);
 
-  // The database's street is the truth: put it in the local copy and on screen.
+  // The database's browse is the truth: put it in the local copy and on screen.
   const adopt = useCallback(
     (next: State) => {
-      if (!mirror.current) mirror.current = new MemoryStore(() => createStreetState(new Date()));
+      if (!mirror.current) mirror.current = new MemoryStore(() => createBrowseState(new Date()));
       mirror.current.save(next);
       publish(settle({ store: mirror.current }));
     },
@@ -146,10 +160,12 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     async (force: boolean) => {
       if (!force && inflight.current > 0) return;
       const e = epoch.current;
-      const res = await loadStreet((early, person, profilesReady) => {
+      const res = await loadBrowse((early, person, profilesReady) => {
         if (e !== epoch.current || (!force && inflight.current > 0)) return;
         // On a routine refresh, keep the current board until the ordinary profiles are verified.
-        if (!profilesReady && ready && person?.person_id === meRef.current?.person_id) return;
+        if (!profilesReady && mirror.current && person?.person_id === meRef.current?.person_id)
+          return;
+        verifiedBoard.current = profilesReady;
         setProfileCurrent(profilesReady);
         adoptMe(person);
         setReady(true);
@@ -159,26 +175,47 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       // a reply that raced an action or a sign-in is dropped
       if (e !== epoch.current || (!force && inflight.current > 0)) return;
       if (!res.ok) {
-        if (!ready || !profileCurrent)
-          setError(`${appName()} could not finish loading your profile. Reload to try again.`);
+        if (res.partial) {
+          if (verifiedBoard.current && res.partial.me.person_id === meRef.current?.person_id)
+            return;
+          verifiedBoard.current = false;
+          adoptMe(res.partial.me);
+          adopt(res.partial.state);
+          setReady(true);
+          setProfileCurrent(false);
+          setError(res.error);
+          return;
+        }
+        if (verifiedBoard.current) return;
+        // only a signed-in person has a profile to speak of: a visitor is told the app did not load
+        // (the login is read from the browser's storage, which answers also without a network)
+        setError(
+          storedLogin()
+            ? `${appName()} could not finish loading your profile. Reload to try again.`
+            : `${appName()} could not load right now. Reload to try again.`,
+        );
         return;
       }
+      verifiedBoard.current = true;
       setProfileCurrent(true);
       adoptMe(res.me);
       setReady(true);
       setError(null);
       adopt(res.state);
     },
-    [adopt, adoptMe, ready, profileCurrent],
+    [adopt, adoptMe],
   );
 
   const reload = useCallback(async () => {
     epoch.current += 1;
     lastJson.current = "";
     await load(true);
+    // the profile may have been connected to its account just now
+    if (meRef.current?.reading) bringInMyChats(true);
+    return meRef.current;
   }, [load]);
 
-  // The together pages promise that nothing is sent, so the street is not loaded or kept in step
+  // The together pages promise that nothing is sent, so the browse is not loaded or kept in step
   // there. It loads once the visitor goes anywhere else.
   const path = useRouterState({ select: (s) => s.location.pathname });
   const quiet = isQuietPath(path);
@@ -192,21 +229,54 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     void load(true);
   }, [quiet, load]);
 
+  // Signed out (here, in another tab, or by an expired session), or another account signed in:
+  // the person, their likes and chats leave the screen at once, before anything is reloaded, so a
+  // reload that fails or comes back empty cannot leave the earlier person showing. Replies on their
+  // way for them are dropped.
+  const forgetPerson = () => {
+    epoch.current += 1;
+    generation.current += 1;
+    verifiedBoard.current = false;
+    mirror.current = null;
+    lastJson.current = "";
+    // the next person is asked about a household invite, and no save of the last one is waiting
+    asked.current = false;
+    pendingSpaceProjection.current = false;
+    adoptMe(null);
+    setState(null);
+    setProfileCurrent(false);
+    setReady(false);
+    setError(null);
+  };
+
   useEffect(() => {
     // Signing in, out, or confirming an email in this tab or another one changes who looks.
-    const { data } = db().auth.onAuthStateChange((event) => {
-      if (
-        event === "SIGNED_IN" ||
-        event === "SIGNED_OUT" ||
+    const follow = followLogin();
+    const { data } = db().auth.onAuthStateChange((event, session) => {
+      // a different login on this browser than the last one: nothing of the earlier one stays.
+      // The login's own id is used, because the person's id changes when an invite is accepted.
+      if (session?.user) void noteAccount(session.user.id);
+      const { change, from } = follow(event, session);
+      // signed out here, in another tab, or by an expired session: nothing of that account stays
+      if (event === "SIGNED_OUT") void clearLocalLeftovers();
+      // Signed out, or another login took this one's place (an email or Telegram link, a sign-in in
+      // another tab), which Supabase reports as SIGNED_IN alone: the earlier person goes at once.
+      const another = event === "SIGNED_OUT" || (change === "changed" && from !== null);
+      if (another) forgetPerson();
+      // The same login again (the tab came back into view, a refreshed token) changes nothing, so
+      // an answer on its way, a failed like say, still reaches the screen.
+      const fresh =
+        another ||
+        change === "changed" ||
+        (event === "SIGNED_IN" && change === "first") ||
         event === "USER_UPDATED" ||
-        event === "PASSWORD_RECOVERY"
-      ) {
-        if (quietRef.current) {
-          // drop any reply that was on its way for the person before
-          epoch.current += 1;
-          started.current = false;
-        } else window.setTimeout(() => void reload(), 0);
-      }
+        event === "PASSWORD_RECOVERY";
+      if (!fresh) return;
+      if (quietRef.current) {
+        // drop any reply that was on its way for the person before
+        epoch.current += 1;
+        started.current = false;
+      } else window.setTimeout(() => void reload(), 0);
     });
     return () => data.subscription.unsubscribe();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -248,21 +318,74 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     };
   }, [load, publish]);
 
+  // Chats a member had in other apps are read from here, and someone whose account this app does not
+  // manage writes their own chat copies.
+  const signedInAs = me?.person_id;
+  useEffect(() => {
+    if (!signedInAs || quiet) return undefined;
+    bringInMyChats(true);
+    return keepChatCopies();
+  }, [signedInAs, quiet]);
+
+  // Someone who came with an account of their own is shown to nobody, and sees nobody, until these
+  // chats were read once. So it is asked for at once when their profile is made or connected, again
+  // until it worked, and Browse is loaded as soon as it did.
+  const waiting = Boolean(me?.reading) && !quiet;
+  useEffect(() => {
+    if (!waiting) return undefined;
+    bringInMyChats(true);
+    const again = window.setInterval(() => {
+      if (document.visibilityState === "visible") bringInMyChats(true);
+    }, READ_AGAIN_MS);
+    return () => {
+      window.clearInterval(again);
+      // the server reads the accounts it keeps for those they may have blocked, or been blocked by
+      if (meRef.current && !meRef.current.reading) copyChatsSoon();
+    };
+  }, [waiting, signedInAs]);
+  const look = useChatLook();
+  useEffect(() => {
+    if (meRef.current?.reading && look.end === "read" && !quietRef.current) void load(false);
+  }, [look.times, look.end, load]);
+
   const send = useCallback(
     (action: Action, snapshot: State) => {
       inflight.current += 1;
-      const e = epoch.current;
-      chain.current = chain.current.then(async () => {
-        const profileAction = ["turnOnLight", "editLight", "turnOffLight", "turnBackOn", "updateProfile", "updatePartner"].includes(action.type);
+      const g = generation.current;
+      // the count goes down exactly once per action, also when something below throws
+      let counted = true;
+      const done = () => {
+        if (!counted) return;
+        counted = false;
+        inflight.current -= 1;
+      };
+      const step = async () => {
+        // Another account signed in while this action waited: it was meant for the account
+        // before, and the session now is the new one's, so it is never sent.
+        if (g !== generation.current) return done();
+        const profileAction = [
+          "createListing",
+          "editListing",
+          "removeListing",
+          "turnBackOn",
+          "updateProfile",
+          "updatePartner",
+        ].includes(action.type);
         if (profileAction && pendingSpaceProjection.current) {
           invalidateSpaceIndex();
-          const reconciled = await loadStreet();
-          inflight.current -= 1;
+          const reconciled = await loadBrowse();
+          done();
+          // another account signed in meanwhile: this answer is about the one before
+          if (g !== generation.current) return;
           if (reconciled.ok) {
             pendingSpaceProjection.current = false;
-            adoptMe(reconciled.me); adopt(reconciled.state);
+            adoptMe(reconciled.me);
+            adopt(reconciled.state);
             notify("Your profile is current. Please make that change again.");
-          } else notify(`Your profile is saved, but ${appName()} could not catch up. Try again shortly.`);
+          } else
+            notify(
+              `Your profile is saved, but ${appName()} could not catch up. Try again shortly.`,
+            );
           return;
         }
         if (profileAction) {
@@ -270,22 +393,27 @@ export function DemoProvider({ children }: { children: ReactNode }) {
             if (!meRef.current) throw new Error("Sign in first");
             await syncPortableFromState(meRef.current, snapshot);
           } catch (error) {
-            inflight.current -= 1;
+            done();
+            if (g !== generation.current) return;
             notify(error instanceof Error ? error.message : "Could not save your profile");
             await load(true);
             return;
           }
+          // the account may have changed while the profile was written to its Space
+          if (g !== generation.current) return done();
         }
         const res = await runAction(action);
-        inflight.current -= 1;
-        if (e !== epoch.current) return;
+        done();
+        // Only another account makes the answer moot. The same login seen again (the tab came back
+        // into view) or a reload in between does not: a failed like or save still says so.
+        if (g !== generation.current) return;
         if (!res.ok) {
           notify(
             profileAction
               ? `Your profile was saved, but ${appName()} could not update Browse yet. We are retrying.`
               : res.code === "network"
-              ? "Could not reach the server. Your last change may not have been saved."
-              : res.error,
+                ? "Could not reach the server. Your last change may not have been saved."
+                : res.error,
           );
           if (profileAction) {
             pendingSpaceProjection.current = true;
@@ -299,14 +427,27 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         if (inflight.current === 0) {
           await load(true);
           if (profileAction && !res.ok) {
-            const reconciled = await loadStreet();
-            if (reconciled.ok) {
-              adoptMe(reconciled.me); adopt(reconciled.state);
+            const reconciled = await loadBrowse();
+            if (reconciled.ok && g === generation.current) {
+              adoptMe(reconciled.me);
+              adopt(reconciled.state);
               pendingSpaceProjection.current = false;
             }
           }
         }
-      });
+      };
+      // The queue always goes on: an action that throws is reported, and the next one still runs.
+      chain.current = chain.current
+        .then(step)
+        .catch(async (error: unknown) => {
+          console.error(error);
+          done();
+          if (g !== generation.current) return;
+          notify("Something went wrong. Your last change may not have been saved.");
+          if (inflight.current === 0) await load(true);
+        })
+        .catch((error: unknown) => console.error(error))
+        .finally(done);
     },
     [notify, load, reload, adopt, adoptMe],
   );
@@ -337,9 +478,10 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       epoch.current += 1;
       const res = await finishWizard(input);
       await load(true);
-      if (!res.ok) return { ok: false, error: plainText(res.error) };
+      if (meRef.current?.reading) bringInMyChats(true);
+      if (!res.ok) return { ok: false, error: plainText(res.error), code: res.code };
       setNow(new Date());
-      return { ok: true, household_id: res.light.household_id, light_id: res.light.id };
+      return { ok: true, household_id: res.listing.household_id, listing_id: res.listing.id };
     },
     [load],
   );
@@ -362,14 +504,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
           {error}
         </p>
       ) : null}
-      {children}
-      <div className="pl-toast-region" role="status" aria-live="polite">
-        {toast ? (
-          <p className="pl-toast" key={toast.id}>
-            {toast.text}
-          </p>
-        ) : null}
-      </div>
+      <ToastContext.Provider value={toast}>{children}</ToastContext.Provider>
     </AppContext.Provider>
   );
 }

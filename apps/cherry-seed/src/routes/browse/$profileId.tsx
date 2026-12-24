@@ -1,7 +1,8 @@
 import { appName } from "@/config/settings";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import { Boundaries, LightFacts, PersonFacts, Portrait } from "@/components/LightCard";
+import { Boundaries, ListingFacts, PersonFacts, Portrait } from "@/components/ListingCard";
+import { WaitingNotice } from "@/components/ReadingNotice";
 import { HeldNotice } from "@/components/HeldNotice";
 import { ProfileTagMatches } from "@/components/ProfileTags";
 import { SafetyActions } from "@/components/SafetyActions";
@@ -11,9 +12,17 @@ import { OwnerSpaceMedia } from "@/components/OwnerSpaceMedia";
 import { PICTURE_NOTE, displayName, householdSummary, profileCopy } from "@/lib/format";
 import { fitsViewer, likeKinds } from "@/protocol/matching";
 import { plainText } from "@/lib/plain";
-import { ProfileBadgeSlots } from "@/extensions/slots";
-import { householdOfPerson, knocksLeftToday, liveLightsOf } from "@/protocol/ops";
-import { REASON_MAX, REASON_MIN, doorLabel, isLive } from "@/protocol/rules";
+import { NoProfile, ProfileBadgeSlots } from "@/extensions/slots";
+import { declinedBefore, householdOfPerson, likesLeftToday, liveListingsOf } from "@/protocol/ops";
+import {
+  DECLINED_BEFORE_REFUSAL,
+  MADE_UP_NOTICE,
+  REASON_MAX,
+  REASON_MIN,
+  dailyLimitRefusal,
+  doorLabel,
+  isLive,
+} from "@/protocol/rules";
 import { inCommon } from "@/protocol/tags";
 import type { LikeKind } from "@/protocol/types";
 import { useDemo } from "@/state/demo";
@@ -29,10 +38,10 @@ export const Route = createFileRoute("/browse/$profileId")({
       },
     ],
   }),
-  component: LightPage,
+  component: ListingPage,
 });
 
-function LightPage() {
+function ListingPage() {
   const { profileId } = Route.useParams();
   const { state, now, me, ready, run, notify } = useDemo();
   const navigate = useNavigate();
@@ -49,9 +58,9 @@ function LightPage() {
       </main>
     );
   }
-  const light = state.lights.find((l) => l.id === profileId);
-  const owner = light ? state.households.find((h) => h.id === light.household_id) : undefined;
-  if (!light || !owner) {
+  const listing = state.listings.find((l) => l.id === profileId);
+  const owner = listing ? state.households.find((h) => h.id === listing.household_id) : undefined;
+  if (!listing || !owner) {
     return (
       <main id="main" className="pl-page">
         <div className="pl-empty">
@@ -80,6 +89,9 @@ function LightPage() {
   }
   const mineH = me ? householdOfPerson(state, me.person_id) : null;
   const mine = mineH?.id === owner.id;
+  // A fictional sample, or a scripted example that is not the viewer's own: nobody is behind it, so
+  // no like form and no report.
+  const madeUp = !mine && Boolean(owner.sample || owner.example);
   const tagMatches = mineH && !mine ? inCommon(mineH.people, owner.people) : [];
   const highlightedTags = new Map<string, Set<string>>();
   for (const { theirs } of tagMatches) {
@@ -87,35 +99,36 @@ function LightPage() {
     tags.add(theirs.tag);
     highlightedTags.set(theirs.person_id, tags);
   }
-  const live = isLive(light, now);
+  const live = isLive(listing, now);
   const fit =
     mineH && !mine
-      ? fitsViewer(light, owner, mineH, liveLightsOf(state, mineH, now), state.choices?.open_to)
+      ? fitsViewer(listing, owner, mineH, liveListingsOf(state, mineH, now), state.choices?.open_to)
       : null;
   const kinds =
     mineH && !mine
-      ? likeKinds(light, owner, mineH, liveLightsOf(state, mineH, now), state.choices?.open_to)
+      ? likeKinds(listing, owner, mineH, liveListingsOf(state, mineH, now), state.choices?.open_to)
       : [];
   // one fitting kind is the answer; with two, the person chooses
   const chosen = kinds.length === 1 ? kinds[0] : kind;
   const { left, per_day } = me
-    ? knocksLeftToday(state, me.person_id, now)
+    ? likesLeftToday(state, me.person_id, now)
     : { left: 0, per_day: 10 };
   const len = reason.trim().length;
   const existing = mineH
-    ? state.knocks.find(
+    ? state.likes.find(
         (k) =>
-          k.light_id === light.id &&
+          k.listing_id === listing.id &&
           k.from_household_id === mineH.id &&
-          (k.status === "waiting" || k.status === "door_open"),
+          (k.status === "waiting" || k.status === "matched"),
       )
     : undefined;
+  const saidNo = mineH && !mine ? declinedBefore(state.likes, mineH.id, owner.id) : false;
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     if (!chosen) return setError("Choose whether this like means a date or friends.");
-    const r = run({ type: "sendKnock", light_id: light.id, reason, kind: chosen });
+    const r = run({ type: "sendLike", listing_id: listing.id, reason, kind: chosen });
     if (!r.ok) return setError(r.error);
     notify(`You sent ${owner.display_name} a ${chosen} like with your message.`);
     void navigate({ to: "/likes", search: { tab: "outgoing" } });
@@ -133,22 +146,23 @@ function LightPage() {
             <div>
               <h1 id="lh">{displayName(owner)}</h1>
               <p className="pl-meta">{householdSummary(owner)}</p>
-              {owner.example || (!owner.example && light.when.kind === "now" && live) ? (
+              {owner.example || (!owner.example && listing.when.kind === "now" && live) ? (
                 <p className="pl-tags">
                   {owner.example ? (
                     <span className="pl-tag pl-tag-example">Fictional sample</span>
                   ) : null}
-                  {!owner.example && light.when.kind === "now" && live ? (
+                  {!owner.example && listing.when.kind === "now" && live ? (
                     <span className="pl-onnow">On now</span>
                   ) : null}
                 </p>
               ) : null}
+              {owner.example ? <p className="pl-meta">{MADE_UP_NOTICE}</p> : null}
               <ProfileBadgeSlots household={owner} />
-              {light.note ? (
-                <p className="pl-note pl-note-lg">{profileCopy(owner, light.note)}</p>
+              {listing.note ? (
+                <p className="pl-note pl-note-lg">{profileCopy(owner, listing.note)}</p>
               ) : null}
-              {light.posted_via === "assistant" ? (
-                <p className="pl-door-label">{doorLabel(light.posted_via, mine, "light")}</p>
+              {listing.posted_via === "assistant" ? (
+                <p className="pl-door-label">{doorLabel(listing.posted_via, mine, "listing")}</p>
               ) : null}
             </div>
           </div>
@@ -159,18 +173,24 @@ function LightPage() {
               grouped={mineH.kind !== "single" || owner.kind !== "single"}
             />
           ) : null}
-          <LightFacts light={light} />
-          <Boundaries list={light.boundaries} />
+          <ListingFacts
+            listing={owner.example ? { ...listing, when: { kind: "open" } } : listing}
+          />
+          <Boundaries list={listing.boundaries} />
           {owner.about ? <p className="pl-about">{profileCopy(owner, owner.about)}</p> : null}
           {PICTURE_NOTE[owner.picture_kind] ? (
             <p className="pl-fine">{PICTURE_NOTE[owner.picture_kind]}</p>
           ) : null}
           {owner.odp_owner_space ? (
-            <OwnerSpaceMedia householdId={owner.id} />
+            <OwnerSpaceMedia householdId={owner.id} mainShown={Boolean(owner.picture)} />
           ) : owner.odp_did ? (
-            <SpaceMedia did={owner.odp_did} />
+            // Read straight from the shared Space, so never through the picture check: only the
+            // profile's own people see this gallery.
+            mine ? (
+              <SpaceMedia did={owner.odp_did} mainShown={Boolean(owner.picture)} />
+            ) : null
           ) : owner.sample_media ? (
-            <SampleMedia media={owner.sample_media} />
+            <SampleMedia media={owner.sample_media} mainPicture={owner.picture} />
           ) : owner.sample ? (
             <section className="pl-section" aria-label="Profile media">
               <h2>Gallery</h2>
@@ -186,16 +206,16 @@ function LightPage() {
               <PersonFacts key={p.id} p={p} highlighted={highlightedTags.get(p.id)} />
             ))}
           </ul>
-          {mineH && !mine && !owner.sample && !(owner.odp_imported && owner.example) ? (
+          {mineH && !mine && !madeUp ? (
             <SafetyActions householdId={owner.id} name={owner.display_name} />
           ) : null}
         </section>
 
-        <aside className="pl-knockbox" aria-labelledby="kh">
+        <aside className="pl-likebox" aria-labelledby="kh">
           <h2 id="kh">
             {owner.odp_imported
               ? "Shared profile"
-              : owner.sample
+              : madeUp
                 ? "To meet real people"
                 : "Send a like with a message"}
           </h2>
@@ -210,21 +230,25 @@ function LightPage() {
                 Back to Browse
               </Link>
             </>
-          ) : owner.sample ? (
+          ) : madeUp ? (
             <>
               <p>There is nobody behind this sample, so it cannot receive likes or messages.</p>
-              {!me ? (
-                <Link
-                  to="/signin"
-                  search={{ next: `/browse/${light.id}` }}
-                  className="pl-btn pl-btn-ink pl-btn-block"
-                >
-                  Sign in to meet real people
-                </Link>
-              ) : !mineH ? (
-                <Link to="/profile/new" className="pl-btn pl-btn-primary pl-btn-block">
-                  Create your profile
-                </Link>
+              {!me || !mineH ? (
+                <NoProfile where="sample-meet" next={`/browse/${listing.id}`}>
+                  {!me ? (
+                    <Link
+                      to="/signin"
+                      search={{ next: `/browse/${listing.id}` }}
+                      className="pl-btn pl-btn-ink pl-btn-block"
+                    >
+                      Sign in to meet real people
+                    </Link>
+                  ) : (
+                    <Link to="/profile/new" className="pl-btn pl-btn-primary pl-btn-block">
+                      Create your profile
+                    </Link>
+                  )}
+                </NoProfile>
               ) : (
                 <Link to="/browse" className="pl-btn pl-btn-ghost pl-btn-block">
                   Back to Browse
@@ -238,7 +262,7 @@ function LightPage() {
               <p>A like needs your own sign-in, so the other side knows a real person liked.</p>
               <Link
                 to="/signin"
-                search={{ next: `/browse/${light.id}` }}
+                search={{ next: `/browse/${listing.id}` }}
                 className="pl-btn pl-btn-ink pl-btn-block"
               >
                 Sign in to like
@@ -254,6 +278,8 @@ function LightPage() {
           ) : mine ? (
             me?.held ? (
               <HeldNotice held={me.held} />
+            ) : me?.checking || me?.reading ? (
+              <WaitingNotice me={me} />
             ) : (
               <p>This is your own profile. People can like it in Browse.</p>
             )
@@ -271,7 +297,9 @@ function LightPage() {
                 See your likes
               </Link>
             </>
-          ) : liveLightsOf(state, mineH, now).length === 0 ? (
+          ) : saidNo ? (
+            <p>{DECLINED_BEFORE_REFUSAL}</p>
+          ) : liveListingsOf(state, mineH, now).length === 0 ? (
             <>
               <p>
                 A like shows your profile to the other side, so your own profile needs to be visible
@@ -323,9 +351,11 @@ function LightPage() {
               >
                 {len} of {REASON_MAX} characters{len < REASON_MIN ? `, at least ${REASON_MIN}` : ""}
               </p>
-              <p className="pl-knocks-left">
-                You have {left} of {per_day} likes available now. Each sent like counts against this
-                limit for 24 hours.
+              {/* used up, the form says what the request and the assistant would answer */}
+              <p className="pl-likes-left">
+                {left > 0
+                  ? `You have ${left} of ${per_day} likes available now. Each sent like counts against this limit for 24 hours.`
+                  : dailyLimitRefusal(per_day)}
               </p>
               <p id="reason-error" className="pl-error" role="alert">
                 {error}

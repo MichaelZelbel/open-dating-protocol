@@ -1,12 +1,15 @@
 import { appName } from "@/config/settings";
 import type { FinishInput, Me } from "@/lib/cherishly/api";
 import { householdOfPerson, profileOf } from "@/protocol/ops";
-import type { Household, Light, Person, State } from "@/protocol/types";
+import type { Household, Listing, Person, State } from "@/protocol/types";
 import { portableInterests, splitPortableInterests, validatePublicTags } from "@/protocol/tags";
 import { LAB_ENABLED, requireOwnerSpace, restoreSpace, type SpaceConnection } from "./auth";
 import { db } from "@/lib/cherishly/client";
 import { squarePicture } from "@/lib/cherishly/picture";
 import { profileRecord, stableMemberKey, type RecordValue } from "./space";
+import { removeOurListing } from "./account-space";
+import { AccountRefused, accountShut } from "./own-account";
+import { plainText } from "@/lib/plain";
 
 const word = (value: unknown, fallback = "") => typeof value === "string" ? value : fallback;
 const number = (value: unknown, fallback = 0) => typeof value === "number" && Number.isFinite(value) ? value : fallback;
@@ -21,7 +24,7 @@ export function assertLinkedDid(linkedDid: string | null, connectedDid: string):
 }
 
 async function ownLinkedDid(householdId?: string): Promise<string | null> {
-  const { data, error } = await db().rpc("street_view");
+  const { data, error } = await db().rpc("browse_view");
   if (error || !data?.me) throw new Error(`Could not verify your ${appName()} account's AT link`);
   const me = data.me as Me;
   const target = householdId ?? me.household_id;
@@ -48,7 +51,7 @@ async function ownMemberKeys(): Promise<Record<string, string>> {
   return data as Record<string, string>;
 }
 
-export function validTiming(value: unknown): value is Light["when"] {
+export function validTiming(value: unknown): value is Listing["when"] {
   if (!value || typeof value !== "object") return false;
   const timing = value as RecordValue;
   if (timing["kind"] === "open") return true;
@@ -105,18 +108,18 @@ export function householdForWrite(input: FinishInput, me: Me, state: State): Hou
 
 type PublicTags = { tags?: string[] | undefined; interests?: string[] | undefined };
 
-export function lightForWrite(input: FinishInput, h: Household, state: State): Light {
-  const old = input.edit_light_id ? state.lights.find((l) => l.id === input.edit_light_id) : profileOf(state, h.id);
+export function listingForWrite(input: FinishInput, h: Household, state: State): Listing {
+  const old = input.edit_listing_id ? state.listings.find((l) => l.id === input.edit_listing_id) : profileOf(state, h.id);
   return {
     id: old?.id ?? "space-self", household_id: h.id,
-    meet: input.light.meet, ...(input.light.couple_mix ? { couple_mix: input.light.couple_mix } : {}),
-    open_to: input.light.open_to, where: input.light.where,
-    ...(input.light.city ? { city: input.light.city } : {}),
-    ...(input.light.radius_km ? { radius_km: input.light.radius_km } : {}),
-    ...(input.light.other_vr ? { other_vr: input.light.other_vr } : {}),
-    ...(input.light.game ? { game: input.light.game } : {}),
-    headline: input.light.headline, note: input.light.note ?? "",
-    boundaries: input.light.boundaries ?? [], when: input.light.when ?? { kind: "open" },
+    meet: input.listing.meet, ...(input.listing.couple_mix ? { couple_mix: input.listing.couple_mix } : {}),
+    open_to: input.listing.open_to, where: input.listing.where,
+    ...(input.listing.city ? { city: input.listing.city } : {}),
+    ...(input.listing.radius_km ? { radius_km: input.listing.radius_km } : {}),
+    ...(input.listing.other_vr ? { other_vr: input.listing.other_vr } : {}),
+    ...(input.listing.game ? { game: input.listing.game } : {}),
+    headline: input.listing.headline, note: input.listing.note ?? "",
+    boundaries: input.listing.boundaries ?? [], when: input.listing.when ?? { kind: "open" },
     status: "on", posted_via: "person",
     created_at: old?.created_at ?? new Date().toISOString(),
     last_confirmed_at: new Date().toISOString(),
@@ -125,7 +128,7 @@ export function lightForWrite(input: FinishInput, h: Household, state: State): L
 
 export async function savePortableProfile(input: FinishInput, me: Me, state: State): Promise<void> {
   const connection = await restoreSpace();
-  if (!connection) throw new Error("Your profile could not be prepared right now.");
+  if (!connection) throw new Error(accountShut("Your profile could not be prepared right now."));
   requireOwnerSpace(connection);
   const household = householdForWrite(input, me, state);
   assertLinkedDid(await ownLinkedDid(me.household_id ?? undefined), connection.did);
@@ -142,26 +145,31 @@ export async function savePortableProfile(input: FinishInput, me: Me, state: Sta
       remember(partner.id, partner);
   }
   await connection.space.saveProfile(connection.did, household, await ownMemberKeys(), edits);
-  await connection.space.saveListing(connection.did, lightForWrite(input, household, state));
+  await connection.space.saveListing(connection.did, listingForWrite(input, household, state));
 }
 
 export async function bindPortableProfile(ownerMemberKey?: string): Promise<void> {
   if (LAB_ENABLED) return;
   const connection = await restoreSpace();
-  if (!connection) throw new Error("Your profile could not be prepared right now.");
+  if (!connection) throw new Error(accountShut("Your profile could not be prepared right now."));
   requireOwnerSpace(connection);
   let selectedKey = ownerMemberKey;
   if (!selectedKey) {
-    const { data, error } = await db().rpc("street_view");
+    const { data, error } = await db().rpc("browse_view");
     if (error || !data?.me?.person_id) throw new Error(`Could not identify your ${appName()} profile member`);
     const personId = data.me.person_id as string;
     selectedKey = (await ownMemberKeys())[personId] ?? stableMemberKey(personId);
   }
   const body = connection.ownerSpace
     ? { operation: "bindOwner", ownerMemberKey: selectedKey,
-      ...(!connection.managed ? { delegationToken: await connection.delegationToken() } : {}) }
+      ...(!connection.managed && !connection.own ? { delegationToken: await connection.delegationToken() } : {}) }
     : { delegationToken: await connection.delegationToken(), ownerMemberKey: selectedKey };
   const { data, error } = await db().functions.invoke("odp-bind", { body });
+  if (error?.context instanceof Response) {
+    const reply = await error.context.clone().json().catch(() => null) as { code?: unknown; error?: unknown } | null;
+    if ((reply?.code === "other_person" || reply?.code === "other_account") && typeof reply.error === "string")
+      throw new AccountRefused(plainText(reply.error));
+  }
   if (error || !data?.ok) throw new Error(`Your profile was saved, but ${appName()} could not finish setting it up. Try again.`);
 }
 
@@ -180,7 +188,7 @@ export async function refreshPortableProjection(connection: SpaceConnection): Pr
 export async function migrateExistingProfile(connection: NonNullable<Awaited<ReturnType<typeof restoreSpace>>>): Promise<string | null> {
   requireOwnerSpace(connection);
   if (await connection.space.getProfile(connection.did)) return null;
-  const { data, error } = await db().rpc("street_view");
+  const { data, error } = await db().rpc("browse_view");
   if (error || !data?.me || !data?.state) throw new Error(`Could not read your existing ${appName()} profile`);
   const me = data.me as Me;
   const state = data.state as State;
@@ -223,7 +231,7 @@ export async function migrateExistingProfile(connection: NonNullable<Awaited<Ret
 export async function ensureCherishlyListing(connection: NonNullable<Awaited<ReturnType<typeof restoreSpace>>>): Promise<void> {
   requireOwnerSpace(connection);
   if (await connection.space.getListing(connection.did)) return;
-  const { data, error } = await db().rpc("street_view");
+  const { data, error } = await db().rpc("browse_view");
   if (error || !data?.me || !data?.state) throw new Error(`Could not read your ${appName()} account`);
   const me = data.me as Me;
   const state = data.state as State;
@@ -251,7 +259,7 @@ async function removeProfileRecords(connection: SpaceConnection): Promise<void> 
 
 export async function deletePortableProfile(expectedHouseholdId?: string): Promise<void> {
   const connection = await restoreSpace();
-  if (!connection) throw new Error("Your profile is unavailable right now. Try again.");
+  if (!connection) throw new Error(accountShut("Your profile is unavailable right now. Try again."));
   const linkedDid = await ownLinkedDid(expectedHouseholdId);
   assertLinkedDid(linkedDid, connection.did);
   if (expectedHouseholdId && !linkedDid) throw new Error(`No AT profile is linked to this ${appName()} account`);
@@ -260,15 +268,17 @@ export async function deletePortableProfile(expectedHouseholdId?: string): Promi
 
 export async function syncPortableFromState(me: Me, state: State): Promise<void> {
   const connection = await restoreSpace();
-  if (!connection) throw new Error("Your profile is unavailable right now. Try again.");
+  if (!connection) throw new Error(accountShut("Your profile is unavailable right now. Try again."));
   const household = householdOfPerson(state, me.person_id);
   assertLinkedDid(await ownLinkedDid(household?.id), connection.did);
-  const light = household && profileOf(state, household.id);
-  if (!household || !light) {
-    await removeProfileRecords(connection);
+  const listing = household && profileOf(state, household.id);
+  if (!household || !listing) {
+    // In an account of their own the profile is not this app's to delete: only its listing goes.
+    if (connection.own && connection.ownerSpace) await removeOurListing(connection);
+    else await removeProfileRecords(connection);
     return;
   }
-  if (!connection.ownerSpace && !LAB_ENABLED && light.status === "off") {
+  if (!connection.ownerSpace && !LAB_ENABLED && listing.status === "off") {
     // A legacy profile can be taken off Browse while its owner keeps the original records.
     const entry = await connection.space.getListingEntry(connection.did);
     if (entry) await connection.space.putRawRecord(connection.did, "com.opendatingprotocol.listing", { ...entry.value, status: "off" }, entry.rkey);
@@ -276,7 +286,7 @@ export async function syncPortableFromState(me: Me, state: State): Promise<void>
   }
   requireOwnerSpace(connection);
   await connection.space.saveProfile(connection.did, household, await ownMemberKeys());
-  await connection.space.saveListing(connection.did, light);
+  await connection.space.saveListing(connection.did, listing);
 }
 
 export function overlayOwnSpaceProfile(state: State, me: Me, profile: RecordValue | null, listing: RecordValue | null,
@@ -285,7 +295,7 @@ export function overlayOwnSpaceProfile(state: State, me: Me, profile: RecordValu
   if (!old) return state;
   const existing = profileOf(state, old.id);
   if (!profile || !listing || listing["status"] !== "on" || !validTiming(listing["timing"]))
-    return { ...state, lights: state.lights.filter((l) => l.household_id !== old.id || l.retired) };
+    return { ...state, listings: state.listings.filter((l) => l.household_id !== old.id || l.retired) };
   const people = Array.isArray(profile["people"]) ? profile["people"] as RecordValue[] : [];
   const oldByKey = new Map(old.people.map((person) => [memberKeys[person.id] ?? stableMemberKey(person.id), person]));
   const h: Household = {
@@ -306,15 +316,15 @@ export function overlayOwnSpaceProfile(state: State, me: Me, profile: RecordValu
       ...(old.example ? { verified: false } : {}),
     })),
   };
-  const l: Light = {
+  const l: Listing = {
     ...(existing ?? {
       id: `space-${me.person_id}`, household_id: old.id, posted_via: "person",
       created_at: word(listing["createdAt"], new Date().toISOString()), last_confirmed_at: new Date().toISOString(),
     }),
     meet: fromTerms(listing["meet"]),
-    ...(Array.isArray(listing["coupleMix"]) ? { couple_mix: fromTerms(listing["coupleMix"], true) as NonNullable<Light["couple_mix"]> } : {}),
-    open_to: fromTerms(listing["openTo"], true) as Light["open_to"],
-    where: fromTerms(listing["where"], true) as Light["where"],
+    ...(Array.isArray(listing["coupleMix"]) ? { couple_mix: fromTerms(listing["coupleMix"], true) as NonNullable<Listing["couple_mix"]> } : {}),
+    open_to: fromTerms(listing["openTo"], true) as Listing["open_to"],
+    where: fromTerms(listing["where"], true) as Listing["where"],
     city: word(listing["city"]), radius_km: number(listing["radiusKm"]),
     other_vr: word(listing["otherVr"]), game: word(listing["game"]),
     headline: word(listing["headline"], h.display_name), note: word(listing["note"]),
@@ -325,6 +335,6 @@ export function overlayOwnSpaceProfile(state: State, me: Me, profile: RecordValu
   return {
     ...state,
     households: state.households.map((item) => item.id === old.id ? h : item),
-    lights: [...state.lights.filter((item) => item.household_id !== old.id || item.retired), l],
+    listings: [...state.listings.filter((item) => item.household_id !== old.id || item.retired), l],
   };
 }

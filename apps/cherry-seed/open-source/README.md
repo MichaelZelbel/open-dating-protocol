@@ -16,6 +16,11 @@ in it runs in the app. Only this file is exported.
   `open-source/stand-ins/<path>` replaces `<path>`. A stand-in whose original is gone stops the
   export. Stand-ins of applied migrations are tested to differ from their originals only where
   they have to (`scripts/export-open.test.mjs`).
+- Tests of the export: its unit tests, type check and lint must pass on their own. A test of a closed or
+  Cherishly-only thing is marked `closed` in the manifest, with the reason. A test that only needs a
+  setting gets it from the stand-in `src/test/setup.ts`, which sets the brand values and the app name
+  the tests were written against, as an operator would. `harness/eslint-suppressions.json` is a stand-in
+  too: lint reads it, and it lists only what still applies in the copy.
 - `scan-patterns.json`: the program's own leak patterns (live project ids, keys, tokens, closed
   names). The scan also runs gitleaks, pinned by version and checksum. Any hit stops the export
   with file, line and a shortened value. There is no exception list: a hit is cleared by marking

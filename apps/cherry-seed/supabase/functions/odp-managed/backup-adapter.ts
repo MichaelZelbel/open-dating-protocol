@@ -1,8 +1,9 @@
 import type { P256Keypair } from "@atproto/crypto";
-import { canonicalPolicy, connectedApps, getSpacePolicy, setSpacePolicy } from "../_shared/owner-spaces.ts";
+import { canonicalPolicy, connectedApps, getSpacePolicy, pdsJson, setSpacePolicy } from "../_shared/owner-spaces.ts";
+import { giveChatsTo } from "../_shared/chat-copies.ts";
 import {
   acknowledgeTakeover, addStandbyKey, beginEnrollment, completeEnrollment, deleteSealed, enrollmentStatus, fetchTakeover,
-  isStandbyClient, newKeyPair, plcData, putSealed, removeEnrollment, removeKeys, StandbyError, type Jwk, type StandbyService,
+  isStandbyClient, newKeyPair, plcData, putSealed, removeEnrollment, removeKeys, setMemberEmail, StandbyError, type Jwk, type StandbyService,
   type StandbyStatus, type Takeover, verifyDeletionReceipt,
 } from "./standby.ts";
 
@@ -31,6 +32,8 @@ export type BackupContext = {
   token: string;
   recovery: P256Keypair;
   state: StandbyState;
+  /** The member's confirmed address, for their own sign-in at the backup home after a takeover. */
+  email?: string | null;
   /** Persists `state` (called after each step that must survive a crash). */
   save: () => Promise<void>;
 };
@@ -47,6 +50,10 @@ export function sealingKey(): { publicJwk: Jwk; privateJwk: Jwk } | null {
   const privateJwk = JSON.parse(raw) as Jwk;
   return { privateJwk, publicJwk: { kty: "EC", crv: "P-256", x: privateJwk.x, y: privateJwk.y } };
 }
+
+/** The member's chats are readable by the same backup as the profile, and by nobody else. */
+const giveChats = (ctx: BackupContext, reader: string | null, insteadOf?: string) =>
+  giveChatsTo((path, params, body) => pdsJson(path, ctx.token, params, body), ctx.did, reader, insteadOf);
 
 /** Start (or resume) the copy at `backup`. `replace` is the standby this one replaces in a switch. */
 export async function enrollBackup(ctx: BackupContext, backup: BackupHome, replace?: BackupHome): Promise<StandbyStatus> {
@@ -66,7 +73,12 @@ export async function enrollBackup(ctx: BackupContext, backup: BackupHome, repla
   const sharedAppIds = apps.filter((app) => shared.includes(app.clientId)).map((app) => app.id);
   const ours = new Set([ctx.recovery.did(), slot.rotationKey, ...Object.values(ctx.state).map((item) => item.rotationKey)]);
   slot.deadKeys ??= before.rotationKeys.filter((key) => !ours.has(key));
-  const begun = await beginEnrollment(svc, { did: ctx.did, recoveryKey: ctx.recovery.did(), deliveryKey: slot.deliveryPublic, sharedAppIds });
+  const wanted = { did: ctx.did, recoveryKey: ctx.recovery.did(), deliveryKey: slot.deliveryPublic, sharedAppIds };
+  const begun = await beginEnrollment(svc, { ...wanted, ...(ctx.email ? { memberEmail: ctx.email } : {}) }).catch((error: unknown) => {
+    // An address this standby does not take is no reason to have no backup.
+    if (ctx.email && error instanceof StandbyError && error.status === 400) return beginEnrollment(svc, wanted);
+    throw error;
+  });
   // The standby's reader identity is fixed by where it lives; never take a self-reported one into the policy.
   if (begun.standbyClientId !== `${backup.accounts}/v1/standby/client-metadata.json`)
     throw new Error(`Home ${backup.id} named an unexpected reader identity`);
@@ -78,16 +90,20 @@ export async function enrollBackup(ctx: BackupContext, backup: BackupHome, repla
   const allowed = native.allowedApps.filter((clientId) => clientId !== old?.clientId);
   if (!allowed.includes(begun.standbyClientId)) allowed.push(begun.standbyClientId);
   await setSpacePolicy(ctx.did, ctx.token, canonicalPolicy(allowed));
+  await giveChats(ctx, begun.standbyClientId);
   return await completeEnrollment(svc, ctx.did);
 }
 
-/** Stop the copy and have it deleted: the standby's key and reader access go first, then the copy, with proof. */
+/** Stop the copy and have it deleted: the standby's reader access and key go first, then the copy, with proof. */
 export async function withdrawBackup(ctx: BackupContext, backup: BackupHome): Promise<void> {
   const slot = ctx.state[backup.id];
   if (!slot) return;
   const svc = service(backup);
+  // The chats first; the standby deletes its copy only when neither Space names it any more.
+  if (slot.clientId && ctx.token) await giveChats(ctx, null, slot.clientId);
   if (slot.rotationKey) await removeKeys(ctx.did, ctx.recovery, [slot.rotationKey]);
-  if (slot.clientId) {
+  // Without a token (the account is its owner's own) their browser takes the reader off both lists.
+  if (slot.clientId && ctx.token) {
     const native = await getSpacePolicy(ctx.did, ctx.token);
     if (native.allowedApps.includes(slot.clientId))
       await setSpacePolicy(ctx.did, ctx.token, canonicalPolicy(native.allowedApps.filter((clientId) => clientId !== slot.clientId)));
@@ -112,6 +128,10 @@ export async function backupStatus(did: string, backup: BackupHome): Promise<Sta
     throw error;
   }
 }
+
+/** Only for backup-email.ts, which remembers whether the home has it. */
+export const setBackupEmail = (did: string, backup: BackupHome, email: string): Promise<StandbyStatus> =>
+  setMemberEmail(service(backup), did, email);
 
 /** The intimate settings, sealed to Cherishly's own key. The standby stores ciphertext it cannot open. */
 export async function sealIntimate(did: string, backup: BackupHome, settings: unknown): Promise<void> {

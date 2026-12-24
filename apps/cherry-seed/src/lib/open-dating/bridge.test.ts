@@ -12,7 +12,7 @@ vi.mock("@/lib/cherishly/client", () => ({
     ? { household_id: "hh1", did: "did:plc:linked" }
     : { me: { household_id: "hh1" } }, error: null }), functions: { invoke: managed } }),
 }));
-import { deletePortableProfile, householdForWrite, lightForWrite, validTiming } from "./bridge";
+import { deletePortableProfile, householdForWrite, listingForWrite, validTiming } from "./bridge";
 import type { State } from "@/protocol/types";
 import type { FinishInput, Me } from "@/lib/cherishly/api";
 
@@ -44,13 +44,13 @@ it("recreates an inactive source from entered fields rather than purged placehol
   const me = { person_id: "p1", name: "Owner", age: 35 } as Me;
   const state = { households: [{ id: "hh1", kind: "single", display_name: "Removed profile", about: "",
     people: [{ id: "p1", name: "Member", age: 0, genders: ["Another word"], joined: true }] }],
-    lights: [{ id: "li1", household_id: "hh1", status: "off", headline: "Removed profile", retired: false }] } as unknown as State;
+    listings: [{ id: "li1", household_id: "hh1", status: "off", headline: "Removed profile", retired: false }] } as unknown as State;
   const input = { household: { kind: "single", me: { genders: ["Woman"] }, partners: [], about: "A fresh start" },
-    light: { meet: ["Woman"], open_to: ["dating"], where: ["vrchat"], headline: "A fresh start" },
-    edit_light_id: "li1" } as FinishInput;
+    listing: { meet: ["Woman"], open_to: ["dating"], where: ["vrchat"], headline: "A fresh start" },
+    edit_listing_id: "li1" } as FinishInput;
   const household = householdForWrite(input, me, state);
   expect(household.people[0]?.name).toBe("Owner");
   expect(household.people[0]?.age).toBe(35);
   expect(household.about).toBe("A fresh start");
-  expect(lightForWrite(input, household, state).status).toBe("on");
+  expect(listingForWrite(input, household, state).status).toBe("on");
 });

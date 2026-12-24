@@ -370,7 +370,7 @@ test('the fixture child supplies marker-linked collector status and the standalo
       data = { access_token: 'test-token' }
     } else if (path === '/rest/v1/rpc/my_account') {
       data = { email }
-    } else if (path === '/rest/v1/lights') {
+    } else if (path === '/rest/v1/listings') {
       data = []
     } else if (path === '/functions/v1/odp-managed' && req.method === 'POST') {
       requestId = req.headers['x-cherry-seed-check-id']

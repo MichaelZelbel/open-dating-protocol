@@ -10,12 +10,12 @@ begin
   perform t.as_user(u);
   perform public.finish_wizard(jsonb_build_object('kind', 'single', 'partners', '[]'::jsonb,
     'me', jsonb_build_object('genders', array[gender])),
-    t.light(array[meet], array['dating'], array['vrchat'], name || ' in VR'));
+    t.listing(array[meet], array['dating'], array['vrchat'], name || ' in VR'));
   hh := public.my_account() ->> 'household_id';
   insert into public.odp_profile_links(household_id, did, profile_uri, listing_uri, author_user_id)
-  values (hh, did, 'at://did:plc:authorityfixture/space/com.opendatingprotocol.datingSpace/main/' ||
+  values (hh, did, 'at:space/did:plc:authorityfixture/com.opendatingprotocol.datingSpace/main/' ||
     did || '/com.opendatingprotocol.profile/self',
-    'at://did:plc:authorityfixture/space/com.opendatingprotocol.datingSpace/main/' ||
+    'at:space/did:plc:authorityfixture/com.opendatingprotocol.datingSpace/main/' ||
     did || '/com.opendatingprotocol.listing/2222222222222', u);
   insert into public.odp_member_links(person_id, household_id, member_key)
   values (t.person(u), hh, name || '-member');
@@ -29,7 +29,7 @@ select set_config('t.dan', t.tag_test_person('00000000-0000-4000-8000-0000000007
   'dan@tag.test.invalid', 'Dan', 'Man', 'Woman'), true);
 select set_config('t.annapid', t.person('00000000-0000-4000-8000-000000000701'), true);
 select set_config('t.danpid', t.person('00000000-0000-4000-8000-000000000702'), true);
-select set_config('t.annalight', (select id from public.lights where household_id = current_setting('t.anna')), true);
+select set_config('t.annalight', (select id from public.listings where household_id = current_setting('t.anna')), true);
 update public.people set interests = array[' hIKing ', 'Chess', 'Model Railways', 'model railways', 'Dominant']
 where id = current_setting('t.annapid');
 select t.ok((select tags = array['hiking', 'chess'] and interests = array['Model Railways', 'Dominant']
@@ -41,7 +41,7 @@ select t.ok(not exists (select 1 from private.person_intimate_tags),
 select t.as_user('00000000-0000-4000-8000-000000000701');
 set local role authenticated;
 select set_config('t.akey', public.rotate_assistant_key(), true);
-select public.set_mandate('{"browse":true,"post_lights":true}');
+select public.set_mandate('{"browse":true,"post_listings":true}');
 select t.refused($$ select public.prepare_assistant_tag_write(current_setting('t.akey'), null, '[]') $$,
   'permission denied', 'only the Edge service prepares a canonical edit');
 reset role;
@@ -68,3 +68,4 @@ select t.refused($$ select public.prepare_assistant_tag_write(current_setting('t
   jsonb_build_array(jsonb_build_object('person_id', current_setting('t.annapid'), 'interests',
     array['a1','a2','a3','a4','a5','a6','a7','a8','a9','a10']))) $$,
   'bad_tags', 'own words count against the same interest cap as listed ordinary tags');
+

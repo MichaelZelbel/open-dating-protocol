@@ -30,10 +30,11 @@ const env = (name) => process.env[name] || assert.fail(`${name} is not set`)
 const slug = env('CS_SLUG')
 const appId = env('CS_APP_ID')
 const homePort = Number(env('CS_HOME_PORT'))
-const pdsHost = `pds.${slug}.localhost:${homePort}`
+// The kept chat lab (demo/chats-run.sh --keep) names the home by the lab's own https names, with no port.
+const pdsHost = process.env.CS_PDS_HOST || `pds.${slug}.localhost:${homePort}`
 const handleDomain = `pds.${slug}.odp.test`
 const pds = `https://${pdsHost}`
-const accounts = `https://accounts.${slug}.localhost:${homePort}`
+const accounts = `https://${process.env.CS_ACCOUNTS_HOST || `accounts.${slug}.localhost:${homePort}`}`
 const dataDir = '/home-data'
 const ADMISSION_PORT = 31401
 const PDS_LOOPBACK_PORT = 31411
@@ -87,24 +88,21 @@ async function listen(server, port, host) {
   listeners.push(server)
   await new Promise((resolve, reject) => server.once('error', reject).listen(port, host, resolve))
 }
-async function forward(request, response, target, port) {
-  try {
-    const headers = new Headers(request.headers)
-    for (const name of ['host', 'connection', 'transfer-encoding', 'content-length', 'accept-encoding']) headers.delete(name)
-    const parts = []
-    if (!['GET', 'HEAD'].includes(request.method)) for await (const part of request) parts.push(part)
-    const upstream = await fetch(`http://${target}:${port}${request.url}`, {
-      method: request.method, headers, body: parts.length ? Buffer.concat(parts) : undefined, redirect: 'manual',
-      signal: AbortSignal.timeout(20_000),
-    })
-    const outputHeaders = new Headers(upstream.headers)
-    for (const name of ['connection', 'transfer-encoding', 'content-length', 'content-encoding']) outputHeaders.delete(name)
-    response.writeHead(upstream.status, Object.fromEntries(outputHeaders))
-    response.end(Buffer.from(await upstream.arrayBuffer()))
-  } catch (error) {
+// Passes a request on as it came, header for header: the home's sign-in page checks the browser's own "sec-fetch-*" headers and sets
+// several cookies, which a forwarder built on fetch() would change (it makes "sec-fetch-mode" cors and merges the cookies).
+function forward(request, response, target, port) {
+  const headers = { ...request.headers, host: `${target}:${port}` }
+  delete headers.connection
+  const upstream = http.request({ hostname: target, port, path: request.url, method: request.method, headers, timeout: 20_000 }, (answer) => {
+    response.writeHead(answer.statusCode, answer.headers)
+    answer.pipe(response)
+  })
+  upstream.on('timeout', () => upstream.destroy(new Error('no answer in time')))
+  upstream.on('error', (error) => {
     if (!response.headersSent) response.writeHead(502, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ error: 'HomeProxyError', message: error.cause?.message ?? error.message }))
-  }
+    response.end(JSON.stringify({ error: 'HomeProxyError', message: error.message }))
+  })
+  request.pipe(upstream)
 }
 
 async function startRouting() {
@@ -199,6 +197,8 @@ async function startAuthority() {
       ODP_ADMISSION_DB: path.join(dataDir, 'admission.sqlite'),
       ODP_ALLOW_LOCAL_PLC: 'true',
       ODP_PLC_URL: `http://127.0.0.1:${PLC_LOOPBACK_PORT}`,
+      // the lab's writer has no public address: the service reads its records from the loopback door
+      ODP_LAB_WRITER_PDS_URL: `http://127.0.0.1:${PDS_LOOPBACK_PORT}`,
       ODP_APP_ID: appId,
       ODP_APP_NAME: env('CS_NAME'),
       ...(partnersFile ? { ODP_PARTNERS_FILE: partnersFile } : {

@@ -1,8 +1,8 @@
-import { Link } from "@tanstack/react-router";
 import { Heart } from "lucide-react";
 import { useState } from "react";
 
 import { settings } from "@/config/settings";
+import { CreateProfileLink } from "./CreateProfileLink";
 
 // Ported from the original Cherishly front page: hearts float up behind a glassy panel, and one of
 // the preset's figures (five for Cherry and Leo) stands on top of it, picked at random for each visit.
@@ -72,9 +72,7 @@ export function Hero() {
             meet people who want the same kind of together as you.
           </p>
           <div className="pl-hero-cta">
-            <Link to="/profile/new" className="pl-btn pl-btn-primary pl-btn-xl">
-              Create your profile
-            </Link>
+            <CreateProfileLink className="pl-btn pl-btn-primary pl-btn-xl" />
           </div>
         </div>
       </div>

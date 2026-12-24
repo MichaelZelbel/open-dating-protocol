@@ -1,5 +1,5 @@
 // Stand-in for Cherishly's example content: Cherry Seed ships no example profiles. The exports
-// below keep every importer compiling and give an empty street.
+// below keep every importer compiling and give an empty browse.
 import type { State } from "./types";
 
 export const DEMO_HOUSEHOLD_ID = "hh_demo";
@@ -9,8 +9,8 @@ export function createDemoState(_now: Date): State {
   return {
     version: 2,
     households: [],
-    lights: [],
-    knocks: [],
+    listings: [],
+    likes: [],
     mandates: [],
     activity: [],
     script: {},
@@ -19,6 +19,6 @@ export function createDemoState(_now: Date): State {
   };
 }
 
-export function createStreetState(now: Date): State {
+export function createBrowseState(now: Date): State {
   return createDemoState(now);
 }

@@ -1,0 +1,7 @@
+{
+  "supabase/functions/odp-bind/index.ts": {
+    "prefer-const": {
+      "count": 1
+    }
+  }
+}

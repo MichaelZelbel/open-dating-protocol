@@ -16,7 +16,7 @@ describe("portable profile export", () => {
       picture: ref("legacy-cid", "image/webp"),
     };
     const space = {
-      config: { spaceUri: "at://did:plc:authority/space/com.opendatingprotocol.datingSpace/main" },
+      config: { spaceUri: "at:space/did:plc:authority/com.opendatingprotocol.datingSpace/main" },
       getProfile: async () => profile,
       listRecords: async () => [{ rkey: "2222222222222", value: { extension: ref("extra-cid", "image/jpeg") } }],
       getBlob: async () => new Blob(["data"]),

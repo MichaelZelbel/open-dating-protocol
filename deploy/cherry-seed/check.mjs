@@ -108,9 +108,9 @@ async function signUpAndIn(person) {
 async function makeProfile(person) {
   await rpc('finish_wizard', person.token, {
     p_household: { kind: 'single', me: { genders: [person.gender] }, partners: [] },
-    p_light: { meet: [person.seeks], open_to: ['dating'], where: ['vrchat'], headline: person.headline },
+    p_listing: { meet: [person.seeks], open_to: ['dating'], where: ['vrchat'], headline: person.headline },
   })
-  const [light] = await api(`/rest/v1/lights?select=id,headline&headline=eq.${encodeURIComponent(person.headline)}`, { token: person.token, method: 'GET' })
+  const [light] = await api(`/rest/v1/listings?select=id,headline&headline=eq.${encodeURIComponent(person.headline)}`, { token: person.token, method: 'GET' })
   person.lightId = light?.id
   return light?.headline === person.headline ? undefined : 'the profile was not read back'
 }
@@ -130,11 +130,11 @@ async function profileOnHome(person) {
   return JSON.parse(out).displayName === person.headline ? undefined : 'the profile read back from the home is not the one written'
 }
 async function browseLikeMatchChat() {
-  const found = await api(`/rest/v1/lights?select=id&headline=eq.${encodeURIComponent(first.headline)}`, { token: second.token, method: 'GET' })
+  const found = await api(`/rest/v1/listings?select=id&headline=eq.${encodeURIComponent(first.headline)}`, { token: second.token, method: 'GET' })
   if (found.length !== 1) return 'the second account does not find the first in Browse'
-  const knock = await rpc('send_knock', second.token, { p_light_id: first.lightId, p_reason: 'Hello from the check, shall we talk?' })
-  const answered = await rpc('answer_knock', first.token, { p_knock_id: knock.id, p_answer: 'yes' })
-  if (answered?.status !== 'door_open' && !(await rpc('list_conversations', first.token)).length) return 'liking back did not open a chat'
+  const knock = await rpc('send_like', second.token, { p_listing_id: first.lightId, p_reason: 'Hello from the check, shall we talk?' })
+  const answered = await rpc('answer_like', first.token, { p_like_id: knock.id, p_answer: 'yes' })
+  if (answered?.status !== 'matched' && !(await rpc('list_conversations', first.token)).length) return 'liking back did not open a chat'
   const [conversation] = await rpc('list_conversations', first.token)
   await rpc('send_message', first.token, { p_conversation_id: conversation.id, p_text: `Hi, this is ${marker}` })
   const read = await rpc('read_messages', second.token, { p_conversation_id: conversation.id })

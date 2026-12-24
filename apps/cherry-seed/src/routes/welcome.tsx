@@ -2,15 +2,19 @@ import { appName } from "@/config/settings";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useId, useState } from "react";
 import { CONSENT_TEXT, TermsLine, detailsProblem } from "@/components/AccountForms";
+import {
+  AdultsOnly,
+  BirthDateFields,
+  NO_BIRTH_DATE,
+  type BirthDateValue,
+} from "@/components/BirthDateFields";
+import { minorRemembered, readBirthDate, rememberMinor } from "@/lib/birth-date";
 import { finishSignUp, signOut } from "@/lib/cherishly/api";
+import { safeNext } from "@/lib/auth-next";
+import { ACCOUNT_PAGE } from "@/lib/open-dating/account-return";
 import { useDemo, useRequireSignIn } from "@/state/demo";
 
 type Search = { next?: string };
-
-// Only paths on this site are followed after finishing.
-function safeNext(next: string | undefined): string {
-  return next && next.startsWith("/") && !next.startsWith("//") ? next : "/browse";
-}
 
 export const Route = createFileRoute("/welcome")({
   validateSearch: (s: Record<string, unknown>): Search => ({
@@ -31,28 +35,55 @@ function Welcome() {
   const id = useId();
   const [name, setName] = useState("");
   const [nameTouched, setNameTouched] = useState(false);
-  const [age, setAge] = useState("");
+  const [dob, setDob] = useState<BirthDateValue>(NO_BIRTH_DATE);
   const [consent, setConsent] = useState(false);
+  // a date under 18 was given in this browser lately
+  const [minor, setMinor] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const target = safeNext(next);
+  const target = safeNext(next) ?? "/browse";
+  // They are bringing a dating account they already have: the profile is not begun here.
+  const bringsAccount = next === ACCOUNT_PAGE;
   // A provider hands over a full name; the form asks for the first name.
   const firstName = me?.name.trim().split(/\s+/)[0] ?? "";
 
   useEffect(() => {
     if (me?.finished) void navigate({ href: target, replace: true });
   }, [me?.finished, navigate, target]);
+  useEffect(() => setMinor(minorRemembered()), []);
+
+  const leave = async () => {
+    await signOut();
+    await reload();
+    void navigate({ to: "/" });
+  };
 
   if (!signedIn || !me || me.finished) return <main id="main" className="pl-page" />;
+  if (minor)
+    return (
+      <main id="main" className="pl-page pl-signin">
+        <AdultsOnly />
+        <p className="pl-fine">
+          <button type="button" className="pl-linkbtn" onClick={() => void leave()}>
+            Sign out
+          </button>
+        </p>
+      </main>
+    );
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
-    const data = { name: nameTouched ? name : firstName, age: Number(age), consent };
-    const problem = detailsProblem(data);
-    if (problem) return setError(problem);
+    const birth = readBirthDate(dob.day, dob.month, dob.year);
+    if (!birth.ok && birth.minor) {
+      rememberMinor();
+      return setMinor(true);
+    }
+    const chosen = nameTouched ? name : firstName;
+    const problem = detailsProblem({ name: chosen, birth, consent });
+    if (problem || !birth.ok) return setError(problem ?? "");
     setBusy(true);
-    const res = await finishSignUp(data);
+    const res = await finishSignUp({ name: chosen, birth_date: birth.iso, consent });
     if (!res.ok) {
       setBusy(false);
       return setError(res.error);
@@ -61,48 +92,35 @@ function Welcome() {
     setBusy(false);
   };
 
-  const leave = async () => {
-    await signOut();
-    await reload();
-    void navigate({ to: "/" });
-  };
-
   return (
     <main id="main" className="pl-page pl-signin">
       <header className="pl-pagehead">
         <h1>One last step</h1>
         <p>
-          You are signed in as <strong>{me.email}</strong>. Tell us a little, and your profile can
-          begin.
+          {me.email ? (
+            <>
+              You are signed in as <strong>{me.email}</strong>.{" "}
+            </>
+          ) : null}
+          {bringsAccount
+            ? `We ask for your first name and your date of birth because only adults may use ${appName()}, and we need to know what to call you.`
+            : "Tell us a little, and your profile can begin."}
         </p>
       </header>
       <form className="pl-form pl-account-form" onSubmit={submit} noValidate>
-        <div className="pl-inline-fields">
-          <div>
-            <label htmlFor={`${id}-name`}>First name</label>
-            <input
-              id={`${id}-name`}
-              autoComplete="given-name"
-              value={nameTouched ? name : firstName}
-              onChange={(e) => {
-                setNameTouched(true);
-                setName(e.target.value);
-              }}
-            />
-          </div>
-          <div>
-            <label htmlFor={`${id}-age`}>Your age (18 or older)</label>
-            <input
-              id={`${id}-age`}
-              type="number"
-              inputMode="numeric"
-              min={18}
-              max={120}
-              value={age}
-              onChange={(e) => setAge(e.target.value)}
-            />
-          </div>
+        <div>
+          <label htmlFor={`${id}-name`}>First name</label>
+          <input
+            id={`${id}-name`}
+            autoComplete="given-name"
+            value={nameTouched ? name : firstName}
+            onChange={(e) => {
+              setNameTouched(true);
+              setName(e.target.value);
+            }}
+          />
         </div>
+        <BirthDateFields value={dob} onChange={setDob} />
         <label className="pl-check pl-check-top">
           <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
           <span>{CONSENT_TEXT}</span>

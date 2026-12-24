@@ -2,8 +2,8 @@ import type { SVGProps } from "react";
 
 import { settings } from "@/config/settings";
 
-// The product's mark (Cherishly's, by default): a flame inside a heart. The flame is the light you turn on; `lit={false}`
-// shows it switched off (greyed), for a light that is off or a page that found nothing.
+// The product's mark (Cherishly's, by default): a flame inside a heart. The flame is the listing you turn on; `lit={false}`
+// shows it switched off (greyed), for a listing that is off or a page that found nothing.
 export function HeartMark({
   lit = true,
   size = 28,
@@ -148,7 +148,7 @@ export function MenuIcon({ size = 20 }: { size?: number }) {
 export function TabIcon({
   name,
 }: {
-  name: "street" | "knocks" | "chats" | "home" | "protocol" | "light";
+  name: "browse" | "likes" | "chats" | "home" | "protocol" | "listing";
 }) {
   const common = {
     fill: "none",
@@ -159,12 +159,12 @@ export function TabIcon({
   } as const;
   return (
     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false">
-      {name === "street" ? (
+      {name === "browse" ? (
         <>
           <path d="M3 21h18M5 21V10l5-4 5 4v11M15 21v-8h4v8" {...common} />
           <path d="M8 13h4M8 17h4" {...common} />
         </>
-      ) : name === "knocks" ? (
+      ) : name === "likes" ? (
         <>
           <rect x="5" y="3" width="14" height="18" rx="2" {...common} />
           <circle cx="15.5" cy="12" r="1" fill="currentColor" />
@@ -177,7 +177,7 @@ export function TabIcon({
         />
       ) : name === "home" ? (
         <path d="M4 11l8-7 8 7M6 10v10h12V10M10 20v-6h4v6" {...common} />
-      ) : name === "light" ? (
+      ) : name === "listing" ? (
         <path
           d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2zM12 16.5c-1.6 0-2.6-1.1-2.6-2.5 0-1.6 1.4-2.4 1.6-4 1.6 1 3.6 2.4 3.6 4 0 1.4-1 2.5-2.6 2.5z"
           {...common}

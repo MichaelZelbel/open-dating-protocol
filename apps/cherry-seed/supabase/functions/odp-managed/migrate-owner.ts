@@ -1,6 +1,6 @@
 import { type SupabaseClient } from "@supabase/supabase-js";
 import { createSpaceSigHeaders } from "@atproto/space";
-import {
+import { matchesListingTarget,
   currentHome, ensureOwnerSpace, LISTING_COLLECTION, ownerSpaceGrant, ownerSpaceUri, pdsJson,
   PROFILE_COLLECTION, SpaceRequestError, type Value,
 } from "../_shared/owner-spaces.ts";
@@ -9,8 +9,10 @@ export type OwnerLink = {
   household_id: string; did: string; profile_uri: string; listing_uri: string;
   author_user_id: string; space_uri: string | null;
   legacy_profile_uri: string | null; legacy_listing_uri: string | null;
+  /** Taken off this app, and since when. */
+  active?: boolean; last_seen_at?: string;
 };
-export const LINK_COLUMNS = "household_id,did,profile_uri,listing_uri,author_user_id,space_uri,legacy_profile_uri,legacy_listing_uri";
+export const LINK_COLUMNS = "household_id,did,profile_uri,listing_uri,author_user_id,space_uri,legacy_profile_uri,legacy_listing_uri,active,last_seen_at";
 
 function recordArgs(did: string, space: string, collection: string, rkey: string) {
   return { space, repo: did, collection, rkey };
@@ -58,7 +60,7 @@ export async function removeOwnedProfileSource(did: string, token: string): Prom
     for (const item of listed.records as { rkey?: unknown; value?: Value }[]) {
       if (typeof item.rkey === "string" && /^[234567abcdefghijklmnopqrstuvwxyz]{13}$/.test(item.rkey) &&
           item.value?.$type === LISTING_COLLECTION && item.value.createdBy === "https://cherishly.love" &&
-          item.value.profile === profileUri) remove.push(item.rkey);
+          matchesListingTarget(item.value.profile, profileUri)) remove.push(item.rkey);
     }
     if (remove.length > 1000) throw new Error("Too many listings to remove safely");
     const next = typeof listed.cursor === "string" ? listed.cursor : undefined;
@@ -169,7 +171,7 @@ export async function moveExistingOwner(
         ownRecord(did, currentHome().sharedSpace, LISTING_COLLECTION, previousKey, token),
       ]);
       if (profile?.$type !== PROFILE_COLLECTION || !Array.isArray(profile.people) ||
-          listing?.$type !== LISTING_COLLECTION || listing.profile !== previousProfile ||
+          listing?.$type !== LISTING_COLLECTION || !matchesListingTarget(listing.profile, previousProfile) ||
           listing.createdBy !== "https://cherishly.love") throw new Error("The original profile and listing could not be confirmed");
       const nextListing = { ...listing, profile: `${space}/${did}/${PROFILE_COLLECTION}/self` };
       // Record content-addressed blob references at the same PDS, then verify access from the

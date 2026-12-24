@@ -1,5 +1,7 @@
 import { DEFAULT_PRESET_ID, PRESETS } from "./presets";
 import { LOOK_VARS, type Picture, type Preset } from "./preset";
+import { configuredSpaceUri } from "../lib/space-address";
+import { BRAND } from "../lib/brand-defaults";
 
 type Env = Record<string, string | undefined>;
 
@@ -44,6 +46,12 @@ export type Settings = {
   backendKey: string;
   /** Cloudflare Turnstile site key (public by design). "" turns the robot check off. */
   turnstileSiteKey: string;
+  /**
+   * The address of the primary home and the shared Space it keeps, as the browser needs them to start a
+   * sign-in. Public values only (never the rest of `ODP_HOMES`, which holds keys). "" when not set.
+   */
+  pdsUrl: string;
+  spaceUri: string;
   /** The "Continue with ..." buttons on the sign-in page, in order. Empty shows none. */
   signInProviders: SignInProvider[];
   /** The environment settings the backend still needs, empty when it is complete. */
@@ -55,6 +63,53 @@ const NAME_MAX = 80;
 
 function text(value: string | undefined, max = 200): string {
   return (value ?? "").trim().slice(0, max);
+}
+
+const PUBLIC_HOME_ID = "open-dating";
+
+/** A plain https address (no path, login or query), as its origin; "" for anything else. */
+function httpsOrigin(value: unknown): string {
+  if (typeof value !== "string") return "";
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === "https:" && url.pathname === "/" && !url.username && !url.password && !url.search && !url.hash
+      ? url.origin
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The primary home's address and shared Space, read out of `ODP_HOMES` (the same setting the server
+ * uses) with the brand's own values where the setting names none. Only these two fields are taken:
+ * the rest of that setting holds keys. A setting that cannot be read gives "" and never an error.
+ */
+export function primaryHome(env: Env): { pdsUrl: string; spaceUri: string } {
+  let homes: { id?: unknown; pdsUrl?: unknown; spaceUri?: unknown }[] = [];
+  let primary: unknown;
+  const raw = text(env["ODP_HOMES"], 100_000);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as { primary?: unknown; homes?: unknown };
+      if (Array.isArray(parsed.homes)) homes = parsed.homes.filter((h) => typeof h === "object" && h !== null);
+      primary = parsed.primary;
+    } catch {
+      // not readable: the brand's values below, or nothing
+    }
+  }
+  const id = typeof primary === "string" ? primary : BRAND.pdsUrl || !homes.length ? PUBLIC_HOME_ID : homes[0]?.id;
+  const home = homes.find((candidate) => candidate.id === id);
+  const isPublic = id === PUBLIC_HOME_ID;
+  let spaceUri = "";
+  try {
+    if (typeof home?.spaceUri === "string") spaceUri = configuredSpaceUri(home.spaceUri);
+    else if (isPublic && BRAND.spaceUri) spaceUri = BRAND.spaceUri;
+  } catch {
+    spaceUri = "";
+  }
+  const pdsUrl = httpsOrigin(home?.pdsUrl) || (isPublic ? httpsOrigin(BRAND.pdsUrl) : "");
+  return { pdsUrl, spaceUri };
 }
 
 /**
@@ -121,6 +176,7 @@ export function resolveSettings(
     backendUrl,
     backendKey,
     turnstileSiteKey,
+    ...primaryHome(env),
     signInProviders,
     missing: [
       ...(backendUrl ? [] : ["APP_SUPABASE_URL"]),

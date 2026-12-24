@@ -1,5 +1,5 @@
 import { assertEquals, assertThrows } from "jsr:@std/assert";
-import { appId, setting, settingOrBrand, webhookToken } from "./settings.ts";
+import { appId, appName, setting, settingOrBrand, webhookToken } from "./settings.ts";
 
 function withEnv(values: Record<string, string | undefined>, run: () => void) {
   const before = Object.fromEntries(Object.keys(values).map((key) => [key, Deno.env.get(key)]));
@@ -23,6 +23,13 @@ Deno.test("a missing setting with no brand value names the setting", () => {
     assertEquals(settingOrBrand("ODP_APP_ID", "fallback"), "fallback");
   });
   withEnv({ ODP_APP_ID: "city-walks" }, () => assertEquals(appId({ appId: "cherishly" }), "city-walks"));
+});
+
+Deno.test("the app's name is the setting, then the brand's, and never missing", () => {
+  withEnv({ ODP_APP_NAME: undefined }, () => {
+    assertEquals([appName({ appName: "Cherishly" }), appName({})], ["Cherishly", "this app"]);
+  });
+  withEnv({ ODP_APP_NAME: "City Walks" }, () => assertEquals(appName({ appName: "Cherishly" }), "City Walks"));
 });
 
 Deno.test("an app id is a lowercase word", () => {

@@ -4,7 +4,7 @@ import { homeById, homeConfig, publicHome } from "./homes.ts";
 const jwk = { kty: "EC", crv: "P-256", x: "x", y: "y", d: "d", kid: "cherishly-home" };
 const cherishly = { id: "cherishly", name: "Cherishly's own home", pdsUrl: "https://pds.cherishly.date",
   handleDomain: "pds.cherishly.date", backup: false, accountsUrl: "https://accounts.cherishly.date",
-  spaceUri: "at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/space/com.opendatingprotocol.datingSpace/main", appJwk: jwk };
+  spaceUri: "at:space/did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/com.opendatingprotocol.datingSpace/main", appJwk: jwk };
 
 Deno.test("without configuration the public home is the primary and there is no backup", () => {
   const config = homeConfig("");
@@ -30,6 +30,20 @@ Deno.test("a home carries every address the server needs, none borrowed from the
   assertEquals(home.endpoints.clientId, "https://accounts.cherishly.date/v1/apps/cherishly/client-metadata.json");
   assertEquals(home.endpoints.sharedSpace, cherishly.spaceUri);
   assertEquals(home.endpoints.appJwk?.kid, "cherishly-home");
+});
+
+Deno.test("an alpha admission address resolves to the same beta Space", () => {
+  const spaceUri = ["at:", "", "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa", "space", "com.opendatingprotocol.datingSpace", "main"].join("/");
+  const config = homeConfig(JSON.stringify({ primary: "cherishly", homes: [{ ...cherishly, spaceUri }] }));
+  assertEquals(config.primary.endpoints.sharedSpace, cherishly.spaceUri);
+});
+
+Deno.test("admission rejects malformed beta keys", () => {
+  for (const skey of [".", "..", "key ", "key\n", "key?query", "x".repeat(513)]) {
+    const spaceUri = cherishly.spaceUri.replace(/main$/, skey);
+    assertThrows(() => homeConfig(JSON.stringify({ primary: "cherishly", homes: [{ ...cherishly, spaceUri }] })),
+      Error, "admission Space");
+  }
 });
 
 Deno.test("a backup on the primary home itself is never assigned", () => {

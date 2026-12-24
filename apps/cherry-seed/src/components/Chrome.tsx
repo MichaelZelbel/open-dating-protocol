@@ -9,24 +9,35 @@ import {
   saveConsent,
   type Consent,
 } from "@/lib/consent";
+import { NoProfile } from "@/extensions/slots";
 import { signOut } from "@/lib/cherishly/api";
-import { footerLinks, isQuietPath, navLinks } from "@/extensions/registry";
+import {
+  createProfileReplacement,
+  footerLinks,
+  isQuietPath,
+  menuItems,
+  navLinks,
+  siteOf,
+} from "@/extensions/registry";
 import { householdOfPerson, profileOf } from "@/protocol/ops";
 import { useDemo, useFinishSignUp, type Me } from "@/state/demo";
 import type { State } from "@/protocol/types";
 import { HeartMark, MenuIcon, TabIcon } from "./icons";
+import { bringingAccount } from "@/lib/open-dating/account-return";
+import { AllowAgainNotice } from "./OwnAccount";
+import { ToastLine } from "./ToastLine";
 
-// Knocks on the viewer's household that wait for its answer.
+// Likes on the viewer's household that wait for its answer.
 export function unansweredCount(state: State | null, personId: string | undefined): number {
   const h = state ? householdOfPerson(state, personId) : null;
   if (!state || !h) return 0;
-  return state.knocks.filter((k) => k.status === "waiting" && k.to_household_id === h.id).length;
+  return state.likes.filter((k) => k.status === "waiting" && k.to_household_id === h.id).length;
 }
 
 const NAV = [
-  { to: "/browse", label: "Browse", tab: "Browse", icon: "street" },
-  { to: "/profile/new", label: "Create your profile", tab: "Profile", icon: "light" },
-  { to: "/likes", label: "Likes", tab: "Likes", icon: "knocks" },
+  { to: "/browse", label: "Browse", tab: "Browse", icon: "browse" },
+  { to: "/profile/new", label: "Create your profile", tab: "Profile", icon: "listing" },
+  { to: "/likes", label: "Likes", tab: "Likes", icon: "likes" },
   { to: "/chats", label: "Chats", tab: "Chats", icon: "chats" },
   { to: "/account", label: "Account", tab: "Account", icon: "home" },
 ] as const;
@@ -102,7 +113,7 @@ function NavCount({ to }: { to: string }) {
 }
 
 function AppMenu() {
-  const { me, reload, notify } = useDemo();
+  const { me, ready, reload, notify } = useDemo();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -184,12 +195,17 @@ function AppMenu() {
                 role="menuitem"
                 onClick={() => {
                   setOpen(false);
-                  void navigate({ to: n.to });
+                  // a visitor known not to be signed in goes to the other address of the site
+                  if (!me && ready && n.away?.when()) window.location.assign(n.away.href());
+                  else void navigate({ to: n.to });
                 }}
               >
                 {n.label}
               </button>
             ))}
+          {menuItems().map((Item, i) => (
+            <Item key={i} close={() => setOpen(false)} />
+          ))}
           <button
             type="button"
             role="menuitem"
@@ -224,6 +240,7 @@ function MeLink() {
   // Some pages (the Together Test) load nothing about the visitor, so "ready" never comes there: offer
   // Sign in at once, so someone who has finished the test can make a profile.
   const quiet = useRouterState({ select: (s) => isQuietPath(s.location.pathname) });
+  const bringing = useRouterState({ select: (s) => bringingAccount(s.location.pathname, s.location.search) });
   if (!ready && !quiet) return <span className="pl-account-slot" aria-hidden="true" />;
   if (!me) {
     return (
@@ -232,10 +249,9 @@ function MeLink() {
       </Link>
     );
   }
-  const label = hasProfile ? "My profile" : "Create your profile";
-  return (
+  const draw = ({ label, to }: { label: string; to: string }) => (
     <Link
-      to={hasProfile ? "/profile" : "/profile/new"}
+      to={to}
       className="pl-me"
       activeProps={{ "aria-current": "page" }}
       aria-label={`${label}, signed in as ${me.name}`}
@@ -247,15 +263,39 @@ function MeLink() {
       </span>
     </Link>
   );
+  if (hasProfile) return draw({ label: "My profile", to: "/profile" });
+  // Somebody bringing an account has not come to make a profile: only who they are is shown.
+  if (bringing)
+    return (
+      <span className="pl-me" aria-label={`Signed in as ${me.name}`}>
+        <MeAvatar name={me.name} picture={household?.picture ?? ""} />
+        <span className="pl-me-text" aria-hidden="true">
+          <span className="pl-me-name">{me.name}</span>
+        </span>
+      </span>
+    );
+  return (
+    <NoProfile where="me-link" meLink={draw}>
+      {draw({ label: "Create your profile", to: "/profile/new" })}
+    </NoProfile>
+  );
 }
 
 // Signed in, the profile and the account sit on the right (the profile link, and "Your account" in
 // the menu); signed out, the main links offer to create a profile and whatever the extensions add.
 export function Header() {
-  const { me } = useDemo();
+  const { me, ready } = useDemo();
+  const bringing = useRouterState({ select: (s) => bringingAccount(s.location.pathname, s.location.search) });
   const links = NAV.filter((n) =>
-    me ? n.to !== "/profile/new" && n.to !== "/account" : n.to === "/profile/new",
-  );
+    me ? n.to !== "/profile/new" && n.to !== "/account" : n.to === "/profile/new" && !bringing,
+  ).map((n) => {
+    const join = !me && n.to === "/profile/new" ? createProfileReplacement() : undefined;
+    return {
+      to: join?.to ?? n.to,
+      label: join?.label ?? n.label,
+      primary: n.to === "/profile/new",
+    };
+  });
   return (
     <header className="pl-bar">
       <div className="pl-bar-in">
@@ -266,7 +306,7 @@ export function Header() {
               key={n.to}
               to={n.to}
               activeProps={{ "aria-current": "page" }}
-              className={n.to === "/profile/new" ? "pl-nav-light" : undefined}
+              className={n.primary ? "pl-nav-listing" : undefined}
             >
               {n.label}
               <NavCount to={n.to} />
@@ -275,11 +315,15 @@ export function Header() {
           {!me
             ? navLinks()
                 .filter((n) => n.inBarSignedOut)
-                .map((n) => (
-                  <Link key={n.to} to={n.to} activeProps={{ "aria-current": "page" }}>
-                    {n.label}
-                  </Link>
-                ))
+                .map((n) =>
+                  ready && n.away?.when() ? (
+                    <n.away.Link key={n.to}>{n.label}</n.away.Link>
+                  ) : (
+                    <Link key={n.to} to={n.to} activeProps={{ "aria-current": "page" }}>
+                      {n.label}
+                    </Link>
+                  ),
+                )
             : null}
         </nav>
         <div className="pl-bar-actions">
@@ -303,8 +347,9 @@ export function TabBar() {
         const count = countFor(n.to, state, me);
         const what = COUNT_WORD[n.to] ?? "";
         const profileTab = n.to === "/profile/new";
-        const to = profileTab && hasProfile ? "/profile" : n.to;
-        const label = profileTab && hasProfile ? "My profile" : n.label;
+        const join = profileTab && !me ? createProfileReplacement() : undefined;
+        const to = join?.to ?? (profileTab && hasProfile ? "/profile" : n.to);
+        const label = join?.label ?? (profileTab && hasProfile ? "My profile" : n.label);
         return (
           <Link
             key={n.to}
@@ -317,7 +362,7 @@ export function TabBar() {
             ) : (
               <TabIcon name={n.icon} />
             )}
-            <span className="pl-tab-label" data-label={n.tab} aria-hidden="true" />
+            <span className="pl-tab-label" data-label={join?.tab ?? n.tab} aria-hidden="true" />
             {count ? <span className="pl-count" data-n={count} aria-hidden="true" /> : null}
           </Link>
         );
@@ -360,12 +405,12 @@ export function Footer() {
 export function ConsentBanner() {
   const [open, setOpen] = useState(false);
   const firstChoice = useRef<HTMLButtonElement>(null);
+  const bannerRef = useRef<HTMLDivElement>(null);
   const reopenRequested = useRef(false);
   useEffect(() => {
     if (!readConsent()) setOpen(true);
     const reopen = () => {
       if (firstChoice.current) {
-        firstChoice.current.scrollIntoView({ block: "center" });
         firstChoice.current.focus({ preventScroll: true });
       } else {
         reopenRequested.current = true;
@@ -386,8 +431,27 @@ export function ConsentBanner() {
   useEffect(() => {
     if (!open || !reopenRequested.current) return;
     reopenRequested.current = false;
-    firstChoice.current?.scrollIntoView({ block: "center" });
     firstChoice.current?.focus({ preventScroll: true });
+  }, [open]);
+  // the banner is fixed to the bottom: tell the page how tall it is, so the end of the page stays reachable
+  useEffect(() => {
+    const el = bannerRef.current;
+    const root = document.documentElement;
+    if (!open || !el) return;
+    const measure = () => {
+      // the banner's height plus the gap beneath it, so the page ends just above it
+      root.style.setProperty(
+        "--consent-h",
+        `${Math.ceil(el.getBoundingClientRect().height) + 24}px`,
+      );
+    };
+    measure();
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    ro?.observe(el);
+    return () => {
+      ro?.disconnect();
+      root.style.removeProperty("--consent-h");
+    };
   }, [open]);
   if (!open) return null;
   const choose = (c: Consent) => {
@@ -395,11 +459,18 @@ export function ConsentBanner() {
     setOpen(false);
   };
   return (
-    <div className="pl-consent" role="dialog" aria-live="polite" aria-label="Cookie choice">
+    <div
+      ref={bannerRef}
+      className="pl-consent"
+      role="dialog"
+      aria-live="polite"
+      aria-label="Cookie choice"
+    >
       <div className="pl-consent-text">
         <p>
           A few cookies keep this site running. With &ldquo;Accept all&rdquo; we also count your
-          visits. Nothing is sold. <a href="/cookies">Details</a>
+          visits and remember whose link brought you here. Nothing is sold.{" "}
+          <a href="/cookies">Details</a>
         </p>
       </div>
       <div className="pl-consent-actions">
@@ -436,6 +507,8 @@ export function Shell({ children }: { children: ReactNode }) {
   useFinishSignUp();
   const tabs =
     Boolean(me) && (path === "/" || TAB_ROUTES.some((p) => path === p || path.startsWith(`${p}/`)));
+  // a second site's pages carry both bars; the document's mark shows one (Extension.site)
+  const site = siteOf(path);
   return (
     <div
       className="pl-app"
@@ -445,10 +518,34 @@ export function Shell({ children }: { children: ReactNode }) {
       <a href="#main" className="pl-skip">
         Skip to content
       </a>
-      <Header />
+      {site ? (
+        <>
+          <div className="pl-site-app">
+            <Header />
+          </div>
+          <div className="pl-site-own">
+            <site.Header />
+          </div>
+        </>
+      ) : (
+        <Header />
+      )}
+      <ToastLine />
       <ConsentBanner />
+      <AllowAgainNotice />
       {children}
-      <Footer />
+      {site ? (
+        <>
+          <div className="pl-site-app">
+            <Footer />
+          </div>
+          <div className="pl-site-own">
+            <site.Footer />
+          </div>
+        </>
+      ) : (
+        <Footer />
+      )}
       {tabs ? <TabBar /> : null}
     </div>
   );

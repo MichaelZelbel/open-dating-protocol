@@ -20,7 +20,17 @@ function move<T>(items: T[], from: number, to: number): T[] {
   return next;
 }
 
-export function SpaceMedia({ did, editable = false }: { did: string; editable?: boolean }) {
+// `mainShown`: the portrait at the top of the page already shows the first picture, so the
+// read-only gallery leaves it out.
+export function SpaceMedia({
+  did,
+  editable = false,
+  mainShown = false,
+}: {
+  did: string;
+  editable?: boolean;
+  mainShown?: boolean;
+}) {
   const [images, setImages] = useState<ImageItem[]>([]);
   const [videos, setVideos] = useState<VideoItem[]>([]);
   const [imageViews, setImageViews] = useState<Display[]>([]);
@@ -40,7 +50,8 @@ export function SpaceMedia({ did, editable = false }: { did: string; editable?: 
     const videoItems = Array.isArray(record["videos"]) ? record["videos"] as VideoItem[] : [];
     const reader = editable ? null : await connection.reader();
     const blob = async (cid: string) => reader ? reader.getBlob(did, cid) : connection.space.getBlob(did, cid);
-    const imageUrls = await Promise.all(imageItems.map(async (item) => {
+    const leftOut = mainShown && !editable ? 1 : 0;
+    const imageUrls = await Promise.all(imageItems.slice(leftOut).map(async (item) => {
       const cid = cidOf(item.image);
       let url = "";
       if (cid) try { url = URL.createObjectURL(await blob(cid)); } catch { /* Other media still loads. */ }
@@ -60,7 +71,7 @@ export function SpaceMedia({ did, editable = false }: { did: string; editable?: 
       ...videoUrls.flatMap((item) => [item.url, item.poster])].filter(Boolean);
     setImageViews(imageUrls);
     setVideoViews(videoUrls);
-    setImages(imageItems);
+    setImages(imageItems.slice(leftOut));
     setVideos(videoItems);
   };
 
@@ -137,6 +148,8 @@ export function SpaceMedia({ did, editable = false }: { did: string; editable?: 
     finally { setBusy(false); }
   };
 
+  // Nothing left to show once the main picture is left out: no empty heading.
+  if (!editable && mainShown && !error && !imageViews.length && !videoViews.length) return null;
   return (
     <section className="pl-section" aria-label="Profile media">
       <h2>Gallery</h2>

@@ -21,6 +21,7 @@
 // Every refusal on the public path is a 404 in the same words, so nothing in an answer tells a
 // caller apart a number that is not a sample from one whose source is not readable.
 
+import { capText } from "./caps.ts";
 import { SAMPLE_COUNT, sampleDid } from "./samples.ts";
 
 export const PROFILE_TYPE = "com.opendatingprotocol.profile";
@@ -37,7 +38,10 @@ export const MAX_ALT = 300;
 export const NOT_A_SAMPLE = "No fictional sample profile has that picture";
 
 export class MediaRefusal extends Error {
-  constructor(public status: number, message: string) {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
     super(message);
   }
 }
@@ -50,8 +54,8 @@ export type MediaPath = { manifest: true } | MediaTarget;
 
 type Value = Record<string, unknown>;
 
-const text = (value: unknown, limit = MAX_ALT): string =>
-  typeof value === "string" ? value.slice(0, limit) : "";
+/** Cut by characters, never inside one (caps.ts). */
+const text = (value: unknown, limit = MAX_ALT): string => capText(value, limit);
 
 function wholeNumber(value: string | undefined): number | null {
   // Exactly the digits, so "01", "1.0", "+1", "1e1" and " 1" are all refused rather than read.
@@ -125,7 +129,8 @@ function declaredBlob(value: unknown, mimes: string[], maxBytes: number): Declar
   if (!/^b[a-z2-7]{30,120}$/.test(cid) && !/^Qm[1-9A-HJ-NP-Za-km-z]{44}$/.test(cid))
     throw new MediaRefusal(404, NOT_A_SAMPLE);
   if (!mimes.includes(mime)) throw new MediaRefusal(404, NOT_A_SAMPLE);
-  if (!Number.isInteger(size) || size <= 0 || size > maxBytes) throw new MediaRefusal(404, NOT_A_SAMPLE);
+  if (!Number.isInteger(size) || size <= 0 || size > maxBytes)
+    throw new MediaRefusal(404, NOT_A_SAMPLE);
   return { cid, mime, size };
 }
 
@@ -192,21 +197,44 @@ export function sampleMediaRows(profile: Value): MediaRow[] {
   const rows: MediaRow[] = [];
   let images: Value[] = [];
   let videos: Value[] = [];
-  try { images = gallery(profile["images"], MAX_IMAGES); } catch { images = []; }
-  try { videos = gallery(profile["videos"], MAX_VIDEOS); } catch { videos = []; }
+  try {
+    images = gallery(profile["images"], MAX_IMAGES);
+  } catch {
+    images = [];
+  }
+  try {
+    videos = gallery(profile["videos"], MAX_VIDEOS);
+  } catch {
+    videos = [];
+  }
   for (let index = 0; index < images.length; index++) {
     try {
       const picked = pickSampleBlob(profile, "image", index);
-      rows.push({ kind: "image", position: index, picture_kind: picked.kind, alt: picked.alt, duration_ms: null });
-    } catch { /* One picture the record declares badly is left out; the others still show. */ }
+      rows.push({
+        kind: "image",
+        position: index,
+        picture_kind: picked.kind,
+        alt: picked.alt,
+        duration_ms: null,
+      });
+    } catch {
+      /* One picture the record declares badly is left out; the others still show. */
+    }
   }
   for (let index = 0; index < videos.length; index++) {
     try {
       pickSampleBlob(profile, "video", index);
       const picked = pickSampleBlob(profile, "poster", index);
-      rows.push({ kind: "video", position: index, picture_kind: "photo", alt: picked.alt,
-        duration_ms: duration((videos[index] as Value)["durationMs"]) });
-    } catch { /* A video without a readable source or poster is left out. */ }
+      rows.push({
+        kind: "video",
+        position: index,
+        picture_kind: "photo",
+        alt: picked.alt,
+        duration_ms: duration((videos[index] as Value)["durationMs"]),
+      });
+    } catch {
+      /* A video without a readable source or poster is left out. */
+    }
   }
   return rows;
 }
@@ -232,16 +260,29 @@ export function buildManifest(
   const samples: ManifestSample[] = [];
   for (const source of [...sources].sort((a, b) => a.ordinal - b.ordinal)) {
     try {
-      allowSampleRead(source.ordinal, source, links.get(source.household_id), households.get(source.household_id));
-    } catch { continue; }
+      allowSampleRead(
+        source.ordinal,
+        source,
+        links.get(source.household_id),
+        households.get(source.household_id),
+      );
+    } catch {
+      continue;
+    }
     const rows = media.get(source.household_id) ?? [];
     samples.push({
       ordinal: source.ordinal,
       householdId: source.household_id,
-      images: rows.filter((row) => row.kind === "image" && row.position < MAX_IMAGES)
+      images: rows
+        .filter((row) => row.kind === "image" && row.position < MAX_IMAGES)
         .map((row) => ({ index: row.position, kind: row.picture_kind, alt: text(row.alt) })),
-      videos: rows.filter((row) => row.kind === "video" && row.position < MAX_VIDEOS)
-        .map((row) => ({ index: row.position, alt: text(row.alt), durationMs: row.duration_ms ?? 0 })),
+      videos: rows
+        .filter((row) => row.kind === "video" && row.position < MAX_VIDEOS)
+        .map((row) => ({
+          index: row.position,
+          alt: text(row.alt),
+          durationMs: row.duration_ms ?? 0,
+        })),
     });
   }
   return { samples };
@@ -256,12 +297,14 @@ export type Span = { start: number; end: number };
 export function readRange(header: string | null | undefined, size: number): Span | null {
   if (!header) return null;
   const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
-  if (!match || (!match[1] && !match[2])) throw new MediaRefusal(416, "That byte range cannot be served");
+  if (!match || (!match[1] && !match[2]))
+    throw new MediaRefusal(416, "That byte range cannot be served");
   let start: number;
   let end: number;
   if (!match[1]) {
     const length = Number(match[2]);
-    if (!Number.isSafeInteger(length) || length <= 0) throw new MediaRefusal(416, "That byte range cannot be served");
+    if (!Number.isSafeInteger(length) || length <= 0)
+      throw new MediaRefusal(416, "That byte range cannot be served");
     start = Math.max(0, size - length);
     end = size - 1;
   } else {

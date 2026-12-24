@@ -1,0 +1,40 @@
+{
+  "description": "Fictional example. Chat keys and message keys are TIDs; a message has the same key in both copies. An ordinary chat, as the owner's side stores it.",
+  "chat": {
+    "rkey": "3jzfcijpj2z2a",
+    "record": {
+      "$type": "com.opendatingprotocol.chat",
+      "createdAt": "2026-12-01T18:00:00Z",
+      "updatedAt": "2026-12-01T18:05:00Z",
+      "app": "Cherishly",
+      "kind": "date",
+      "mine": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+      "peer": "riAaMfkqm3higt4B1NyGS9pUmA3C8T1eFbAeSeEgW34"
+    }
+  },
+  "messages": [
+    {
+      "rkey": "3jzfcijpj2z3d",
+      "record": {
+        "$type": "com.opendatingprotocol.chatMessage",
+        "chat": "3jzfcijpj2z2a",
+        "mine": true,
+        "person": "me",
+        "text": "Hi! I liked your profile. Do you also like long walks?",
+        "createdAt": "2026-12-01T18:00:00Z",
+        "via": "person"
+      }
+    },
+    {
+      "rkey": "3jzfcijpj2z3e",
+      "record": {
+        "$type": "com.opendatingprotocol.chatMessage",
+        "chat": "3jzfcijpj2z2a",
+        "mine": false,
+        "text": "Yes! Mostly on Sundays.",
+        "createdAt": "2026-12-01T18:05:00Z",
+        "via": "person"
+      }
+    }
+  ]
+}

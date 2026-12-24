@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { saveGallery, videoDurationMs } from "./gallery";
 import { restoreSpace } from "./auth";
+import { setKindOfNewPicture } from "./main-picture";
 
 vi.mock("./auth", () => ({ restoreSpace: vi.fn(), requireOwnerSpace: vi.fn() }));
 vi.mock("@/lib/cherishly/api", () => ({
@@ -133,5 +134,50 @@ describe("wizard gallery save", () => {
     expect(saved["images"]).toEqual([second]);
     expect(saved["picture"]).toEqual(second.image);
     expect(saved["videos"]).toBeUndefined();
+  });
+
+  it("puts a chosen new picture first, keeps the former main picture and its kind, and loses nothing", async () => {
+    const first = { image: { ref: { $link: "first" } }, kind: "avatar" };
+    const second = { image: { ref: { $link: "second" } }, kind: "photo" };
+    vi.mocked(restoreSpace).mockResolvedValue({
+      did: "did:plc:abcdefghijklmnopqrstuvwx",
+      space: { getProfile: async () => ({ $type: "com.opendatingprotocol.profile", images: [first, second], picture: first.image }),
+        uploadBlob, putRawRecord },
+    } as unknown as Awaited<ReturnType<typeof restoreSpace>>);
+    const chosen = new File(["chosen"], "chosen.webp", { type: "image/webp" });
+    const other = new File(["other"], "other.webp", { type: "image/webp" });
+    setKindOfNewPicture(chosen, "game_character");
+    await saveGallery({
+      original: { images: [first, second], videos: [] },
+      images: [{ record: first, url: "blob:first" }, { record: second, url: "blob:second" }], videos: [],
+      lead: { blob: null, remove: false, kind: "game_character", promote: true },
+      newImages: [chosen, other], newVideos: [],
+    });
+    const saved = putRawRecord.mock.calls[0]?.[2] as { images: { image: { ref: { $link: string } }; kind: string }[]; picture: unknown; pictureKind: string };
+    expect(saved.images).toHaveLength(4);
+    expect(saved.images[0]?.kind).toBe("game-character");
+    expect(saved.images[0]?.image.ref.$link).toContain("image/webp");
+    expect(saved.picture).toEqual(saved.images[0]?.image);
+    expect(saved.pictureKind).toBe("game-character");
+    expect(saved.images.slice(1, 3)).toEqual([first, second]);
+  });
+
+  it("writes a saved picture chosen from the gallery first, with the old main picture behind it", async () => {
+    const first = { image: { ref: { $link: "first" } }, kind: "photo" };
+    const second = { image: { ref: { $link: "second" } }, kind: "avatar" };
+    vi.mocked(restoreSpace).mockResolvedValue({
+      did: "did:plc:abcdefghijklmnopqrstuvwx",
+      space: { getProfile: async () => ({ $type: "com.opendatingprotocol.profile", images: [first, second], picture: first.image }),
+        uploadBlob, putRawRecord },
+    } as unknown as Awaited<ReturnType<typeof restoreSpace>>);
+    await saveGallery({
+      original: { images: [first, second], videos: [] },
+      images: [{ record: second, url: "blob:second" }, { record: first, url: "blob:first" }], videos: [],
+      lead: { blob: null, remove: false, kind: "avatar" }, newImages: [], newVideos: [],
+    });
+    const saved = putRawRecord.mock.calls[0]?.[2] as { images: unknown[]; picture: unknown; pictureKind: string };
+    expect(saved.images).toEqual([second, first]);
+    expect(saved.picture).toEqual(second.image);
+    expect(saved.pictureKind).toBe("avatar");
   });
 });

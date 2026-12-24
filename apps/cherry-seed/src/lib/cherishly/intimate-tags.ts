@@ -60,8 +60,7 @@ export function scopeIntimateSettings(
   const appIds = settings.appIds.filter(
     (id) =>
       allowed.has(id) &&
-      (settings.visibility === "matches" ||
-        (settings.visibility === "reciprocal" && id === appId)),
+      (settings.visibility === "matches" || (settings.visibility === "reciprocal" && id === appId)),
   );
   return { ...settings, appIds };
 }
@@ -96,6 +95,14 @@ async function requestSettings(
           error: plainText(refused.error),
         };
     }
+    // a member with a dating account of their own has none here, and is told so when they open them
+    if (
+      !error &&
+      data?.ok === false &&
+      typeof data.code === "string" &&
+      typeof data.error === "string"
+    )
+      return { ok: false, code: data.code, error: plainText(data.error) };
     if (error || data?.ok !== true) return fallback;
     const current = data.settings as Partial<IntimateTagSettings> | undefined;
     const appId = await fetchAppId();
@@ -131,8 +138,14 @@ async function requestSettings(
   }
 }
 
-export function myIntimateTags(): Promise<SettingsResult> {
-  return requestSettings();
+/** The member whose own dating account was found to have none, so that not every page asks again. */
+let noneHere: string | null = null;
+
+/** Asked when the member opens them, so always asked. */
+export async function myIntimateTags(): Promise<SettingsResult> {
+  const result = await requestSettings();
+  if (result.ok) noneHere = null;
+  return result;
 }
 export function saveIntimateTags(settings: IntimateTagSettings): Promise<SettingsResult> {
   return requestSettings(settings);
@@ -168,6 +181,7 @@ async function readTagBatch(personIds: string[]): Promise<[string, string[]][]> 
 
 /** Request optional match details only for real people already admitted to this viewer's board. */
 export async function withIntimateTags(state: State, viewerId: string): Promise<State> {
+  if (noneHere === viewerId) return state;
   const own = state.households.find(
     (household) =>
       !household.example &&
@@ -187,7 +201,10 @@ export async function withIntimateTags(state: State, viewerId: string): Promise<
     ),
   ];
   const ownSettings = await requestSettings(undefined, 8_000);
-  if (!ownSettings.ok) return state;
+  if (!ownSettings.ok) {
+    if (["own_account", "own_password"].includes(ownSettings.code)) noneHere = viewerId;
+    return state;
+  }
   const appId = await fetchAppId(); // already known: reading the settings needed it
 
   const { tags, show, visibility, appIds } = ownSettings.settings;

@@ -1,6 +1,7 @@
 import { appName } from "@/config/settings";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
+import { WaitingNotice } from "@/components/ReadingNotice";
 import { HeldNotice } from "@/components/HeldNotice";
 import { ProfileWizard } from "@/components/ProfileWizard";
 import { householdOfPerson, profileOf } from "@/protocol/ops";
@@ -44,6 +45,7 @@ export function MyProfile() {
         <p className="pl-loading" role="status">Checking your latest profile&hellip;</p>
       ) : null}
       <HeldNotice held={me?.held} />
+      <WaitingNotice me={me} />
       <div inert={!profileCurrent}>
         <ProfileWizard key={profileCurrent ? "current" : "preview"} mode="edit" />
       </div>

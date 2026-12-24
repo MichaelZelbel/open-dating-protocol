@@ -8,13 +8,26 @@ import type { SampleGallery } from "@/protocol/types";
 //
 // A picture or video whose source cannot be reached right now is left out rather than shown
 // broken, and if that leaves nothing the section says so.
-export function SampleMedia({ media }: { media: SampleGallery }) {
+//
+// `mainPicture` is the address the portrait at the top of the page already shows; the gallery
+// leaves that one picture out.
+export function SampleMedia({
+  media,
+  mainPicture = "",
+}: {
+  media: SampleGallery;
+  mainPicture?: string;
+}) {
   const [unreachable, setUnreachable] = useState<string[]>([]);
   const gone = (url: string) =>
     setUnreachable((list) => (list.includes(url) ? list : [...list, url]));
-  const images = media.images.filter((item) => !unreachable.includes(item.url));
+  const mainAt = mainPicture ? media.images.findIndex((item) => item.url === mainPicture) : -1;
+  const pictures = media.images.filter((_, position) => position !== mainAt);
+  const images = pictures.filter((item) => !unreachable.includes(item.url));
   const videos = media.videos.filter((item) => !unreachable.includes(item.url));
-  const declared = media.images.length + media.videos.length;
+  const declared = pictures.length + media.videos.length;
+  // The main picture was the only thing in the gallery: no empty heading.
+  if (mainAt >= 0 && declared === 0) return null;
 
   return (
     <section className="pl-section" aria-label="Profile media">

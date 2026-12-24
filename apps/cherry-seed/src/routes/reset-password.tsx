@@ -1,9 +1,18 @@
 import { appName } from "@/config/settings";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
+import { PasswordAgainField, PasswordField, useBreachCheck } from "@/components/PasswordField";
+import { SwitchAccountQuestion } from "@/components/SwitchAccountQuestion";
 import { setNewPassword } from "@/lib/cherishly/api";
-import { arrivedVia, db } from "@/lib/cherishly/client";
+import {
+  acceptEmailLink,
+  arrivedVia,
+  db,
+  declineEmailLink,
+  emailLinkHeld,
+} from "@/lib/cherishly/client";
 import { linkErrorOf } from "@/lib/auth-links";
+import { BREACHED, passwordLengthProblem } from "@/lib/password";
 import { useDemo } from "@/state/demo";
 
 // Where the reset email's link lands: the link signs the person in for this one purpose, and here
@@ -16,21 +25,26 @@ export const Route = createFileRoute("/reset-password")({
 });
 
 function Reset() {
-  const id = useId();
   const navigate = useNavigate();
   const { me, ready, notify } = useDemo();
   const [linkError, setLinkError] = useState<string | null>(null);
   const [waited, setWaited] = useState(false);
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
+  const [visible, setVisible] = useState(false);
+  const breach = useBreachCheck(password);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   // Only a session that came from a reset link may set a new password here; any other signed-in
   // session is sent to "Forgot your password?" instead.
   const [recovery, setRecovery] = useState(false);
+  // the link came while someone was signed in here: it waits until they say which account they want
+  const [held, setHeld] = useState(false);
+  const [opening, setOpening] = useState(false);
 
   useEffect(() => {
     setLinkError(linkErrorOf(window.location.hash, window.location.search));
+    setHeld(emailLinkHeld());
     setRecovery(arrivedVia() === "recovery");
     const { data } = db().auth.onAuthStateChange((event) => {
       if (event === "PASSWORD_RECOVERY") setRecovery(true);
@@ -45,10 +59,14 @@ function Reset() {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
-    if (password.length < 8) return setError("The password needs at least 8 characters.");
-    if (password.length > 72) return setError("Keep the password under 72 characters.");
+    const problem = passwordLengthProblem(password);
+    if (problem) return setError(problem);
     if (password !== again) return setError("The two passwords are not the same.");
     setBusy(true);
+    if (await breach.check()) {
+      setBusy(false);
+      return setError(BREACHED);
+    }
     const res = await setNewPassword(password);
     setBusy(false);
     if (!res.ok) return setError(res.error);
@@ -56,7 +74,25 @@ function Reset() {
     void navigate({ to: "/browse" });
   };
 
-  if (me && !recovery && !linkError) {
+  if (held)
+    return (
+      <SwitchAccountQuestion
+        link="reset"
+        onContinue={() => {
+          setHeld(false);
+          setOpening(true);
+          acceptEmailLink();
+        }}
+        onStay={() => {
+          setHeld(false);
+          declineEmailLink();
+          void navigate({ to: "/browse", replace: true });
+        }}
+      />
+    );
+
+  // the link chosen just now is being used; the account signed in until now is still on screen
+  if (me && !recovery && !linkError && !opening) {
     return (
       <main id="main" className="pl-page pl-signin">
         <div className="pl-empty">
@@ -101,31 +137,23 @@ function Reset() {
     <main id="main" className="pl-page pl-signin">
       <header className="pl-pagehead">
         <h1>Set a new password</h1>
-        <p>For {me.email}. At least 8 characters.</p>
+        <p>For {me.email}.</p>
       </header>
       <form className="pl-form pl-account-form" onSubmit={submit} noValidate>
-        <div>
-          <label htmlFor={`${id}-pw`}>New password</label>
-          <input
-            id={`${id}-pw`}
-            type="password"
-            autoComplete="new-password"
-            minLength={8}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </div>
-        <div>
-          <label htmlFor={`${id}-pw2`}>The same again</label>
-          <input
-            id={`${id}-pw2`}
-            type="password"
-            autoComplete="new-password"
-            minLength={8}
-            value={again}
-            onChange={(e) => setAgain(e.target.value)}
-          />
-        </div>
+        <PasswordField
+          label="New password"
+          value={password}
+          onChange={setPassword}
+          breached={breach.breached}
+          visible={visible}
+          onVisibleChange={setVisible}
+        />
+        <PasswordAgainField
+          label="The same again"
+          value={again}
+          onChange={setAgain}
+          visible={visible}
+        />
         <p className="pl-error" role="alert">
           {error}
         </p>

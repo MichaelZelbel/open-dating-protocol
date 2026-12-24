@@ -1,0 +1,14 @@
+{
+  "lexicon": 1,
+  "id": "com.opendatingprotocol.chatSpace",
+  "description": "Permissioned owner Space for one account's chats. Separate from the dating Space because a Space is readable whole or not at all.",
+  "defs": {
+    "main": {
+      "type": "space",
+      "description": "One Space per account. The key is always chats.",
+      "key": "any",
+      "title": "Open Dating Protocol Chats",
+      "collections": ["com.opendatingprotocol.chat", "com.opendatingprotocol.chatMessage"]
+    }
+  }
+}

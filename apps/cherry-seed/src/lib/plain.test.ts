@@ -5,12 +5,12 @@ import { I_AM_WORDS, MEET_PEOPLE, genderText, genderToken } from "@/protocol/mat
 
 describe("plainText", () => {
   it("turns the protocol's own words into dating-app words", () => {
-    expect(plainText("Turned on a light: Dance world.")).toBe("Created a profile: Dance world.");
-    expect(plainText("Sam knocked on Alex's light.")).toBe("Sam liked Alex's profile.");
-    expect(plainText("You already have a porch. Change it on Your porch.")).toBe(
+    expect(plainText("Turned on a listing: Dance world.")).toBe("Created a profile: Dance world.");
+    expect(plainText("Sam liked on Alex's listing.")).toBe("Sam liked Alex's profile.");
+    expect(plainText("You already have an account. Change it on Your account.")).toBe(
       "You already have an account. Change it in Your account.",
     );
-    expect(plainText("That light is not on the street.")).toBe("That profile is not in Browse.");
+    expect(plainText("That listing is not on the browse.")).toBe("That profile is not in Browse.");
   });
 });
 
@@ -28,11 +28,11 @@ describe("gender words", () => {
 });
 
 describe("who someone wants to meet, in words", () => {
-  it("reads the new words naturally, and Anyone covers every person", () => {
-    expect(meetText({ meet: ["Woman", "Drone"] })).toBe("woman and drone");
+  it("keeps the saved words as written, and Anyone covers every person", () => {
+    expect(meetText({ meet: ["Woman", "Drone"] })).toBe("Woman and Drone");
     expect(meetText({ meet: [...MEET_PEOPLE, "couples"] })).toBe("anyone and couples");
     expect(meetText({ meet: ["Robot", "Another word"] })).toBe(
-      "robot and people using their own word",
+      "Robot and people using their own word",
     );
   });
 });

@@ -1,23 +1,9 @@
-// The "Turn on a light" wizard keeps its draft in local storage (essential: it survives a reload
+// The "Turn on a listing" wizard keeps its draft in local storage (essential: it survives a reload
 // and the trip through the confirmation email). Shared with the confirm page, which offers to
-// finish a light that is waiting.
-export const DRAFT_KEY = "cherishly-light-draft";
-// The key before the site was called Cherishly. A draft saved under it moves over once.
-const LEGACY_DRAFT_KEY = "porchlight-light-draft";
-
-export function moveLegacyDraft() {
-  try {
-    const old = window.localStorage.getItem(LEGACY_DRAFT_KEY);
-    if (old === null) return;
-    if (!window.localStorage.getItem(DRAFT_KEY)) window.localStorage.setItem(DRAFT_KEY, old);
-    window.localStorage.removeItem(LEGACY_DRAFT_KEY);
-  } catch {
-    // storage blocked: nothing to move
-  }
-}
+// finish a listing that is waiting.
+export const DRAFT_KEY = "cherishly-listing-draft";
 
 export function hasDraft(): boolean {
-  moveLegacyDraft();
   try {
     return Boolean(window.localStorage.getItem(DRAFT_KEY));
   } catch {

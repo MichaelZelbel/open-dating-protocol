@@ -8,13 +8,18 @@
 // hosting already compresses at the edge.
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
+import { ROUTE_FILE_IGNORE_PATTERN } from "./src/route-files";
+import { wasmBytes } from "./vite.wasm-bytes";
 
 export default defineConfig({
   tanstackStart: {
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
     // nitro/vite builds from this
     server: { entry: "server" },
+    // the tests beside the pages in src/routes are not pages: src/route-files.ts
+    router: { routeFileIgnorePattern: ROUTE_FILE_IGNORE_PATTERN },
   },
+  vite: { plugins: [wasmBytes()] },
   // Turns an address with broken percent-encoding into the not-found page: src/nitro-safe-address.ts
   // (the config's type lists only some Nitro options; the rest reach Nitro as written)
   nitro: { plugins: ["./src/nitro-safe-address.ts"] } as { preset?: string },

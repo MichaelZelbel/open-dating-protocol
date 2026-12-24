@@ -1,10 +1,13 @@
 // What Browse shows, split in two so the two can never be confused for each other: the real
-// people a viewer is allowed to meet, matched both ways as always, and the fictional samples the
-// server's allowlist names, which every visitor may read and which receive nothing (SPEC.md §13).
-import { lightIsLive, streetLights } from "@/protocol/ops";
-import type { Household, Light, Place, State } from "@/protocol/types";
+// people a viewer is allowed to meet, and the fictional samples the server's allowlist names, which
+// every visitor may read and which receive nothing (SPEC.md §13). The server decides who a viewer
+// may see (SPEC.md §9: `sees_listing`), so the real board shows every other household's listing it
+// handed over, minus the ones that are over or switched off; the browser filters nothing out by fit.
+import { householdOfPerson, liveListingsOf, listingIsLive } from "@/protocol/ops";
+import { fitsViewer } from "@/protocol/matching";
+import type { Household, Listing, Place, State } from "@/protocol/types";
 
-export type BrowseItem = { light: Light; household: Household; why?: string };
+export type BrowseItem = { listing: Listing; household: Household; why?: string };
 export type BrowseFilter = { kinds?: Household["kind"][]; where?: Place[] };
 
 export function splitBrowse(
@@ -15,22 +18,38 @@ export function splitBrowse(
 ): { real: BrowseItem[]; samples: BrowseItem[] } {
   const kinds = filter.kinds ?? [];
   const places = filter.where ?? [];
-  const real = personId
-    ? streetLights(state, now, personId, { kinds, where: places }).filter(
-        (item) => !item.household.sample,
-      )
+  const viewer = householdOfPerson(state, personId);
+  const mine = viewer ? liveListingsOf(state, viewer, now) : [];
+  const real = viewer
+    ? state.listings
+        .flatMap<BrowseItem>((listing) => {
+          const household = state.households.find((h) => h.id === listing.household_id);
+          if (
+            !household ||
+            household.sample ||
+            household.id === viewer.id ||
+            !listingIsLive(state, listing, now) ||
+            (kinds.length > 0 && !kinds.includes(household.kind)) ||
+            (places.length > 0 && !listing.where.some((place) => places.includes(place)))
+          )
+            return [];
+          // The reason is only words for the card; it never decides what is shown.
+          const fit = fitsViewer(listing, household, viewer, mine, state.choices?.open_to);
+          return [{ listing, household, ...(fit.fits ? { why: fit.why } : {}) }];
+        })
+        .sort((a, b) => b.listing.last_confirmed_at.localeCompare(a.listing.last_confirmed_at))
     : [];
-  const samples = state.lights
-    .flatMap<BrowseItem>((light) => {
-      const household = state.households.find((h) => h.id === light.household_id);
+  const samples = state.listings
+    .flatMap<BrowseItem>((listing) => {
+      const household = state.households.find((h) => h.id === listing.household_id);
       if (
         !household?.sample ||
-        !lightIsLive(state, light, now) ||
+        !listingIsLive(state, listing, now) ||
         (kinds.length > 0 && !kinds.includes(household.kind)) ||
-        (places.length > 0 && !light.where.some((place) => places.includes(place)))
+        (places.length > 0 && !listing.where.some((place) => places.includes(place)))
       )
         return [];
-      return [{ light, household }];
+      return [{ listing, household }];
     })
     // The operator's order: hh_odp_sample_01 to hh_odp_sample_10, so the board never reshuffles.
     .sort((a, b) => a.household.id.localeCompare(b.household.id));

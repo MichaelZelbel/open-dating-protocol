@@ -1,15 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { Household, Light } from "@/protocol/types";
+import type { Household, Listing } from "@/protocol/types";
 import { DatingSpace, LISTING_COLLECTION, PROFILE_COLLECTION, SpaceError, listingRecord, profileRecord, profileUri } from "./space";
 
 const did = "did:plc:alice";
-const spaceUri = "at://did:plc:authority/space/com.opendatingprotocol.datingSpace/demo";
+const spaceUri = "at:space/did:plc:authority/com.opendatingprotocol.datingSpace/demo";
 const household: Household = {
   id: "hh1", kind: "single", display_name: "Alice", about: "Hello",
   people: [{ id: "p1", name: "Alice", age: 34, genders: ["Woman"], boundaries: [], interests: [], joined: true }],
   picture: "", picture_kind: "none", verified: false, last_active: "2026-11-16T00:00:00Z",
 };
-const light: Light = {
+const listing: Listing = {
   id: "lt1", household_id: "hh1", meet: ["Man"], open_to: ["dating"], where: ["vrchat"],
   headline: "Dating", note: "Hello", boundaries: [], when: { kind: "open" }, status: "on",
   posted_via: "person", created_at: "2026-11-16T00:00:00Z", last_confirmed_at: "2026-11-16T00:00:00Z",
@@ -67,7 +67,7 @@ describe("Open Dating Protocol Space records", () => {
     expect(result["images"]).toEqual(old.images);
     expect((result["people"] as Record<string, unknown>[])[0]?.["newPersonField"]).toBe("kept");
     expect(result["displayName"]).toBe("Alice");
-    expect(listingRecord(light, profileUri(spaceUri, did))["where"]).toEqual([{ value: "vrchat" }]);
+    expect(listingRecord(listing, profileUri(spaceUri, did))["where"]).toEqual([{ value: "vrchat" }]);
   });
 
   it("does not attach a removed or reordered partner's unknown fields to someone else", () => {
@@ -155,7 +155,7 @@ describe("Open Dating Protocol Space records", () => {
     };
     const client = new DatingSpace({ pdsUrl: "http://localhost", spaceUri }, transport);
     await client.saveProfile(did, household);
-    await client.saveListing(did, light);
+    await client.saveListing(did, listing);
     expect(writtenRkeys[0]).toMatch(/^[234567abcdefghijklmnopqrstuvwxyz]{13}$/);
     expect((await client.getProfile(did))?.["displayName"]).toBe("Alice");
     expect((await client.getListing(did))?.["profile"]).toBe(profileUri(spaceUri, did));
@@ -195,7 +195,7 @@ describe("Open Dating Protocol Space records", () => {
       return Response.json({});
     });
     await client.saveProfile(did, household);
-    await client.saveListing(did, light);
+    await client.saveListing(did, listing);
     expect(listings.size).toBe(2);
     expect(listings.get(otherRkey)).toEqual(other);
     await client.deleteProfile(did);

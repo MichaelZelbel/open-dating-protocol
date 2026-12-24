@@ -3,9 +3,9 @@
 import type {
   CoupleMix,
   Household,
-  Knock,
+  Like,
   LikeKind,
-  Light,
+  Listing,
   Meet,
   OpenTo,
   Person,
@@ -122,23 +122,23 @@ export function coupleMixes(people: Pick<Person, "genders">[]): CoupleMix[] {
   return out;
 }
 
-// Does the light's "who to meet" include this profile?
-export function lightWelcomes(light: Light, viewer: Household): boolean {
+// Does the listing's "who to meet" include this profile?
+export function listingWelcomes(listing: Listing, viewer: Household): boolean {
   if (viewer.kind === "single") {
     const p = viewer.people[0];
-    return Boolean(p) && personTokens(p as Person).some((t) => light.meet.includes(t));
+    return Boolean(p) && personTokens(p as Person).some((t) => listing.meet.includes(t));
   }
-  if (viewer.kind === "group") return light.meet.includes("groups");
-  if (!light.meet.includes("couples")) return false;
-  const wanted = light.couple_mix ?? [];
+  if (viewer.kind === "group") return listing.meet.includes("groups");
+  if (!listing.meet.includes("couples")) return false;
+  const wanted = listing.couple_mix ?? [];
   if (wanted.length === 0) return true;
   return coupleMixes(viewer.people).some((m) => wanted.includes(m));
 }
 
 const lower = (s: string | undefined) => (s ?? "").trim().toLowerCase();
 
-// Places both lights name. In person counts only in the same city.
-export function sharedPlaces(a: Light, b: Light): Place[] {
+// Places both listings name. In person counts only in the same city.
+export function sharedPlaces(a: Listing, b: Listing): Place[] {
   return a.where.filter((p) => {
     if (!b.where.includes(p)) return false;
     if (p === "in_person") return Boolean(a.city) && lower(a.city) === lower(b.city);
@@ -151,7 +151,7 @@ const overlap = (a: OpenTo[], b: OpenTo[], within: OpenTo[]) =>
   within.filter((x) => has(a, x) && has(b, x));
 
 /** Only the values the instance offers count; with no list given, every value does. */
-const offeredOnly = <T extends Pick<Light, "open_to">>(l: T, offered?: readonly OpenTo[]): T =>
+const offeredOnly = <T extends Pick<Listing, "open_to">>(l: T, offered?: readonly OpenTo[]): T =>
   offered ? { ...l, open_to: l.open_to.filter((o) => offered.includes(o)) } : l;
 
 /** A value as a person reads it; one this app does not know (from another app) shows as stored. */
@@ -160,9 +160,9 @@ export const openToLabel = (o: string): string => OPEN_TO_LABEL[o as OpenTo] ?? 
 // What both sides are open to, or null when it does not fit. `a` belongs to `ah`, `b` to `bh`.
 // `offered` is the instance's list of "open to" values (the database applies the same rule).
 export function openToFit(
-  a: Light,
+  a: Listing,
   ah: Household,
-  b: Light,
+  b: Listing,
   bh: Household,
   offered?: readonly OpenTo[],
 ): OpenTo[] | null {
@@ -172,7 +172,7 @@ export function openToFit(
   return o.length ? o : null;
 }
 
-function kindFit(a: Light, ah: Household, b: Light, bh: Household): OpenTo[] | null {
+function kindFit(a: Listing, ah: Household, b: Listing, bh: Household): OpenTo[] | null {
   const aSingle = ah.kind === "single";
   const bSingle = bh.kind === "single";
   if (aSingle && bSingle) {
@@ -196,20 +196,20 @@ export const LIKE_KIND_LABEL: Record<LikeKind, string> = { date: "Date", friends
 
 // A single is open to friends with "friendship"; a couple or group with "friendship" or "social".
 export function openToFriends(
-  light: Pick<Light, "open_to">,
+  listing: Pick<Listing, "open_to">,
   h: Pick<Household, "kind">,
   offered?: readonly OpenTo[],
 ): boolean {
-  const { open_to } = offeredOnly(light, offered);
+  const { open_to } = offeredOnly(listing, offered);
   return has(open_to, "friendship") || (h.kind !== "single" && has(open_to, "social"));
 }
 
 // The kinds of like that fit one pair of profiles that match: a date needs an open-to choice in
 // common beyond friendship and social, friends needs both sides open to friends.
 export function likeKindsFor(
-  a: Light,
+  a: Listing,
   ah: Household,
-  b: Light,
+  b: Listing,
   bh: Household,
   offered?: readonly OpenTo[],
 ): LikeKind[] {
@@ -220,26 +220,26 @@ export function likeKindsFor(
   return kinds;
 }
 
-// The kinds the viewer may send to `light`: the union over the viewer's own lights that match it.
+// The kinds the viewer may send to `listing`: the union over the viewer's own listings that match it.
 export function likeKinds(
-  light: Light,
+  listing: Listing,
   owner: Household,
   viewer: Household,
-  viewerLights: Light[],
+  viewerListings: Listing[],
   offered?: readonly OpenTo[],
 ): LikeKind[] {
   const found = new Set<LikeKind>();
-  for (const mine of viewerLights) {
-    if (!lightsMatch(light, owner, mine, viewer, offered).fits) continue;
-    for (const k of likeKindsFor(light, owner, mine, viewer, offered)) found.add(k);
+  for (const mine of viewerListings) {
+    if (!listingsMatch(listing, owner, mine, viewer, offered).fits) continue;
+    for (const k of likeKindsFor(listing, owner, mine, viewer, offered)) found.add(k);
   }
   return LIKE_KINDS.filter((k) => found.has(k));
 }
 
-export const likeKindOf = (k: Pick<Knock, "kind">): LikeKind => k.kind ?? "date";
+export const likeKindOf = (k: Pick<Like, "kind">): LikeKind => k.kind ?? "date";
 
 // What a match is: what the answer made of the like, else what the like said.
-export const matchKindOf = (k: Pick<Knock, "kind" | "answered_as">): LikeKind =>
+export const matchKindOf = (k: Pick<Like, "kind" | "answered_as">): LikeKind =>
   k.answered_as ?? likeKindOf(k);
 
 // Pairs of boundaries that cannot both hold.
@@ -275,52 +275,52 @@ const householdBoundaries = (h: Household) => h.people.flatMap((p) => p.boundari
 
 export type Fit = { fits: true; why: string } | { fits: false; reason: string };
 
-// Does `light` (of `owner`) fit `mine` (of `viewer`), both ways?
-export function lightsMatch(
-  light: Light,
+// Does `listing` (of `owner`) fit `mine` (of `viewer`), both ways?
+export function listingsMatch(
+  listing: Listing,
   owner: Household,
-  mine: Light,
+  mine: Listing,
   viewer: Household,
   offered?: readonly OpenTo[],
 ): Fit {
   if (owner.id === viewer.id) return { fits: false, reason: "This is your own profile." };
-  if (!lightWelcomes(light, viewer))
+  if (!listingWelcomes(listing, viewer))
     return { fits: false, reason: "This profile is for someone else." };
-  if (!lightWelcomes(mine, owner))
+  if (!listingWelcomes(mine, owner))
     return { fits: false, reason: "Your profile is for someone else." };
-  const places = sharedPlaces(light, mine);
+  const places = sharedPlaces(listing, mine);
   if (places.length === 0) return { fits: false, reason: "No place in common." };
-  const open = openToFit(light, owner, mine, viewer, offered);
+  const open = openToFit(listing, owner, mine, viewer, offered);
   if (!open) return { fits: false, reason: "What you are open to does not fit together." };
   const clash = boundaryClash(
-    [...light.boundaries, ...householdBoundaries(owner)],
+    [...listing.boundaries, ...householdBoundaries(owner)],
     [...mine.boundaries, ...householdBoundaries(viewer)],
   );
   if (clash) return { fits: false, reason: `Boundaries clash (${clash}).` };
   return {
     fits: true,
-    why: `You would like to meet each other, you can meet ${joinList(places.map((p) => placePhrase(light, p)))}, and what you are open to fits: ${open.map((o) => openToLabel(o).toLowerCase()).join(", ")}.`,
+    why: `You would like to meet each other, you can meet ${joinList(places.map((p) => placePhrase(listing, p)))}, and what you are open to fits: ${open.map((o) => openToLabel(o).toLowerCase()).join(", ")}.`,
   };
 }
 
-// Does `light` fit the viewer, given the viewer's own live lights? With no light of their own the
-// viewer only needs to be welcome (one way); the street says that a light of their own narrows it.
+// Does `listing` fit the viewer, given the viewer's own live listings? With no listing of their own the
+// viewer only needs to be welcome (one way); the browse says that a listing of their own narrows it.
 export function fitsViewer(
-  light: Light,
+  listing: Listing,
   owner: Household,
   viewer: Household,
-  viewerLights: Light[],
+  viewerListings: Listing[],
   offered?: readonly OpenTo[],
 ): Fit {
   if (owner.id === viewer.id) return { fits: false, reason: "This is your own profile." };
-  if (viewerLights.length === 0) {
-    return lightWelcomes(light, viewer)
+  if (viewerListings.length === 0) {
+    return listingWelcomes(listing, viewer)
       ? { fits: true, why: "This profile welcomes a profile like yours." }
       : { fits: false, reason: "This profile is for someone else." };
   }
   let last: Fit = { fits: false, reason: "None of your profiles fits." };
-  for (const mine of viewerLights) {
-    const f = lightsMatch(light, owner, mine, viewer, offered);
+  for (const mine of viewerListings) {
+    const f = listingsMatch(listing, owner, mine, viewer, offered);
     if (f.fits) return f;
     last = f;
   }
@@ -328,17 +328,17 @@ export function fitsViewer(
 }
 
 // "in VRChat", "in person in Hamburg", "in a game (theirs: A fantasy MMO)", "on a call"
-export function placePhrase(light: Pick<Light, "other_vr" | "game" | "city">, p: Place): string {
-  if (p === "in_person") return `in person in ${light.city}`;
+export function placePhrase(listing: Pick<Listing, "other_vr" | "game" | "city">, p: Place): string {
+  if (p === "in_person") return `in person in ${listing.city}`;
   if (p === "call") return "on a voice or video call";
-  if (p === "game") return light.game ? `in a game (theirs: ${light.game})` : "in a game";
-  if (p === "other_vr") return light.other_vr ? `in ${light.other_vr}` : "in another VR world";
+  if (p === "game") return listing.game ? `in a game (theirs: ${listing.game})` : "in a game";
+  if (p === "other_vr") return listing.other_vr ? `in ${listing.other_vr}` : "in another VR world";
   return `in ${PLACE_LABEL[p]}`;
 }
 
-export function placeName(light: Pick<Light, "other_vr" | "game">, p: Place): string {
-  if (p === "other_vr" && light.other_vr) return light.other_vr;
-  if (p === "game" && light.game) return light.game;
+export function placeName(listing: Pick<Listing, "other_vr" | "game">, p: Place): string {
+  if (p === "other_vr" && listing.other_vr) return listing.other_vr;
+  if (p === "game" && listing.game) return listing.game;
   return PLACE_LABEL[p];
 }
 

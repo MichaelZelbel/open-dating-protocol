@@ -12,6 +12,17 @@ import {
   type SignUpData,
 } from "@/lib/cherishly/api";
 import { CaptchaWidget, useCaptcha } from "@/components/Captcha";
+import { useHydrated } from "@/lib/hydrated";
+import { PasswordField, useBreachCheck } from "@/components/PasswordField";
+import {
+  AdultsOnly,
+  BirthDateFields,
+  NO_BIRTH_DATE,
+  type BirthDateValue,
+} from "@/components/BirthDateFields";
+import { BREACHED, passwordLengthProblem } from "@/lib/password";
+import { minorRemembered, readBirthDate, rememberMinor, type BirthDate } from "@/lib/birth-date";
+import { signInButtons, signUpData } from "@/extensions/registry";
 
 export type { SignUpData } from "@/lib/cherishly/api";
 
@@ -20,21 +31,29 @@ export const CONSENT_TEXT = `I agree that ${appName()} processes my dating prefe
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // Checks in the browser that mirror the database's, so a mistake is named before anything is sent.
-export function detailsProblem(d: { name: string; age: number; consent: boolean }): string | null {
+export function detailsProblem(d: {
+  name: string;
+  birth: BirthDate;
+  consent: boolean;
+}): string | null {
   if (!d.name.trim()) return "Tell us your first name.";
   if (d.name.trim().length > 40) return "Keep the first name under 40 characters.";
-  if (!Number.isInteger(d.age) || d.age === 0) return "Enter your age.";
-  if (d.age < 18) return `${appName()} is for adults: you need to be 18 or older.`;
-  if (d.age > 120) return "Check your age.";
+  if (!d.birth.ok) return d.birth.problem;
   if (!d.consent)
     return `${appName()} needs your agreement to process your preferences and orientation for matching.`;
   return null;
 }
 
-export function signUpProblem(d: SignUpData): string | null {
+export function signUpProblem(d: {
+  email: string;
+  password: string;
+  name: string;
+  birth: BirthDate;
+  consent: boolean;
+}): string | null {
   if (!EMAIL_PATTERN.test(d.email.trim())) return "Enter your email address.";
-  if (d.password.length < 8) return "The password needs at least 8 characters.";
-  if (d.password.length > 72) return "Keep the password under 72 characters.";
+  const pw = passwordLengthProblem(d.password);
+  if (pw) return pw;
   return detailsProblem(d);
 }
 
@@ -77,7 +96,8 @@ const PROVIDER_MARKS: Record<SignInProvider, { mark: React.ReactNode }> = {
 export function ProviderButtons({ next }: { next: string }) {
   const [problem, setProblem] = useState("");
   const providers = settings().signInProviders;
-  if (!providers.length) return null;
+  const more = signInButtons();
+  if (!providers.length && !more.length) return null;
   const go = async (provider: SignInProvider) => {
     setProblem("");
     const res = await signInWithProvider(provider, next);
@@ -96,6 +116,9 @@ export function ProviderButtons({ next }: { next: string }) {
           <span>Continue with {PROVIDER_LABEL[p]}</span>
         </button>
       ))}
+      {more.map((Button, i) => (
+        <Button key={`more-${i}`} next={next} />
+      ))}
       {problem ? (
         <p className="pl-error" role="alert">
           {problem}
@@ -109,18 +132,27 @@ export function ProviderButtons({ next }: { next: string }) {
 export function TermsLine() {
   return (
     <p className="pl-fine">
-      By creating an account you accept the <a href="/terms">terms of use</a>.
+      By continuing you accept the <a href="/terms">terms of use</a>.
     </p>
   );
 }
 
 // After sign-up: the one email we send, and a way to have it sent again.
-export function CheckYourEmail({ email, after }: { email: string; after?: string }) {
+export function CheckYourEmail({
+  email,
+  after,
+  next,
+}: {
+  email: string;
+  after?: string;
+  /** the page the link leads on to, as with the first email */
+  next?: string;
+}) {
   const [state, setState] = useState<"idle" | "busy" | "sent" | string>("idle");
   const captcha = useCaptcha();
   const again = async () => {
     setState("busy");
-    const res = await resendConfirmation(email, captcha.token);
+    const res = await resendConfirmation(email, captcha.token, next);
     captcha.reset();
     setState(res.ok ? "sent" : res.error);
   };
@@ -159,6 +191,7 @@ export function SignUpForm({
   inviteToken,
   extraData,
   after,
+  next,
 }: {
   submitLabel: string;
   defaultName?: string;
@@ -169,41 +202,66 @@ export function SignUpForm({
   extraData?: Record<string, string>;
   /** what happens once they confirm, said on the "check your inbox" panel */
   after?: string;
+  /** the page the confirmation link leads on to (a result they asked to keep, say) */
+  next?: string;
 }) {
   const id = useId();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState(defaultName);
-  const [age, setAge] = useState("");
+  const [dob, setDob] = useState<BirthDateValue>(NO_BIRTH_DATE);
   const [consent, setConsent] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [sentTo, setSentTo] = useState<string | null>(null);
+  // a date under 18 was given in this browser lately (read after the first render: no storage on the server)
+  const [minor, setMinor] = useState(false);
   const captcha = useCaptcha();
+  // the buttons wait until the page can act on them (see useHydrated)
+  const hydrated = useHydrated();
+  const breach = useBreachCheck(password);
+  useEffect(() => setMinor(minorRemembered()), []);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    const birth = readBirthDate(dob.day, dob.month, dob.year);
+    if (!birth.ok && birth.minor) {
+      rememberMinor();
+      return setMinor(true);
+    }
+    const problem = signUpProblem({ email, password, name, birth, consent });
+    if (problem || !birth.ok) return setError(problem ?? "");
     const data: SignUpData = {
       email: email.trim(),
       password,
       name: name.trim(),
-      age: Number(age),
-      // giving an age of 18 or more is the confirmation that you are an adult
-      adult: true,
+      birth_date: birth.iso,
       consent,
     };
-    const problem = signUpProblem(data);
-    if (problem) return setError(problem);
     setBusy(true);
-    const res: Done<{ email: string }> = await signUp(data, inviteToken, extraData, captcha.token);
+    if (await breach.check()) {
+      setBusy(false);
+      return setError(BREACHED);
+    }
+    const res: Done<{ email: string }> = await signUp(
+      data,
+      inviteToken,
+      { ...signUpData(), ...extraData },
+      captcha.token,
+      next,
+    );
     captcha.reset();
     setBusy(false);
     if (!res.ok) return setError(res.error);
     setSentTo(res.email);
   };
 
-  if (sentTo) return <CheckYourEmail email={sentTo} {...(after ? { after } : {})} />;
+  if (sentTo)
+    return (
+      <CheckYourEmail email={sentTo} {...(after ? { after } : {})} {...(next ? { next } : {})} />
+    );
+  if (minor) return <AdultsOnly />;
 
   return (
     <form className="pl-form pl-account-form" onSubmit={submit} noValidate>
@@ -219,44 +277,22 @@ export function SignUpForm({
           onChange={(e) => setEmail(e.target.value)}
         />
       </div>
+      <PasswordField
+        label="Password"
+        value={password}
+        onChange={setPassword}
+        breached={breach.breached}
+      />
       <div>
-        <label htmlFor={`${id}-pw`}>Password</label>
+        <label htmlFor={`${id}-name`}>First name</label>
         <input
-          id={`${id}-pw`}
-          type="password"
-          autoComplete="new-password"
-          minLength={8}
-          aria-describedby={`${id}-pw-hint`}
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
+          id={`${id}-name`}
+          autoComplete="given-name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
         />
-        <p id={`${id}-pw-hint`} className="pl-fine">
-          At least 8 characters.
-        </p>
       </div>
-      <div className="pl-inline-fields">
-        <div>
-          <label htmlFor={`${id}-name`}>First name</label>
-          <input
-            id={`${id}-name`}
-            autoComplete="given-name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </div>
-        <div>
-          <label htmlFor={`${id}-age`}>Your age (18 or older)</label>
-          <input
-            id={`${id}-age`}
-            type="number"
-            inputMode="numeric"
-            min={18}
-            max={120}
-            value={age}
-            onChange={(e) => setAge(e.target.value)}
-          />
-        </div>
-      </div>
+      <BirthDateFields value={dob} onChange={setDob} />
       <label className="pl-check pl-check-top">
         <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
         <span>{CONSENT_TEXT}</span>
@@ -273,7 +309,7 @@ export function SignUpForm({
       <button
         type="submit"
         className="pl-btn pl-btn-primary pl-btn-lg"
-        disabled={busy || captcha.waiting}
+        disabled={!hydrated || busy || captcha.waiting}
       >
         {busy ? "One moment" : submitLabel}
       </button>
@@ -284,8 +320,18 @@ export function SignUpForm({
 const RESEND_WAIT_SECONDS = 60;
 
 // Sign in with a six-digit code sent by email: no password to remember. A new address gets an
-// account that still has to be finished on /welcome.
-export function SignInWithCode({ onDone }: { onDone: () => void | Promise<void> }) {
+// account that still has to be finished on /welcome. `next` is where a confirmation link sent from
+// here leads on to (a new address is also sent Supabase's confirmation email).
+export function SignInWithCode({
+  onDone,
+  next,
+  onCodeSent,
+}: {
+  onDone: () => void | Promise<void>;
+  next?: string;
+  /** the page may drop what it said before the code was asked for */
+  onCodeSent?: () => void;
+}) {
   const id = useId();
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -294,6 +340,8 @@ export function SignInWithCode({ onDone }: { onDone: () => void | Promise<void> 
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const captcha = useCaptcha();
+  // the buttons wait until the page can act on them (see useHydrated)
+  const hydrated = useHydrated();
 
   useEffect(() => {
     if (wait <= 0) return;
@@ -306,12 +354,13 @@ export function SignInWithCode({ onDone }: { onDone: () => void | Promise<void> 
     setError("");
     if (!EMAIL_PATTERN.test(email.trim())) return setError("Enter your email address.");
     setBusy(true);
-    const res = await requestSignInCode(email, captcha.token);
+    const res = await requestSignInCode(email, captcha.token, next);
     captcha.reset();
     setBusy(false);
     if (!res.ok) return setError(res.error);
     setSent(true);
     setWait(RESEND_WAIT_SECONDS);
+    onCodeSent?.();
   };
 
   const verify = async (e: React.FormEvent) => {
@@ -338,7 +387,7 @@ export function SignInWithCode({ onDone }: { onDone: () => void | Promise<void> 
             onChange={(e) => setEmail(e.target.value)}
           />
         </div>
-        <p className="pl-fine">We email you a 6-digit code. No password needed.</p>
+        <p className="pl-fine">We email you a six-digit code. No password needed.</p>
         <p className="pl-error" role="alert">
           {error}
         </p>
@@ -346,7 +395,7 @@ export function SignInWithCode({ onDone }: { onDone: () => void | Promise<void> 
         <button
           type="submit"
           className="pl-btn pl-btn-ink pl-btn-lg"
-          disabled={busy || captcha.waiting}
+          disabled={!hydrated || busy || captcha.waiting}
         >
           {busy ? "One moment" : "Email me a code"}
         </button>
@@ -356,7 +405,7 @@ export function SignInWithCode({ onDone }: { onDone: () => void | Promise<void> 
   return (
     <form className="pl-form pl-account-form" onSubmit={verify} noValidate>
       <p>
-        We sent a 6-digit code to <strong>{email.trim().toLowerCase()}</strong>. It can take a
+        We sent a six-digit code to <strong>{email.trim().toLowerCase()}</strong>. It can take a
         minute. Nothing there? Look in your spam folder.
       </p>
       <div>
@@ -376,27 +425,54 @@ export function SignInWithCode({ onDone }: { onDone: () => void | Promise<void> 
         {busy ? "One moment" : "Sign in"}
       </button>
       <CaptchaWidget captcha={captcha} />
-      <button
-        type="button"
-        className="pl-btn pl-btn-ghost"
-        disabled={busy || wait > 0 || captcha.waiting}
-        onClick={() => void send()}
-      >
-        {wait > 0 ? `Send a new code in ${wait} s` : "Send a new code"}
-      </button>
+      {wait > 0 ? (
+        <p className="pl-fine">You can ask for a new code in {wait} s.</p>
+      ) : (
+        <button
+          type="button"
+          className="pl-btn pl-btn-ghost"
+          disabled={busy || captcha.waiting}
+          onClick={() => void send()}
+        >
+          Send a new code
+        </button>
+      )}
     </form>
   );
 }
 
-export function SignInForm({ onDone }: { onDone: () => void | Promise<void> }) {
+export function SignInForm({
+  onDone,
+  next,
+  codeOnly = false,
+  startWithCode = true,
+  onCodeSent,
+}: {
+  onDone: () => void | Promise<void>;
+  /** where a confirmation link sent from here leads on to */
+  next?: string;
+  /** only the emailed code, no password: for a fresh sign-in a password cannot give */
+  codeOnly?: boolean;
+  /**
+   * open on the emailed code, with "Sign in with a password instead" one tap away. The default
+   * (0.8.6): a person who saved a Together Test result has an account with no password, and the
+   * password form asked them for something they never had. Pass false only where a password is
+   * what people have.
+   */
+  startWithCode?: boolean;
+  /** the emailed code was sent */
+  onCodeSent?: () => void;
+}) {
   const id = useId();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [withCode, setWithCode] = useState(false);
+  const [withCode, setWithCode] = useState(codeOnly || startWithCode);
   const captcha = useCaptcha();
+  // the buttons wait until the page can act on them (see useHydrated)
+  const hydrated = useHydrated();
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -414,17 +490,25 @@ export function SignInForm({ onDone }: { onDone: () => void | Promise<void> }) {
     await onDone();
   };
 
-  if (unconfirmed) return <CheckYourEmail email={email.trim().toLowerCase()} />;
+  if (unconfirmed)
+    return <CheckYourEmail email={email.trim().toLowerCase()} {...(next ? { next } : {})} />;
 
-  if (withCode)
+  if (withCode || codeOnly)
     return (
       <>
-        <SignInWithCode onDone={onDone} />
-        <p className="pl-fine">
-          <button type="button" className="pl-linkbtn" onClick={() => setWithCode(false)}>
-            Use a password instead
-          </button>
-        </p>
+        <SignInWithCode onDone={onDone} {...(next ? { next } : {})} {...(onCodeSent ? { onCodeSent } : {})} />
+        {codeOnly ? null : (
+          <p className="pl-fine">
+            <button
+              type="button"
+              className="pl-linkbtn"
+              disabled={!hydrated}
+              onClick={() => setWithCode(false)}
+            >
+              Sign in with a password instead
+            </button>
+          </p>
+        )}
       </>
     );
 
@@ -461,12 +545,17 @@ export function SignInForm({ onDone }: { onDone: () => void | Promise<void> }) {
       <button
         type="submit"
         className="pl-btn pl-btn-ink pl-btn-lg"
-        disabled={busy || captcha.waiting}
+        disabled={!hydrated || busy || captcha.waiting}
       >
         {busy ? "One moment" : "Sign in"}
       </button>
       <p className="pl-fine">
-        <button type="button" className="pl-linkbtn" onClick={() => setWithCode(true)}>
+        <button
+          type="button"
+          className="pl-linkbtn"
+          disabled={!hydrated}
+          onClick={() => setWithCode(true)}
+        >
           Email me a code instead
         </button>
       </p>

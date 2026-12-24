@@ -10,6 +10,7 @@ services:
     environment:
       ODP_PROFILE_HOMES: ${CS_PROFILE_HOMES:-}
       ODP_SAMPLE_DID_TEMPLATE: ${KEPT_SAMPLE_DID_TEMPLATE:-}
+      ODP_SAMPLE_CREATOR: https://opendatingprotocol.com
     networks: !override
       internal: {}
     volumes: !override

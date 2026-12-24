@@ -1,23 +1,23 @@
 // The actions a person can take in the app, as plain data. The browser applies one at once on its
 // own copy (so the screen answers instantly) and sends the same action to the server, which applies
-// it to the real street through the same ops.ts functions the assistant door uses. The app always
+// it to the real browse through the same ops.ts functions the assistant door uses. The app always
 // acts as the signed-in person; the assistant has its own door, /mcp.
 import { z } from "zod";
 import {
-  answerKnock,
-  editLight,
-  sendKnock,
+  answerLike,
+  editListing,
+  sendLike,
   setMandate,
   turnBackOn,
-  turnOffLight,
-  turnOnLight,
+  removeListing,
+  createListing,
   updatePartner,
   updateProfile,
   verifyPerson,
-  withdrawKnock,
+  withdrawLike,
   type Ctx,
   type HouseholdInput,
-  type LightInput,
+  type ListingInput,
 } from "./ops";
 import type { Mandate } from "./types";
 
@@ -71,7 +71,7 @@ const when = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("now"), until: z.string().max(40) }),
 ]);
 
-export const lightInputSchema = z.object({
+export const listingInputSchema = z.object({
   meet: z.array(meet).max(24),
   couple_mix: z.array(mix).max(3).optional(),
   open_to: z.array(openTo).max(13),
@@ -108,33 +108,34 @@ export const householdInputSchema = z.object({
 
 export const actionSchema = z.discriminatedUnion("type", [
   z.object({
-    type: z.literal("sendKnock"),
-    light_id: id,
+    type: z.literal("sendLike"),
+    listing_id: id,
     reason: z.string().max(2000),
     kind: z.enum(["date", "friends"]).optional(),
   }),
   z.object({
-    type: z.literal("answerKnock"),
-    knock_id: id,
+    type: z.literal("answerLike"),
+    like_id: id,
     answer: z.enum(["yes", "no", "yes_as_friends"]),
   }),
-  z.object({ type: z.literal("withdrawKnock"), knock_id: id }),
-  z.object({ type: z.literal("turnOnLight"), light: lightInputSchema }),
-  z.object({ type: z.literal("editLight"), light_id: id, light: lightInputSchema }),
-  z.object({ type: z.literal("turnOffLight"), light_id: id }),
-  z.object({ type: z.literal("turnBackOn"), light_id: id }),
+  z.object({ type: z.literal("withdrawLike"), like_id: id }),
+  z.object({ type: z.literal("createListing"), listing: listingInputSchema }),
+  z.object({ type: z.literal("editListing"), listing_id: id, listing: listingInputSchema }),
+  z.object({ type: z.literal("removeListing"), listing_id: id }),
+  z.object({ type: z.literal("turnBackOn"), listing_id: id }),
   z.object({
     type: z.literal("setMandate"),
     may: z
       .object({
         browse: z.boolean().optional(),
-        post_lights: z.boolean().optional(),
-        send_knocks: z.boolean().optional(),
-        answer_knocks: z.boolean().optional(),
+        post_listings: z.boolean().optional(),
+        send_likes: z.boolean().optional(),
+        answer_likes: z.boolean().optional(),
         chat: z.boolean().optional(),
+        say_yes: z.boolean().optional(),
       })
       .optional(),
-    knocks_per_day: z.number().finite().optional(),
+    likes_per_day: z.number().finite().optional(),
   }),
   z.object({ type: z.literal("verifyPerson") }),
   z.object({
@@ -154,10 +155,10 @@ export const actionSchema = z.discriminatedUnion("type", [
 
 export type Action = z.infer<typeof actionSchema>;
 export type HouseholdInputData = z.infer<typeof householdInputSchema>;
-export type LightInputData = z.infer<typeof lightInputSchema>;
+export type ListingInputData = z.infer<typeof listingInputSchema>;
 
 // Setting up a profile is not an app action: it also writes invites, so the server does it in
-// one go with the first light (finishWizard).
+// one go with the first listing (finishWizard).
 export function toHouseholdInput(h: HouseholdInputData): HouseholdInput {
   return {
     kind: h.kind,
@@ -170,35 +171,35 @@ function stripUndefined<T extends object>(o: T): T {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
 }
 
-export function toLightInput(l: z.infer<typeof lightInputSchema>): LightInput {
-  return stripUndefined(l) as LightInput;
+export function toListingInput(l: z.infer<typeof listingInputSchema>): ListingInput {
+  return stripUndefined(l) as ListingInput;
 }
 
 // The app door: every action is a person's own.
 export function applyAction(ctx: Ctx, a: Action): unknown {
   switch (a.type) {
-    case "sendKnock":
-      return sendKnock(ctx, "person", {
-        light_id: a.light_id,
+    case "sendLike":
+      return sendLike(ctx, "person", {
+        listing_id: a.listing_id,
         reason: a.reason,
         ...(a.kind ? { kind: a.kind } : {}),
       });
-    case "answerKnock":
-      return answerKnock(ctx, "person", { knock_id: a.knock_id, answer: a.answer });
-    case "withdrawKnock":
-      return withdrawKnock(ctx, "person", a.knock_id);
-    case "turnOnLight":
-      return turnOnLight(ctx, "person", toLightInput(a.light));
-    case "editLight":
-      return editLight(ctx, "person", a.light_id, toLightInput(a.light));
-    case "turnOffLight":
-      return turnOffLight(ctx, "person", a.light_id);
+    case "answerLike":
+      return answerLike(ctx, "person", { like_id: a.like_id, answer: a.answer });
+    case "withdrawLike":
+      return withdrawLike(ctx, "person", a.like_id);
+    case "createListing":
+      return createListing(ctx, "person", toListingInput(a.listing));
+    case "editListing":
+      return editListing(ctx, "person", a.listing_id, toListingInput(a.listing));
+    case "removeListing":
+      return removeListing(ctx, "person", a.listing_id);
     case "turnBackOn":
-      return turnBackOn(ctx, "person", a.light_id);
+      return turnBackOn(ctx, "person", a.listing_id);
     case "setMandate":
       return setMandate(ctx, "person", {
         ...(a.may ? { may: stripUndefined(a.may) as Partial<Mandate["may"]> } : {}),
-        ...(a.knocks_per_day !== undefined ? { knocks_per_day: a.knocks_per_day } : {}),
+        ...(a.likes_per_day !== undefined ? { likes_per_day: a.likes_per_day } : {}),
       });
     case "verifyPerson":
       return verifyPerson(ctx, "person");
