@@ -61,9 +61,30 @@ CREATE TABLE IF NOT EXISTS removals (did_hash TEXT PRIMARY KEY, enrollment_remov
 }
 
 
-// Replace a member's copy atomically: write into a fresh directory, then swap.
+// After a process stops between the two renames, the last complete generation is
+// still under .old. The .staging generation is never read, even if it looks complete.
+export function currentCopyPath(target) {
+  return !fs.existsSync(target) && fs.existsSync(`${target}.old`) ? `${target}.old` : target
+}
+
+function recoverCopyPath(target) {
+  const current = currentCopyPath(target)
+  if (current !== target) fs.renameSync(current, target)
+}
+
+function replaceCopyPath(staging, target) {
+  const old = `${target}.old`
+  fs.rmSync(old, { recursive: true, force: true })
+  if (fs.existsSync(target)) fs.renameSync(target, old)
+  try { fs.renameSync(staging, target) }
+  catch (error) { recoverCopyPath(target); throw error }
+  fs.rmSync(old, { recursive: true, force: true })
+}
+
+// Write a new complete generation beside the previous one, then install it.
 export function writeCopy(dir, { records, blobs, repoCar, spaceStar, manifest }) {
   const staging = `${dir}.staging`
+  recoverCopyPath(dir)
   fs.rmSync(staging, { recursive: true, force: true })
   fs.mkdirSync(path.join(staging, 'blobs'), { recursive: true, mode: 0o700 })
   fs.mkdirSync(path.join(staging, 'sealed'), { recursive: true, mode: 0o700 })
@@ -79,51 +100,58 @@ export function writeCopy(dir, { records, blobs, repoCar, spaceStar, manifest })
   }
   if (fs.existsSync(path.join(dir, 'sealed'))) fs.cpSync(path.join(dir, 'sealed'), path.join(staging, 'sealed'), { recursive: true })
   // The chat copy belongs to the member's chat Space and is replaced only by writeChats.
-  if (fs.existsSync(path.join(dir, 'chats'))) fs.cpSync(path.join(dir, 'chats'), path.join(staging, 'chats'), { recursive: true })
+  const chats = currentCopyPath(path.join(dir, 'chats'))
+  if (fs.existsSync(chats)) fs.cpSync(chats, path.join(staging, 'chats'), { recursive: true })
   if (!repoCar && fs.existsSync(path.join(dir, 'repo.car'))) fs.copyFileSync(path.join(dir, 'repo.car'), path.join(staging, 'repo.car'))
-  const old = `${dir}.old`
-  fs.rmSync(old, { recursive: true, force: true })
-  if (fs.existsSync(dir)) fs.renameSync(dir, old)
-  fs.renameSync(staging, dir)
-  fs.rmSync(old, { recursive: true, force: true })
+  replaceCopyPath(staging, dir)
 }
 
 export function readCopy(dir) {
-  const read = name => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))
+  const current = currentCopyPath(dir)
+  const read = name => JSON.parse(fs.readFileSync(path.join(current, name), 'utf8'))
   return { records: read('records.json'), manifest: read('manifest.json') }
+}
+
+export function readCopyManifest(dir) {
+  return JSON.parse(fs.readFileSync(path.join(currentCopyPath(dir), 'manifest.json'), 'utf8'))
 }
 
 // The chat Space's copy, kept beside the profile copy: every record, the Space archive when the host gave one at the
 // same revision, and a manifest with the revision and digest. Replaced whole (never record by record), so a copy that
 // exists is always one complete read of the Space.
 export function writeChats(dir, { records, spaceStar, manifest }) {
+  recoverCopyPath(dir)
   const target = path.join(dir, 'chats')
   const staging = `${target}.staging`
-  const old = `${target}.old`
+  recoverCopyPath(target)
   fs.rmSync(staging, { recursive: true, force: true })
   fs.mkdirSync(staging, { recursive: true, mode: 0o700 })
   fs.writeFileSync(path.join(staging, 'records.json'), JSON.stringify(records), { mode: 0o600 })
   fs.writeFileSync(path.join(staging, 'manifest.json'), JSON.stringify(manifest), { mode: 0o600 })
   if (spaceStar) fs.writeFileSync(path.join(staging, 'space.star'), spaceStar, { mode: 0o600 })
-  fs.rmSync(old, { recursive: true, force: true })
-  if (fs.existsSync(target)) fs.renameSync(target, old)
-  fs.renameSync(staging, target)
-  fs.rmSync(old, { recursive: true, force: true })
+  replaceCopyPath(staging, target)
 }
 
 export function readChats(dir) {
-  const target = path.join(dir, 'chats')
+  const target = currentCopyPath(path.join(currentCopyPath(dir), 'chats'))
   if (!fs.existsSync(path.join(target, 'manifest.json'))) return null
   const read = name => JSON.parse(fs.readFileSync(path.join(target, name), 'utf8'))
   return { records: read('records.json'), manifest: read('manifest.json'), starFile: fs.existsSync(path.join(target, 'space.star')) ? path.join(target, 'space.star') : null }
 }
 
+export function hasChatCopy(dir) {
+  const target = currentCopyPath(path.join(currentCopyPath(dir), 'chats'))
+  return fs.existsSync(path.join(target, 'manifest.json')) && fs.existsSync(path.join(target, 'records.json'))
+}
+
 export function removeChats(dir) {
-  for (const name of ['chats', 'chats.staging', 'chats.old']) fs.rmSync(path.join(dir, name), { recursive: true, force: true })
+  for (const root of [dir, `${dir}.staging`, `${dir}.old`]) {
+    for (const name of ['chats', 'chats.staging', 'chats.old']) fs.rmSync(path.join(root, name), { recursive: true, force: true })
+  }
 }
 
 export function sealedNames(dir) {
-  const target = path.join(dir, 'sealed')
+  const target = path.join(currentCopyPath(dir), 'sealed')
   try { return fs.readdirSync(target).filter(name => name.endsWith('.json') && !name.startsWith('.')).map(name => name.replace(/\.json$/, '')) } catch { return [] }
 }
 
@@ -144,6 +172,7 @@ export function writeSealedFile(file, value) {
 // Every sealed record of a member. A record that cannot be read is reported on its own
 // (left out of `sealed`, named in `unreadable`) so one damaged file never hides the others.
 export function readAllSealed(dir) {
+  dir = currentCopyPath(dir)
   const sealed = {}
   const unreadable = {}
   for (const name of sealedNames(dir)) {
@@ -157,16 +186,17 @@ export function readAllSealed(dir) {
 // Remove the whole copy and report exactly what was deleted.
 export function destroyCopy(dir) {
   const tally = { records: 0, blobs: 0, sealed: 0, bytes: 0 }
-  if (fs.existsSync(dir)) {
-    try { tally.records = JSON.parse(fs.readFileSync(path.join(dir, 'records.json'), 'utf8')).length } catch {}
+  const current = currentCopyPath(dir)
+  if (fs.existsSync(current)) {
+    try { tally.records = JSON.parse(fs.readFileSync(path.join(current, 'records.json'), 'utf8')).length } catch {}
     // Only added when a chat copy existed, so the receipt of a member without chats keeps its old shape.
     try {
-      const chats = JSON.parse(fs.readFileSync(path.join(dir, 'chats', 'records.json'), 'utf8')).length
-      tally.chatRecords = chats
-      for (const name of fs.readdirSync(path.join(dir, 'chats'))) tally.bytes += fs.statSync(path.join(dir, 'chats', name)).size
+      const chats = currentCopyPath(path.join(current, 'chats'))
+      tally.chatRecords = JSON.parse(fs.readFileSync(path.join(chats, 'records.json'), 'utf8')).length
+      for (const name of fs.readdirSync(chats)) tally.bytes += fs.statSync(path.join(chats, name)).size
     } catch {}
     const count = (sub, key) => {
-      const target = path.join(dir, sub)
+      const target = path.join(current, sub)
       if (!fs.existsSync(target)) return
       for (const name of fs.readdirSync(target)) { tally[key] += 1; tally.bytes += fs.statSync(path.join(target, name)).size }
     }

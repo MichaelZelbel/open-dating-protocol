@@ -31,12 +31,14 @@ The home's account identities sit on the public PLC registry, and the recovery k
 
 ### Unattended installs
 
-Every answer can be a flag or an environment variable instead (`install-home.sh --help` lists them; sudo drops your environment, so use `sudo -E` or `sudo ODP_PDS_HOST=... bash ...`), and `--non-interactive` makes the command fail with the full list of missing answers instead of asking. A recovery key is required: pass `--recovery-did did:key:...`, or `--print-recovery-key-once` to create one and show it once on a terminal. That flag needs a real terminal: without one (cloud-init, CI, a plain `ssh host cmd`) the installer stops before a key is made, and you use `--recovery-did` instead, or `ssh -t` so there is a terminal. Example:
+Every answer can be a flag or an environment variable instead (`install-home.sh --help` lists them), and `--non-interactive` reports missing answers instead of asking. Put the SMTP URL in a root-owned, mode-600 file with one line, for example `/root/odp-smtp-url`. Use the usual `smtps://user:password@host:465/` form and URL-encode special characters. Supply an existing partner key with `--partner-secret-file` and the same file permissions. The deprecated `--smtp-url` and `--partner-secret` flags expose their values in process arguments.
+
+A recovery key is required. Pass `--recovery-did did:key:...`, or use `--print-recovery-key-once` from a terminal to create the key and show it once. Over SSH, use `ssh -t` to allocate a terminal.
 
 ```sh
 sudo bash deploy/self-host/install-home.sh --non-interactive \
   --pds-host pds.example.org --contact-email admin@example.org \
-  --smtp-url 'smtps://user:password@smtp.example.org:465/' \
+  --smtp-url-file /root/odp-smtp-url \
   --partner-id first-client --partner-origin https://app.example.org \
   --partner-verify-url https://app.example.org/odp/verify-adult \
   --recovery-did did:key:z...

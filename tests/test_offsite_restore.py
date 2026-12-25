@@ -44,17 +44,20 @@ class OffsiteRestoreTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.restored = Path(self.temp.name) / 'restored'
         for name in ('pds', 'admission'):
-            (self.restored / name).mkdir(parents=True)
-            connection = sqlite3.connect(self.restored / name / 'state.sqlite')
-            try:
-                connection.execute('CREATE TABLE synthetic (value TEXT)')
-                connection.commit()
-            finally:
-                connection.close()
+            self.write_database(self.restored / name / 'state.sqlite')
         config = self.restored / 'open-dating-protocol'
         config.mkdir()
         for name in ('pds.env', 'deploy.env', 'authority.env', 'admission.env'):
             (config / name).write_text('KEY=value\n', encoding='utf-8')
+
+    def write_database(self, database):
+        database.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(database)
+        try:
+            connection.execute('CREATE TABLE synthetic (value TEXT)')
+            connection.commit()
+        finally:
+            connection.close()
 
     def write_examples(self, state=None, handles=None):
         state = example_state() if state is None else state
@@ -115,7 +118,29 @@ class OffsiteRestoreTests(unittest.TestCase):
     def test_examples_do_not_hide_missing_pds_state(self):
         self.write_examples()
         (self.restored / 'admission' / 'state.sqlite').unlink()
+        self.write_database(self.restored / 'pds' / 'another.sqlite')
         with self.assertRaisesRegex(ValueError, 'PDS or admission SQLite state'):
+            verifier.check_restore(self.restored)
+
+    def test_empty_sqlite_file_is_refused(self):
+        (self.restored / 'pds' / 'state.sqlite').write_bytes(b'')
+        with self.assertRaisesRegex(ValueError, 'no valid header'):
+            verifier.check_restore(self.restored)
+
+    def test_standby_needs_its_database_key_and_matching_config_files(self):
+        standby = self.restored / 'standby'
+        standby.mkdir()
+        key = standby / 'attestation-key.json'
+        key.write_text('{"wrapped":"v1:synthetic"}', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'not its attestation key and database'):
+            verifier.check_restore(self.restored)
+        self.write_database(standby / 'standby.sqlite')
+        with self.assertRaisesRegex(ValueError, 'lacks the standby configuration'):
+            verifier.check_restore(self.restored)
+        (self.restored / 'open-dating-protocol' / 'standby.env').write_text('KEY=value\n', encoding='utf-8')
+        self.assertEqual(verifier.check_restore(self.restored), (3, 0))
+        key.unlink()
+        with self.assertRaisesRegex(ValueError, 'not its attestation key and database'):
             verifier.check_restore(self.restored)
 
     def test_stage_refuses_existing_destination_and_live_tree(self):

@@ -74,17 +74,27 @@ function overlayEnvOnPartners(partners, env, warn) {
   if (name && !partner.name) partner.name = name
 }
 
+function httpsEndpoint(value) {
+  if (typeof value !== 'string') return false
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && !url.username && !url.password
+  } catch {
+    return false
+  }
+}
+
 function validate(partners) {
   for (const [id, partner] of Object.entries(partners)) {
-    if (!appIdPattern.test(id) || !/^https:\/\//.test(partner.origin)) throw Error(`Invalid configuration for app ${id}`)
+    if (!appIdPattern.test(id) || !httpsEndpoint(partner?.origin)) throw Error(`Invalid configuration for app ${id}`)
     if (partner.type === 'supabase-adult') {
-      if (!/^https:\/\//.test(partner.url) || !partner.publicKey || !partner.serviceKey) throw Error(`Invalid ${id} Supabase adapter`)
+      if (!httpsEndpoint(partner.url) || !partner.publicKey || !partner.serviceKey) throw Error(`Invalid ${id} Supabase adapter`)
     } else if (partner.type === 'http-adult') {
-      if (!/^https:\/\//.test(partner.verifyUrl) || !partner.secret) throw Error(`Invalid ${id} HTTP adapter`)
+      if (!httpsEndpoint(partner.verifyUrl) || !partner.secret) throw Error(`Invalid ${id} HTTP adapter`)
     } else throw Error(`Unsupported partner adapter ${id}`)
     if (partner.webhook !== undefined) {
       const { url, token } = partner.webhook ?? {}
-      if (typeof url !== 'string' || !url || typeof token !== 'string' || !token) throw Error(`Invalid ${id} webhook`)
+      if (!httpsEndpoint(url) || typeof token !== 'string' || !token) throw Error(`Invalid ${id} webhook`)
     }
   }
 }
@@ -104,9 +114,13 @@ function chooseDefaultApp(partners, homeAppId) {
 // no path was set; a path the operator set that points at nothing stops the service, so an app taken
 // out of the file is never brought back by the environment.
 export function readPartnersFile({ file, explicit, fs }) {
-  if (fs.existsSync(file)) return fs.readFileSync(file, 'utf8')
-  if (explicit) throw Error('The partners file is not there')
-  return undefined
+  try {
+    return fs.readFileSync(file, 'utf8')
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    if (explicit) throw Error('The partners file is not there')
+    return undefined
+  }
 }
 
 export function loadApps({ env, partnersJson, warn = console.error }) {
@@ -121,6 +135,16 @@ export function loadApps({ env, partnersJson, warn = console.error }) {
   validate(partners)
   const webhooks = Object.fromEntries(Object.entries(partners).filter(([, partner]) => partner.webhook).map(([id, partner]) => [id, partner.webhook]))
   return { partners, defaultAppId: chooseDefaultApp(partners, env.ODP_HOME_APP_ID), webhooks }
+}
+
+export function appSettingsReader({ env, file, fs }) {
+  let requireFile = Boolean(env.ODP_PARTNERS_FILE)
+  return warn => {
+    const partnersJson = readPartnersFile({ file, explicit: requireFile, fs })
+    const settings = loadApps({ env, partnersJson, warn })
+    if (partnersJson !== undefined) requireFile = true
+    return settings
+  }
 }
 
 // A browser page may use only the app it names. A request without a client header (a preflight, a public
@@ -149,7 +173,7 @@ export async function notifyWebhooks(webhooks, { fetchImpl = fetch, timeoutMs = 
   await Promise.allSettled(Object.entries(webhooks).map(async ([id, { url, token }]) => {
     try {
       const response = await fetchImpl(url, {
-        method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        method: 'POST', redirect: 'error', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify({ operation: 'scheduled' }), signal: AbortSignal.timeout(timeoutMs),
       })
       if (!response.ok) log(`Partner sync webhook for ${id} returned HTTP ${response.status}`)

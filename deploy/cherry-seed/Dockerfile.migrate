@@ -4,4 +4,5 @@ WORKDIR /migrate
 RUN npm install --no-save --no-audit --no-fund pg@8.23.1
 COPY apps/cherry-seed/scripts ./scripts
 COPY apps/cherry-seed/db ./db
-CMD ["node", "scripts/migrate-local.mjs"]
+COPY deploy/cherry-seed/run-migrations.mjs ./scripts/
+CMD ["node", "scripts/run-migrations.mjs"]

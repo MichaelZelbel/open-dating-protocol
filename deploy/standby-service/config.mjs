@@ -1,5 +1,7 @@
 import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
+import { unwrapSecret, wrapSecret } from './common.mjs'
 import { newAttestationKey } from './space-read.mjs'
 
 // `admin` is true only for the operator command: the long-running service never needs the
@@ -34,21 +36,41 @@ export function loadConfig(env = process.env, { admin = false } = {}) {
   for (const [name, value] of [['ODP_STANDBY_MIN_PRIMARY_DOWN_MINUTES', config.minPrimaryDownMinutes], ['ODP_STANDBY_MAX_COPY_GAP_MINUTES', config.maxCopyGapMinutes], ['ODP_STANDBY_PROBE_GAP_SECONDS', config.probeGapSeconds]]) {
     if (!Number.isFinite(value) || value < 0) throw new Error(`${name} must be a number, 0 or more`)
   }
-  if (config.keySecret.length < 16) throw new Error('Set ODP_STANDBY_KEY_SECRET to a random value of at least 16 characters; it wraps the rotation keys on disk')
+  if (config.keySecret.length < 16) throw new Error('Set ODP_STANDBY_KEY_SECRET to a random value of at least 16 characters; it wraps the standby keys on disk')
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(config.pds)) throw new Error('The PDS admin endpoint must be loopback')
   if (new URL(config.accountsOrigin).protocol !== 'https:') throw new Error('ODP_STANDBY_ACCOUNTS_ORIGIN must be https')
   if (config.plcUrl !== 'https://plc.directory' && !(allowLocal && /^http:\/\/[a-z0-9.-]+(:\d+)?$/.test(config.plcUrl))) {
     throw new Error('The PLC directory must be public or an explicitly enabled local lab')
   }
   fs.mkdirSync(config.dataDir, { recursive: true, mode: 0o700 })
-  config.attestationKey = loadAttestationKey(config.dataDir)
+  // The operator does not sign client attestations. In particular, a root invocation
+  // of the operator command must not create or replace the service user's key file.
+  if (!admin) config.attestationKey = loadAttestationKey(config.dataDir, config.keySecret)
   return config
 }
 
-function loadAttestationKey(dataDir) {
+function loadAttestationKey(dataDir, secret) {
   const file = path.join(dataDir, 'attestation-key.json')
-  if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'))
-  const key = newAttestationKey(`standby-${Date.now().toString(36)}`)
-  fs.writeFileSync(file, JSON.stringify(key), { mode: 0o600, flag: 'wx' })
-  return key
+  let stored
+  try { stored = JSON.parse(fs.readFileSync(file, 'utf8')) }
+  catch (error) { if (error.code !== 'ENOENT') throw error }
+  if (stored?.wrapped !== undefined && !stored.wrapped?.startsWith?.('v1:')) throw new Error('The saved standby attestation key has an unknown format')
+  const key = stored?.wrapped ? JSON.parse(unwrapSecret(secret, stored.wrapped))
+    : stored === undefined ? newAttestationKey(`standby-${Date.now().toString(36)}`) : stored
+  if (!key?.kid || !key.publicJwk || !key.privateJwk) throw new Error('The saved standby attestation key is incomplete')
+  if (stored?.wrapped) return key
+  const temporary = `${file}.${randomUUID()}.tmp`
+  try {
+    fs.writeFileSync(temporary, JSON.stringify({ wrapped: wrapSecret(secret, JSON.stringify(key)) }), { mode: 0o600, flag: 'wx', flush: true })
+    if (stored) fs.renameSync(temporary, file)
+    else {
+      try { fs.linkSync(temporary, file) }
+      catch (error) {
+        // A concurrent first startup installed its complete file first.
+        if (error.code === 'EEXIST') return loadAttestationKey(dataDir, secret)
+        throw error
+      }
+    }
+    return key
+  } finally { fs.rmSync(temporary, { force: true }) }
 }

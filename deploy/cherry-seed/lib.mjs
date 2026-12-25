@@ -155,6 +155,19 @@ export function writeInstance(dir, values) {
   return file
 }
 
+function replaceInstance(dir, values) {
+  const contents = renderEnv(values)
+  const staging = fs.mkdtempSync(path.join(dir, '.instance-env-'))
+  const file = path.join(staging, 'instance.env')
+  try {
+    fs.writeFileSync(file, contents, { mode: 0o600, flag: 'wx' })
+    fs.renameSync(file, path.join(dir, 'instance.env'))
+  } finally {
+    fs.rmSync(file, { force: true })
+    fs.rmdirSync(staging)
+  }
+}
+
 /** The feed token the home registers for an app has the `odp_` form its admission service checks. */
 const FEED_PREFIX = 'odp_'
 
@@ -179,6 +192,7 @@ export function productionSettings(values, { domain, smtpUrl, emailFrom, home, n
     CS_SMTP_FROM: emailFrom,
     CS_MAILER_AUTOCONFIRM: noEmailConfirm ? 'true' : 'false',
     CS_FEED_TOKEN: values.CS_FEED_TOKEN.startsWith(FEED_PREFIX) ? values.CS_FEED_TOKEN : FEED_PREFIX + values.CS_FEED_TOKEN,
+    CS_CHAT_COPIES_KEY: values.CS_CHAT_COPIES_KEY || token(),
   }
   if (home) {
     settings.CS_HOMES = JSON.stringify({
@@ -249,7 +263,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       // `node lib.mjs home-settings <state dir> <space uri>` adds the home's settings to the env file.
       const [, , , dir, spaceUri] = process.argv
       const values = readInstance(dir)
-      fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv({ ...values, ...sharedHomeSettings(values, { slug: values.CS_SLUG, port: values.CS_HOME_PORT ?? '9443', spaceUri }) }), { mode: 0o600 })
+      replaceInstance(dir, { ...values, ...sharedHomeSettings(values, { slug: values.CS_SLUG, port: values.CS_HOME_PORT ?? '9443', spaceUri }) })
       process.exit(0)
     }
     if (process.argv[2] === 'production') {
@@ -267,7 +281,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const values = readInstance(dir)
       const home = given['space-uri'] ? { name: given['home-name'], pdsHost: given['home-pds-host'], accountsHost: given['home-accounts-host'], spaceUri: given['space-uri'] } : undefined
       const next = { ...values, ...productionSettings(values, { domain: given.domain, smtpUrl: process.env.ODP_SMTP_URL, emailFrom: given['email-from'], home, noEmailConfirm: given['no-email-confirm'] === true }) }
-      fs.writeFileSync(path.join(dir, 'instance.env'), renderEnv(next), { mode: 0o600 })
+      replaceInstance(dir, next)
       process.exit(0)
     }
     if (process.argv[2] === 'partner') {

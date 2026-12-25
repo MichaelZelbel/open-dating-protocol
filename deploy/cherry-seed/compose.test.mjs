@@ -81,3 +81,12 @@ test('Kong and functions activate together only for standalone local-home config
     }
   }
 })
+
+test('only production configures the chat copy job with the same key as the worker', () => {
+  const local = renderServices([])
+  assert.equal(local.migrate.environment.CHERRY_SEED_CHAT_COPIES_KEY, undefined)
+  const production = renderServices(['-f', 'compose.production.yaml'], { CS_LAB_MODE: 'true' })
+  assert.ok(production.migrate.environment.CHERRY_SEED_CHAT_COPIES_KEY)
+  assert.equal(production.migrate.environment.CHERRY_SEED_CHAT_COPIES_KEY, production.functions.environment.ODP_CHAT_COPIES_KEY)
+  assert.equal(production.functions.environment.ODP_LAB_MODE, 'false')
+})

@@ -41,7 +41,7 @@ Each step can also be run alone, and a step can be repeated after an interruptio
    blob refused, the policy as expected, the identity pointing at the destination.
 
 `run` never switches the old account off. Do that yourself, after reading `verify`'s result:
-`node migrate.mjs deactivate-source ...` (it refuses before a clean `verify`).
+`node migrate.mjs deactivate-source ...` (it requires a previous clean `verify` and repeats verification before switching the source off).
 
 ## Options worth knowing
 

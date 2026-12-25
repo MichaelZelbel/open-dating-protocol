@@ -13,8 +13,9 @@ import {
 import {
   readAllChats,
   recordFields,
-  recordPage,
+  recordReader,
   recordText as text,
+  type ChatImportResult,
   type HomeRecord,
   type RecordPage,
 } from "../../../supabase/functions/_shared/chat-reading";
@@ -93,10 +94,11 @@ async function readMessages(call: HomeCall, reading: Reading): Promise<void> {
       })
     ).room;
   const nothing: RecordPage = { records: [], next: null };
+  let readPage = recordReader(call, did, CHAT_MESSAGE_COLLECTION);
   let pages = 0;
   const read = (cursor: string | null) => {
     if (++pages > MESSAGE_PAGES) throw new Stop();
-    return recordPage(call, did, CHAT_MESSAGE_COLLECTION, cursor);
+    return readPage(cursor);
   };
 
   let newest = reading.newest ?? LOWEST_KEY;
@@ -123,6 +125,7 @@ async function readMessages(call: HomeCall, reading: Reading): Promise<void> {
   } else rest = null;
 
   // everything, or what an earlier time did not get to
+  readPage = recordReader(call, did, CHAT_MESSAGE_COLLECTION);
   let fromTop = reading.whole;
   for (;;) {
     let page: RecordPage;
@@ -154,7 +157,9 @@ async function bringIn(): Promise<LookEnd> {
   if (!connection || connection.did !== did) return "shut";
   tellPages({ reading: "account" });
   const call = callOf(connection.request);
-  await readAllChats(call, did, (chats) => tell("bring_chats", { p_did: did, p_chats: chats }));
+  await readAllChats(call, did, (chats) =>
+    tell<ChatImportResult>("bring_chats", { p_did: did, p_chats: chats }),
+  );
   // That was all of them, or there are none: from now on every block counts and the profile may show.
   // What fits is found before a long history is read, too.
   await tell("connect_my_chats", { p_did: did, p_read: true });

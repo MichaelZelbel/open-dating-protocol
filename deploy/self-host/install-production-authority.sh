@@ -112,7 +112,7 @@ if [[ -f "$CONFIG/cherishly-feed-token" ]]; then
   install -m 0600 -o odp-admission -g odp-admission "$CONFIG/cherishly-feed-token" "$DATA/admission/cherishly-feed-token"
   runuser -u odp-admission -- node "$APP/register-existing-client.mjs" cherishly "$DATA/admission/admission.sqlite" "$DATA/admission/cherishly-feed-token"
 fi
-python3 - "$CONFIG" <<'PY'
+python3 - "$CONFIG" "$DATA/admission/partners.json" <<'PY'
 from pathlib import Path
 import json, sys
 root = Path(sys.argv[1])
@@ -131,6 +131,8 @@ desired = {'PDS_ADMIN_PASSWORD': pds['PDS_ADMIN_PASSWORD'],
            'ODP_SPACE_URI': space['spaceUri'], 'ODP_SPACE_AUTHORITY_DID': space['authorityDid'],
            'ODP_SPACE_AUTHORITY_HANDLE': space['authorityHandle'],
            'ODP_PUBLIC_PDS_URL': space['pdsUrl']}
+if (root / 'partners.json').exists() and not values.get('ODP_PARTNERS_FILE'):
+    desired['ODP_PARTNERS_FILE'] = sys.argv[2]
 deploy = dict(line.split('=', 1) for line in (root / 'deploy.env').read_text().splitlines() if '=' in line)
 desired['ODP_PDS_URL'] = 'http://127.0.0.1:' + deploy['PDS_LOCAL_PORT']
 if (root / 'cherishly-webhook-token').exists():

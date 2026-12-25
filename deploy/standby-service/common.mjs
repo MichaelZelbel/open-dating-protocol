@@ -133,7 +133,7 @@ async function readCapped(body, maxBytes) {
 
 // JSON by default; `raw` returns bytes. Every body is read with a size cap because the
 // answering server may be hostile. `guard` pins the connection to public addresses.
-export async function jfetch(url, { method, body, headers, token, raw, timeout = 15000, maxBytes, guard = false } = {}) {
+export async function jfetch(url, { method, body, headers, token, raw, timeout = 15000, maxBytes, guard = false, redactError = false } = {}) {
   const h = new Headers(headers)
   if (token) h.set('authorization', `Bearer ${token}`)
   let payload
@@ -146,7 +146,11 @@ export async function jfetch(url, { method, body, headers, token, raw, timeout =
     ? await guardedRequest(url, { method: verb, headers: h, payload, timeout })
     : await fetch(url, { method: verb, headers: h, body: payload, redirect: 'error', signal: AbortSignal.timeout(timeout) })
   const limit = maxBytes ?? (raw ? 64 * 1024 * 1024 : 16 * 1024 * 1024)
-  if (Number(response.headers.get('content-length')) > limit) throw answeredBy(new HttpError(413, 'Response too large'))
+  if (Number(response.headers.get('content-length')) > limit) {
+    if (guard) response.body?.destroy()
+    else await response.body?.cancel().catch(() => {})
+    throw answeredBy(new HttpError(413, 'Response too large'))
+  }
   const bytes = await readCapped(response.body ?? [], limit)
   if (raw) {
     if (!response.ok) throw answeredBy(new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status}`))
@@ -156,7 +160,9 @@ export async function jfetch(url, { method, body, headers, token, raw, timeout =
   let data
   try { data = text ? JSON.parse(text) : undefined } catch { data = { message: text.slice(0, 200) } }
   if (!response.ok) {
-    throw answeredBy(new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status} ${data?.error ?? ''} ${data?.message ?? ''}`.trim(), data?.error))
+    const status = `${new URL(url).pathname}: HTTP ${response.status}`
+    if (redactError) throw answeredBy(new HttpError(response.status, status))
+    throw answeredBy(new HttpError(response.status, `${status} ${data?.error ?? ''} ${data?.message ?? ''}`.trim(), data?.error))
   }
   return data
 }

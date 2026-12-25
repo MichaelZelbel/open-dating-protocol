@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { test } from 'node:test'
-import { feedTokenPolicy, loadApps, notifyWebhooks, originPolicy, readPartnersFile } from './apps-config.mjs'
+import { appSettingsReader, feedTokenPolicy, loadApps, notifyWebhooks, originPolicy, readPartnersFile } from './apps-config.mjs'
 
 const quiet = () => {}
 const file = partners => JSON.stringify(partners)
@@ -42,6 +42,7 @@ test('each webhook uses its own token and a failing one does not stop the others
   const calls = []
   const logs = []
   const fetchImpl = async (url, init) => {
+    assert.equal(init.redirect, 'error')
     calls.push([url, init.headers.authorization])
     if (url.startsWith('https://alpha')) throw new Error('boom alpha-token')
     return { ok: true }
@@ -109,6 +110,7 @@ test('errors never repeat file or setting contents', () => {
   assert.throws(() => loadApps({ env: { ODP_CHERISHLY_APP_PUBLIC_JWK: '{secret' , ...oldEnv } }), error => !/secret/.test(error.message))
   assert.throws(() => loadApps({ env: {}, partnersJson: file({ alpha: supabase('http://insecure.example.net', { serviceKey: 'leak-me' }) }) }), error => /alpha/.test(error.message) && !/leak-me/.test(error.message))
   assert.throws(() => loadApps({ env: {}, partnersJson: file({ alpha: supabase('https://a.example.net', { webhook: { url: 'https://h', token: '' } }) }) }), /alpha webhook/)
+  assert.throws(() => loadApps({ env: {}, partnersJson: file({ alpha: supabase('https://a.example.net', { webhook: { url: 'http://h.example.net', token: 't' } }) }) }), /alpha webhook/)
 })
 
 test('a feed token serves only its own app, and only while that app is in the partners file', () => {
@@ -124,10 +126,11 @@ test('a feed token serves only its own app, and only while that app is in the pa
 })
 
 test('an explicit partners path that is missing stops the service; an unset one keeps the environment mode', () => {
-  const fakeFs = (text) => ({ existsSync: () => text !== undefined, readFileSync: () => text })
-  assert.throws(() => readPartnersFile({ file: '/secret/place.json', explicit: true, fs: fakeFs() }), (error) => error.message === 'The partners file is not there')
-  assert.equal(readPartnersFile({ file: '/x', explicit: false, fs: fakeFs() }), undefined)
-  assert.equal(readPartnersFile({ file: '/x', explicit: true, fs: fakeFs('{}') }), '{}')
+  const withError = code => ({ readFileSync: () => { throw Object.assign(new Error(), { code }) } })
+  assert.throws(() => readPartnersFile({ file: '/secret/place.json', explicit: true, fs: withError('ENOENT') }), (error) => error.message === 'The partners file is not there')
+  assert.equal(readPartnersFile({ file: '/x', explicit: false, fs: withError('ENOENT') }), undefined)
+  assert.throws(() => readPartnersFile({ file: '/x', explicit: false, fs: withError('EACCES') }), { code: 'EACCES' })
+  assert.equal(readPartnersFile({ file: '/x', explicit: true, fs: { readFileSync: () => '{}' } }), '{}')
 })
 
 test('the environment does not bring back an app the partners file no longer lists', () => {
@@ -136,4 +139,20 @@ test('the environment does not bring back an app the partners file no longer lis
   assert.deepEqual(Object.keys(partners), ['beta'])
   assert.equal(feedTokenPolicy(partners, 'alpha', undefined).allowed, false)
   assert.deepEqual(Object.keys(loadApps({ env, partnersJson: undefined }).partners), ['alpha'])
+})
+
+test('once the service uses a partners file it requires that file on later reads', () => {
+  let contents
+  const fs = { readFileSync() {
+    if (contents === undefined) throw Object.assign(new Error(), { code: 'ENOENT' })
+    return contents
+  } }
+  const readApps = appSettingsReader({ env: oldEnv, file: '/partners.json', fs })
+  assert.deepEqual(Object.keys(readApps().partners), ['cherishly'])
+  contents = file({ beta: two().beta })
+  assert.deepEqual(Object.keys(readApps().partners), ['beta'])
+  contents = undefined
+  assert.throws(readApps, /The partners file is not there/)
+  contents = '{}'
+  assert.deepEqual(Object.keys(readApps().partners), [])
 })

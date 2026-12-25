@@ -3,6 +3,8 @@ set -Eeuo pipefail
 
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 self_host="$source_dir/deploy/self-host"
+# shellcheck source=deploy/self-host/read-secret-file.sh
+source "$self_host/read-secret-file.sh"
 cherry="$source_dir/deploy/cherry-seed"
 home_config=/etc/open-dating-protocol
 home_data=/var/lib/open-dating-protocol
@@ -29,7 +31,8 @@ Unattended runs pass the same answers as flags or CHERRY_SEED_* environment vari
   --domain D            CHERRY_SEED_DOMAIN         the app's domain; the API answers at api.<domain>
   --contact-email E     CHERRY_SEED_CONTACT_EMAIL  operator contact address
   --email-from E        CHERRY_SEED_EMAIL_FROM     sender of sign-up mail (asked for; required with --non-interactive)
-  --smtp-url URL        CHERRY_SEED_SMTP_URL       smtps://user:password@host:465/ (URL-encode special characters)
+  --smtp-url-file F     root-owned mode-600 file with one SMTP URL (URL-encode special characters)
+  --smtp-url URL        CHERRY_SEED_SMTP_URL       deprecated flag, use --smtp-url-file
   --home local|existing CHERRY_SEED_HOME           install a home on this server too (default), or use the home
                                                    already installed on this server
   --home-pds-host H     CHERRY_SEED_HOME_PDS_HOST  the home's account server name, e.g. pds.example.org
@@ -65,7 +68,7 @@ for name in CHERRY_SEED_NAME CHERRY_SEED_LOOK CHERRY_SEED_PURPOSE CHERRY_SEED_DO
   CHERRY_SEED_APP_ID CHERRY_SEED_APP_PORT CHERRY_SEED_API_PORT CHERRY_SEED_SERVER_IP; do
   [[ -z "${!name:-}" ]] || given[$name]="${!name}"
 done
-dry_run=false non_interactive=false print_key_once=false skip_dns=false skip_smtp=false
+dry_run=false non_interactive=false print_key_once=false skip_dns=false skip_smtp=false smtp_url_file=''
 no_email_confirm=false allow_real_domain=false
 while (($#)); do
   flag="$1"
@@ -78,7 +81,10 @@ while (($#)); do
     --domain) value_flag CHERRY_SEED_DOMAIN "${2:-}"; shift 2 ;;
     --contact-email) value_flag CHERRY_SEED_CONTACT_EMAIL "${2:-}"; shift 2 ;;
     --email-from) value_flag CHERRY_SEED_EMAIL_FROM "${2:-}"; shift 2 ;;
-    --smtp-url) value_flag CHERRY_SEED_SMTP_URL "${2:-}"; shift 2 ;;
+    --smtp-url)
+      value_flag CHERRY_SEED_SMTP_URL "${2:-}"; smtp_url_file=''; shift 2
+      printf 'Deprecated: pass --smtp-url-file to keep the SMTP password out of process arguments.\n' >&2 ;;
+    --smtp-url-file) smtp_url_file="${2:-}"; [[ -n "$smtp_url_file" ]] || die "Missing value for $flag." 2; shift 2 ;;
     --home) value_flag CHERRY_SEED_HOME "${2:-}"; shift 2 ;;
     --home-pds-host) value_flag CHERRY_SEED_HOME_PDS_HOST "${2:-}"; shift 2 ;;
     --home-accounts-host) value_flag CHERRY_SEED_HOME_ACCOUNTS_HOST "${2:-}"; shift 2 ;;
@@ -101,6 +107,9 @@ while (($#)); do
 done
 if ! $dry_run; then
   [[ "${EUID:-$(id -u)}" -eq 0 ]] || { usage >&2; die 'Run this installer with sudo (or add --dry-run to see what it would do).' 2; }
+fi
+if [[ -n "$smtp_url_file" ]]; then
+  given[CHERRY_SEED_SMTP_URL]="$(read_secret_file --smtp-url-file "$smtp_url_file")"
 fi
 [[ "$source_dir" != *[[:space:]]* ]] || die 'Keep this checkout at a path without spaces: the service runs from it.' 2
 
@@ -199,7 +208,7 @@ PY
 )"
   unset _smtp_pass _smtp_host _smtp_port _smtp_user
 fi
-[[ -n "${CHERRY_SEED_SMTP_URL:-}" ]] || missing+=('--smtp-url (CHERRY_SEED_SMTP_URL)')
+[[ -n "${CHERRY_SEED_SMTP_URL:-}" ]] || missing+=('--smtp-url-file (or CHERRY_SEED_SMTP_URL)')
 if [[ -z "${CHERRY_SEED_HOME:-}" ]] && $interactive; then
   cat <<'EOF'
 The home keeps your members' profiles.

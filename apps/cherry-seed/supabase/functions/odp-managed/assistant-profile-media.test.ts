@@ -1,5 +1,5 @@
 import { assertEquals, assertMatch } from "jsr:@std/assert";
-import { unzipSync } from "npm:fflate@0.8.2";
+import { unzipSync } from "npm:fflate@0.8.3";
 import {
   canonicalPolicy,
   LISTING_COLLECTION,

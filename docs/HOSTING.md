@@ -25,7 +25,9 @@ bash install/install-pds.sh --verify-source
 bash install/install-pds.sh --install
 ```
 
-The wrapper downloads the official PDS installer from a fixed upstream commit and checks its SHA-256 hash before running it. The official installer is interactive. It asks for the public domain and email addresses, and can create an account. It installs Docker, the PDS, Caddy, and a system service as needed. The official compose file and container tags follow upstream updates, so the wrapper does not freeze every binary version.
+The wrapper verifies SHA-256 hashes for the official installer, Compose template, and `pdsadmin` scripts from one reviewed upstream commit. The installer uses the verified files and installs the `pdsadmin` command bundle under `/usr/local/lib/odp-pdsadmin`. It asks for the public domain and email addresses, and can create an account. It installs Docker, the PDS, Caddy, and a system service as needed.
+
+Container image tags follow upstream updates. `pdsadmin update` pulls those images using the verified Compose template. A new Compose template or set of administration scripts needs a reviewed wrapper update.
 
 The wrapper refuses an existing `/pds` directory or `pds.service`; it is for a first install, not an update. Keep the administrator secrets and account recovery material out of this repository.
 

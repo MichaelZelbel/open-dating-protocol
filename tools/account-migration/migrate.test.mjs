@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { alphaToBeta, betaToAlpha, buildConfig, convertAlphaContent, destinationPolicy, hostDid, parseSpaceUri, plan, refuseAlphaAddressesInContent, rotationKeyList, sameRecords, spaceKey, spaceUri } from './lib.mjs'
+import { alphaToBeta, betaToAlpha, buildConfig, convertAlphaContent, deactivateSource, destinationPolicy, hostDid, parseSpaceUri, plan, refuseAlphaAddressesInContent, rotationKeyList, sameRecords, spaceKey, spaceUri } from './lib.mjs'
 
 const did = 'did:plc:abcdefghijklmnopqrstuvwx'
 const base = { did, source: 'https://pds.old.test', dest: 'https://pds.new.test', exportDir: '/tmp/odp-export-test' }
@@ -76,6 +76,11 @@ test('the configuration refuses insecure addresses and reads secrets only from t
   assert.equal(config.plcUrl, 'https://plc.directory')
   assert.equal(config.spaces[0].uri, `at:space/${did}/com.opendatingprotocol.datingSpace/profile`)
   assert.ok(!plan(config).includes('secret-value'))
+})
+
+test('deactivation refuses to turn off a source at the destination address', async () => {
+  const config = buildConfig({ ...base, dest: base.source }, {})
+  await assert.rejects(() => deactivateSource(config), /source and destination addresses must differ/)
 })
 
 test('--allowed-app none means a policy with no apps', () => {

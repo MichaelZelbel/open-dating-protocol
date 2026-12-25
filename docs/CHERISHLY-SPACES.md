@@ -54,7 +54,7 @@ clients register a trusted server-side eligibility adapter, identified with the
 or an HTTPS adult verification endpoint. The latter receives the signed-in
 user's bearer token plus a private partner key and returns
 `{subject,age,emailConfirmed,adultConfirmed,consent}`. The authority requires
-age at least 18 and all three booleans true. Its operator stores partner
+an integer age of at least 18 and all three booleans true. Its operator stores partner
 settings in a mode-600 `partners.json`, copied to its private data directory
 by the installer. The browser cannot vouch for its own age. This admission
 policy does not make the profile format Cherishly-owned.

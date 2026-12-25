@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { P256Keypair } from '@atproto/crypto'
+import { COMMIT_MAC_PROFILE, createCommitMacHeaders, decapsulate, parseMacRequest } from '@atproto/space'
 import { checkMemberEmail, contentDigest, unwrapSecret } from './common.mjs'
 import { createService } from './server.mjs'
 import { chatSpace, newAttestationKey } from './space-read.mjs'
@@ -157,7 +158,7 @@ test('enrolment takes the member email, stores it encrypted, shows it nowhere, r
 
 // A stand-in for the member's home: the chat Space with a policy (who may read it), paged records, a revision.
 async function fakeHome({ spaces }) {
-  const kem = (await P256Keypair.create()).did()
+  const kem = await P256Keypair.create()
   const home = await listen(async (req, res) => {
     const url = new URL(req.url, 'http://x')
     const method = url.pathname.replace('/xrpc/com.atproto.space.', '')
@@ -165,10 +166,17 @@ async function fakeHome({ spaces }) {
     const state = spaces[space]
     if (method === 'authorizeSpaceSync') return state?.readable ? json(res, 200, { credential: 'credential' }) : json(res, 400, { error: 'NotAllowed', message: 'no' })
     if (!state) return json(res, 404, {})
-    if (method === 'getLatestCommit') return json(res, 200, { commit: { rev: String(state.rev) } })
+    if (method === 'getLatestCommit') {
+      const request = parseMacRequest(req.headers['accept-signature'], COMMIT_MAC_PROFILE)
+      const data = Buffer.from('fictional Space state')
+      const commit = { space, repo: did, ver: 1, rev: String(state.rev), data }
+      const { headers } = createCommitMacHeaders(commit, { ...request, sharedSecret: decapsulate(kem, request.keyShare) })
+      for (const [name, value] of Object.entries(headers)) res.setHeader(name, value)
+      return json(res, 200, { commit: { ...commit, data: { $bytes: data.toString('base64') } } })
+    }
     if (method === 'listRecords') {
       state.listCalls = (state.listCalls ?? 0) + 1
-      if (state.failAfterPages != null && state.listCalls > state.failAfterPages) return json(res, 500, { error: 'InternalServerError', message: 'boom' })
+      if (state.failAfterPages != null && state.listCalls > state.failAfterPages) return json(res, 500, { error: 'InternalServerError', message: SECRET })
       if (state.changeWhileReading) state.rev += 1
       const start = Number(url.searchParams.get('cursor') ?? 0)
       const page = state.records.slice(start, start + 100)
@@ -176,7 +184,7 @@ async function fakeHome({ spaces }) {
     }
     json(res, 404, {})
   })
-  const doc = { service: [{ id: '#atproto_pds', serviceEndpoint: home.origin }], verificationMethod: [{ id: `${did}#atproto_kem`, publicKeyMultibase: kem.slice('did:key:'.length) }] }
+  const doc = { service: [{ id: '#atproto_pds', serviceEndpoint: home.origin }], verificationMethod: [{ id: `${did}#atproto_kem`, publicKeyMultibase: kem.did().slice('did:key:'.length) }] }
   return { ...home, doc, pds: home.origin }
 }
 function syncContext(dir) {
@@ -237,9 +245,14 @@ test('chat copy: an account without a readable chat Space is fine, and losing th
     spaces[chatSpace(did)].readable = true
     assert.equal((await syncChatsLocked(ctx, did, { doc: home.doc, pds: home.pds })).state, 'ok')
     spaces[chatSpace(did)].readable = false
-    assert.equal((await syncChatsLocked(ctx, did, { doc: home.doc, pds: home.pds })).state, 'failed')
-    assert.equal(store.get(did).chat_records, 3, 'the last complete copy is still described')
-    assert(readChats(store.dir(did)))
+    for (let poll = 0; poll < 2; poll += 1) {
+      assert.equal((await syncChatsLocked(ctx, did, { doc: home.doc, pds: home.pds })).state, 'failed')
+      assert.equal(store.get(did).chat_records, 3, 'the last complete copy is still described')
+      assert(readChats(store.dir(did)))
+    }
+    spaces[chatSpace(did)].readable = true
+    assert.deepEqual(await syncChatsLocked(ctx, did, { doc: home.doc, pds: home.pds }), { state: 'ok', changed: false })
+    assert.equal(store.get(did).chat_state, 'ok')
   } finally { await close(home.server); store.db.close(); fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
@@ -249,7 +262,13 @@ async function fakeNewHome({ dropOne = false } = {}) {
   const home = await listen(async (req, res) => {
     const url = new URL(req.url, 'http://x')
     const method = url.pathname.replace('/xrpc/com.atproto.space.', '')
-    if (method === 'createSpace') { state.created.push(await bodyOf(req)); return json(res, 200, { space: 'x' }) }
+    if (method === 'createSpace') {
+      const body = await bodyOf(req)
+      if (state.created.length) return json(res, 409, { error: 'AlreadyExists' })
+      state.created.push(body)
+      return json(res, 200, { space: 'x' })
+    }
+    if (method === 'getSpace') return json(res, 200, { policy: state.created[0].policy })
     if (method === 'putRecord') {
       const body = await bodyOf(req)
       state.puts += 1

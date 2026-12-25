@@ -126,8 +126,9 @@ async function readAccount<M extends Account>(admin: SupabaseClient, deps: ChatC
         return call(...request);
       };
       await readAllChats(inTime, due.did, async (chats) => {
-        const { error } = await admin.rpc("bring_account_chats", { ...about, p_chats: chats });
+        const { data, error } = await admin.rpc("bring_account_chats", { ...about, p_chats: chats });
         if (error) throw Object.assign(new Error("The chats could not be saved"), { code: error.code });
+        return data;
       });
     });
     read = true;

@@ -10,9 +10,9 @@ import { CHAT_COLLECTION, chatSpaceUri, type HomeCall } from "./chat-copies.ts";
 export type HomeRecord = { rkey?: unknown; value?: unknown };
 export type RecordPage = { records: HomeRecord[]; next: string | null };
 
-/** At most this many pages of chats a visit, so a home that never comes to an end is left alone. The
- * database keeps 20. */
+/** At most this many pages of chats a visit. An incomplete read never clears a block check. */
 const CHAT_PAGES = 40;
+const PAGE_SIZE = 100;
 
 /** Text a database can hold: no NUL and no half of a character; what is far too long is cut. */
 export const recordText = (value: unknown): string | undefined =>
@@ -39,18 +39,24 @@ function chatOf(record: HomeRecord) {
   };
 }
 export type ChatForDatabase = ReturnType<typeof chatOf>;
+export type ChatImportResult = { safetyPending?: boolean };
 
-/** One page of the account's chat Space, newest first. */
-export async function recordPage(call: HomeCall, did: string, collection: string, cursor: string | null): Promise<RecordPage> {
-  const answer = await call("com.atproto.space.listRecords", {
-    space: chatSpaceUri(did), repo: did, collection, limit: "100", ...(cursor === null ? {} : { cursor }),
-  });
-  const list = answer["records"];
-  // not a list of records: this is no answer, and must not pass for an account without chats
-  if (!Array.isArray(list)) throw new Error("The home did not answer with records");
-  const next = typeof answer["cursor"] === "string" && answer["cursor"] ? answer["cursor"] : null;
-  // a home that always hands out the same page must not keep this going for ever
-  return { records: (list as HomeRecord[]).slice(0, 100), next: next === cursor ? null : next };
+/** Reads pages of one collection, newest first, rejecting an incomplete or repeating sequence. */
+export function recordReader(call: HomeCall, did: string, collection: string) {
+  const seen = new Set<string>();
+  return async (cursor: string | null): Promise<RecordPage> => {
+    if (cursor === null) seen.clear();
+    else seen.add(cursor);
+    const answer = await call("com.atproto.space.listRecords", {
+      space: chatSpaceUri(did), repo: did, collection, limit: String(PAGE_SIZE), ...(cursor === null ? {} : { cursor }),
+    });
+    const list = answer["records"];
+    if (!Array.isArray(list) || list.length > PAGE_SIZE) throw new Error("The home did not answer with a valid record page");
+    const next = answer["cursor"];
+    if (next === undefined) return { records: list as HomeRecord[], next: null };
+    if (typeof next !== "string" || !next || seen.has(next)) throw new Error("The home did not advance to the next record page");
+    return { records: list as HomeRecord[], next };
+  };
 }
 
 /** True for the home's answer that no chat was ever written into this account. */
@@ -58,20 +64,24 @@ export const neverHadChats = (error: unknown): boolean =>
   ["SpaceNotFound", "RepoNotFound"].includes(String((error as { code?: unknown } | null)?.code));
 
 /**
- * Hands over every `chat` record, page by page. Returns only when that was all of them (or all the
- * database would keep), or the account has none; anything that keeps it from knowing is thrown.
+ * Hands over every `chat` record, page by page. Returns only at the end of the list or when the
+ * account has no chats.
  */
-export async function readAllChats(call: HomeCall, did: string, hand: (chats: ChatForDatabase[]) => Promise<void>): Promise<void> {
+export async function readAllChats(call: HomeCall, did: string, hand: (chats: ChatForDatabase[]) => Promise<ChatImportResult | null>): Promise<void> {
+  const read = recordReader(call, did, CHAT_COLLECTION);
   let cursor: string | null = null;
   for (let pages = 0; pages < CHAT_PAGES; pages++) {
     let page: RecordPage;
-    try { page = await recordPage(call, did, CHAT_COLLECTION, cursor); }
+    try { page = await read(cursor); }
     catch (error) {
       if (cursor === null && neverHadChats(error)) return;
       throw error;
     }
-    if (page.records.length) await hand(page.records.map(chatOf));
+    if (page.records.length && (await hand(page.records.map(chatOf)))?.safetyPending) {
+      throw new Error("Some chat safety information could not be saved");
+    }
     if (page.next === null) return;
     cursor = page.next;
   }
+  throw new Error("The home did not finish listing its chats");
 }

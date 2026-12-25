@@ -56,7 +56,7 @@ jobs:
           python3 -m json.tool lexicons/com/opendatingprotocol/chatSpace.json >/dev/null
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
       - name: Validate record Lexicons with the AT Protocol builder
         run: |
           mkdir -p /tmp/odp-record-lexicons/com/opendatingprotocol
@@ -70,7 +70,8 @@ jobs:
         run: |
           for file in deploy/standby-service/*.mjs demo/standby-home.mjs; do node --check "$file"; done
           bash -n demo/standby-run.sh
-          node --test deploy/standby-service/seal.test.mjs deploy/standby-service/store.test.mjs
+          (cd deploy/standby-service && npm ci --omit=dev --ignore-scripts)
+          node --test deploy/standby-service/*.test.mjs
       - name: Check the account migration tool
         run: |
           for file in tools/account-migration/*.mjs demo/migration-lab.mjs; do node --check "$file"; done
