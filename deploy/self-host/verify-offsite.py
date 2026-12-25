@@ -54,18 +54,28 @@ def check_examples(restored: Path) -> int:
 
 def check_restore(restored: Path) -> tuple[int, int]:
     """Check an extracted archive, returning the SQLite and example counts."""
-    required = [restored / 'pds', restored / 'open-dating-protocol' / 'pds.env',
-                restored / 'open-dating-protocol' / 'deploy.env',
-                restored / 'open-dating-protocol' / 'authority.env',
-                restored / 'open-dating-protocol' / 'admission.env',
-                restored / 'admission']
-    if not all(path.exists() for path in required):
+    config = restored / 'open-dating-protocol'
+    required = [config / name for name in ('pds.env', 'deploy.env', 'authority.env', 'admission.env')]
+    if not all(path.is_file() for path in required) or not all((restored / name).is_dir() for name in ('pds', 'admission')):
         raise ValueError('Backup lacks PDS, authority, admission, or configuration data')
-    databases = list(restored.rglob('*.sqlite'))
-    if len(databases) < 2:
+    databases = [path for path in restored.rglob('*.sqlite') if path.is_file()]
+    if not all(any(restored / name in database.parents for database in databases) for name in ('pds', 'admission')):
         raise ValueError('Backup lacks PDS or admission SQLite state')
+    standby = restored / 'standby'
+    if standby.exists():
+        key_file = standby / 'attestation-key.json'
+        if not key_file.is_file() or standby / 'standby.sqlite' not in databases:
+            raise ValueError('Backup holds standby data but not its attestation key and database')
+        key = json.loads(key_file.read_text(encoding='utf-8'))
+        if not isinstance(key, dict) or not (key.get('wrapped') or key.get('privateJwk')):
+            raise ValueError('Backup holds an incomplete standby attestation key')
+        if key.get('wrapped') and not (config / 'standby.env').is_file():
+            raise ValueError('Backup lacks the standby configuration needed to open the attestation key')
     for database in databases:
-        connection = sqlite3.connect(f'file:{database}?mode=ro', uri=True)
+        with database.open('rb') as stream:
+            if stream.read(16) != b'SQLite format 3\x00':
+                raise ValueError('A restored SQLite database has no valid header')
+        connection = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)
         try:
             if connection.execute('PRAGMA quick_check').fetchone() != ('ok',):
                 raise ValueError('A restored SQLite database failed quick_check')

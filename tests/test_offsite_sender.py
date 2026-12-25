@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -145,6 +146,19 @@ ODP_OFFSITE_KNOWN_HOSTS={self.root / 'known-hosts'}
         self.assertTrue(self.archive.exists())
         self.assertFalse((self.state / 'offsite-pending').exists())
         self.assertEqual(sorted(p.name for p in self.state.glob('.offsite-*')), [])
+
+    def test_a_delivered_archive_that_has_gone_stale_is_reported(self):
+        self.configure('second.example')
+        delivered = self.send()
+        self.assertEqual(delivered.returncode, 0, delivered.stderr)
+        stale = time.time() - 3 * 60 * 60
+        os.utime(self.archive, (stale, stale))
+
+        failed = self.send()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn('Latest local backup is stale', failed.stderr)
+        self.assertEqual((self.root / 'ssh-hosts').read_text().split(), ['second.example'])
+        self.assertEqual((self.root / 'age-runs').read_bytes(), b'run\n')
 
     def test_the_old_copy_is_kept_aside_until_a_fresh_one_is_accepted_and_never_piles_up(self):
         self.assertEqual(self.send().returncode, 255)

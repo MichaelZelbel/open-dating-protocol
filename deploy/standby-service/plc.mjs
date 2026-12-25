@@ -3,10 +3,29 @@ import * as plcLib from '@did-plc/lib'
 import { HttpError, jfetch } from './common.mjs'
 
 const { Client, assureValidSig, createUpdateOp } = plcLib
+const PLC_DOCUMENT_BYTES = 128 * 1024
+const PLC_AUDIT_BYTES = 8 * 1024 * 1024
 
-export const plcClient = plcUrl => new Client(plcUrl)
-export const plcDocument = (plcUrl, did) => jfetch(`${plcUrl}/${did}`)
-export const plcData = (plcUrl, did) => jfetch(`${plcUrl}/${did}/data`)
+async function plcFetch(url, options = {}) {
+  const timeout = AbortSignal.timeout(15000)
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+  const response = await fetch(url, { ...options, redirect: 'error', signal })
+  if (!response.body) return response
+  const limit = new URL(url).pathname.endsWith('/log/audit') ? PLC_AUDIT_BYTES : PLC_DOCUMENT_BYTES
+  let bytes = 0
+  const body = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      bytes += chunk.byteLength
+      if (bytes > limit) throw new HttpError(502, 'The PLC response exceeds the standby size limit')
+      controller.enqueue(chunk)
+    },
+  }))
+  return new Response(body, { status: response.status, headers: response.headers })
+}
+
+export const plcClient = plcUrl => new Client(plcUrl, { fetch: plcFetch })
+export const plcDocument = (plcUrl, did) => jfetch(`${plcUrl}/${did}`, { maxBytes: PLC_DOCUMENT_BYTES })
+export const plcData = (plcUrl, did) => jfetch(`${plcUrl}/${did}/data`, { maxBytes: PLC_DOCUMENT_BYTES })
 
 export function pdsEndpoint(doc) {
   const service = doc.service?.find(item => item.id.endsWith('#atproto_pds'))
@@ -36,6 +55,7 @@ export async function newRotationKey() {
 export async function updatePlc(plcUrl, did, signer, edit) {
   const client = plcClient(plcUrl)
   const last = await client.getLastOp(did)
+  if (Array.isArray(last?.rotationKeys) && last.rotationKeys.length > 5) throw new HttpError(502, 'The PLC operation has too many rotation keys')
   const op = await createUpdateOp(last, signer, edit)
   await client.sendOperation(did, op)
   return op

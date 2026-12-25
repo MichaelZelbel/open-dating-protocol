@@ -103,11 +103,21 @@ test('a production instance gets public addresses, mail and a home, and keeps ev
   assert.equal(settings.CS_API_URL, 'https://api.dates.example.org')
   assert.deepEqual([settings.CS_SMTP_HOST, settings.CS_SMTP_PORT, settings.CS_SMTP_USER, settings.CS_SMTP_PASS], ['smtp.example.org', '465', 'mailer@example.org', 'p@ss'])
   assert.match(settings.CS_FEED_TOKEN, /^odp_[A-Za-z0-9_-]{40,}$/)
+  assert.equal(settings.CS_CHAT_COPIES_KEY, values.CS_CHAT_COPIES_KEY)
   assert.equal(JSON.parse(settings.CS_HOMES).homes[0].accountsUrl, 'https://accounts.example.org')
   assert.equal(Object.keys(settings).some((key) => ['JWT_SECRET', 'POSTGRES_PASSWORD', 'SERVICE_ROLE_KEY', 'CS_APP_JWK'].includes(key)), false)
   const again = productionSettings({ ...values, ...settings }, { domain: 'dates.example.org', smtpUrl: 'smtps://u:p@h:465/', emailFrom: 'a@example.org' })
   assert.equal(again.CS_FEED_TOKEN, settings.CS_FEED_TOKEN)
   assert.throws(() => productionSettings(values, { domain: 'd.example.org', smtpUrl: 'http://x/', emailFrom: 'a@b.co' }), /ODP_SMTP_URL/)
+})
+
+test('production adds the chat copy key for an existing instance and keeps it on rerun', () => {
+  const args = { domain: 'd.example.org', smtpUrl: 'smtps://u:p@h:465/', emailFrom: 'a@example.org' }
+  const values = instance(true)
+  delete values.CS_CHAT_COPIES_KEY
+  const settings = productionSettings(values, args)
+  assert.match(settings.CS_CHAT_COPIES_KEY, /^[A-Za-z0-9_-]{43}$/)
+  assert.equal(productionSettings({ ...values, ...settings }, args).CS_CHAT_COPIES_KEY, settings.CS_CHAT_COPIES_KEY)
 })
 
 test('sign-ups need mail confirmation unless the test switch is given', () => {

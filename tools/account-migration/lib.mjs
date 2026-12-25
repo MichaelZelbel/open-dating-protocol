@@ -126,8 +126,9 @@ const xrpc = (home, nsid, params) => `${home}/xrpc/${nsid}${params ? `?${new URL
 export const xrpcGet = (home, nsid, params, options) => request(xrpc(home, nsid, params), options)
 export const xrpcPost = (home, nsid, body, options) => request(xrpc(home, nsid), { body: body ?? {}, ...options })
 
-async function session(home, identifier, password) {
+async function session(home, identifier, password, expectedDid) {
   const created = await xrpcPost(home, 'com.atproto.server.createSession', { identifier, password })
+  if (created?.did !== expectedDid || !created.accessJwt) throw new Error('The home signed in with an unexpected account')
   return created.accessJwt
 }
 
@@ -263,7 +264,7 @@ export function refuseAlphaAddressesInContent(records, config, space) {
 /** 1. Read everything from the source home while the account is still active there. */
 export async function exportAccount(config) {
   const { log } = config
-  const token = await session(config.source, config.sourceIdentifier, need(config.sourcePassword, 'ODP_MIGRATE_SOURCE_PASSWORD'))
+  const token = await session(config.source, config.sourceIdentifier, need(config.sourcePassword, 'ODP_MIGRATE_SOURCE_PASSWORD'), config.did)
   fs.mkdirSync(config.exportDir, { recursive: true, mode: 0o700 })
   const car = await xrpcGet(config.source, 'com.atproto.sync.getRepo', { did: config.did }, { token, raw: true, timeout: 120000 })
   write(path.join(config.exportDir, 'repo.car'), car.bytes)
@@ -325,7 +326,7 @@ export async function exportAccount(config) {
 /** 2. Create the same-DID account on the destination (it starts deactivated) and load the public repo. */
 export async function createAccount(config) {
   const { log } = config
-  const token = await session(config.source, config.sourceIdentifier, need(config.sourcePassword, 'ODP_MIGRATE_SOURCE_PASSWORD'))
+  const token = await session(config.source, config.sourceIdentifier, need(config.sourcePassword, 'ODP_MIGRATE_SOURCE_PASSWORD'), config.did)
   const state = loadState(config)
   let destToken
   if (!state['create-account']) {
@@ -335,18 +336,19 @@ export async function createAccount(config) {
         did: config.did, handle: need(config.handle, '--handle'), email: need(config.email, '--email'),
         password: need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'), inviteCode: need(config.inviteCode, 'ODP_MIGRATE_INVITE_CODE'),
       }, { token: auth.token })
+      if (created?.did !== config.did || !created.accessJwt) throw new Error('The destination created an unexpected account')
       destToken = created.accessJwt
       markDone(config, 'create-account', { handle: created.handle })
       log(`created the account on ${config.dest} as ${created.handle} (deactivated)`)
     } catch (error) {
       // A repeat after a lost progress record: the account is already there, carry on from it.
       if (!(error instanceof HttpError) || !/already|exist|taken/i.test(error.message)) throw error
-      destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
+      destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'), config.did)
       markDone(config, 'create-account', { resumed: true })
       log('the account already exists on the destination; continuing with it')
     }
   } else {
-    destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
+    destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'), config.did)
   }
   if (!loadState(config)['import-repo']) {
     await request(xrpc(config.dest, 'com.atproto.repo.importRepo'), {
@@ -366,7 +368,7 @@ export async function createAccount(config) {
 export async function switchIdentity(config) {
   const { log } = config
   const signer = await signerFromHex(need(config.recoveryKeyHex, 'ODP_MIGRATE_RECOVERY_KEY'), config.recoveryKeyType)
-  const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
+  const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'), config.did)
   const recommended = await xrpcGet(config.dest, 'com.atproto.identity.getRecommendedDidCredentials', undefined, { token: destToken })
   const current = await plcDocument(config.plcUrl, config.did)
   // A home reinstalled on the same hostname keeps the address but has new keys, so the address alone
@@ -412,7 +414,7 @@ export async function switchIdentity(config) {
 
 /** 4. Activate. The destination refuses to create a Space on a deactivated account, so this comes before the Spaces. */
 export async function activate(config) {
-  const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
+  const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'), config.did)
   await request(xrpc(config.dest, 'com.atproto.server.activateAccount'), { method: 'POST', token: destToken })
   config.log('activated the account on the destination')
   markDone(config, 'activate', {})
@@ -421,7 +423,7 @@ export async function activate(config) {
 /** 5. Create each Space with its policy, import its private data, then upload the blobs (after the import, or garbage collection can remove them). */
 export async function importSpaces(config) {
   const { log } = config
-  const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
+  const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'), config.did)
   for (const space of config.spaces) {
     const dir = exportedSpaceDir(config, space)
     const exported = readJson(path.join(dir, 'policy.json'))
@@ -433,6 +435,8 @@ export async function importSpaces(config) {
       log(`created ${space.uri}`)
     } catch (error) {
       if (!(error instanceof HttpError) || !/exist|already/i.test(error.message)) throw error
+      const { policy: existing } = await xrpcGet(config.dest, 'com.atproto.space.getSpace', { space: space.uri }, { token: destToken })
+      if (!sameRecords(existing, policy)) throw new Error(`The destination policy for ${space.uri} does not match the migration policy; reconcile it before importing the private records`)
       log(`${space.uri} already exists on the destination`)
     }
     const uploadBlobs = async () => {
@@ -474,7 +478,7 @@ export async function importSpaces(config) {
 /** 6. Read everything back from the destination and compare it with the export. Returns the list of problems. */
 export async function verify(config) {
   const { log } = config
-  const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'))
+  const destToken = await session(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'), config.did)
   const problems = []
   const check = (ok, message) => { log(`${ok ? 'ok  ' : 'FAIL'} ${message}`); if (!ok) problems.push(message) }
   const document = await plcDocument(config.plcUrl, config.did)
@@ -483,6 +487,7 @@ export async function verify(config) {
   check(repo.ok, 'the public repository answers on the destination (it holds no private records, so this only proves it is live)')
   const manifest = readManifest(path.join(config.exportDir, 'manifest.json'))
   check(manifest.did === config.did, 'the export belongs to this account')
+  check(manifest.source === config.source, 'the export came from this source home')
   const missing = manifest.spaces.filter(item => !config.spaces.some(space => space.uri === item.uri))
   check(missing.length === 0, `every exported Space is being verified${missing.length ? ` (not named on this run: ${missing.map(item => item.uri).join(', ')}; repeat --space)` : ''}`)
   for (const space of config.spaces) {
@@ -519,9 +524,11 @@ export async function verify(config) {
 
 /** Last, and only on request: switch the old account off once the destination is verified. */
 export async function deactivateSource(config) {
+  if (config.source === config.dest) throw new Error('The source and destination addresses must differ before deactivation')
   const state = loadState(config)
   if (!state.verify || state.verify.problems !== 0) throw new Error('Run verify first; the source is deactivated only after a clean verification')
-  const token = await session(config.source, config.sourceIdentifier, need(config.sourcePassword, 'ODP_MIGRATE_SOURCE_PASSWORD'))
+  const token = await session(config.source, config.sourceIdentifier, need(config.sourcePassword, 'ODP_MIGRATE_SOURCE_PASSWORD'), config.did)
+  if ((await verify(config)).length) throw new Error('The destination no longer passes verification; the source was not deactivated')
   await xrpcPost(config.source, 'com.atproto.server.deactivateAccount', {}, { token })
   markDone(config, 'deactivate-source', {})
   config.log('deactivated the account on the source')

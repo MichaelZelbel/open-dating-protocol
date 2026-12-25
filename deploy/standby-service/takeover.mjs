@@ -1,11 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { HttpError, assertPublicHttps, b64u, contentDigest, jfetch, spacePolicy, takeoverAllowedApps, unwrapSecret, wrapSecret } from './common.mjs'
+import { HttpError, assertPublicHttps, b64u, contentDigest, jfetch, spacePolicy, stable, takeoverAllowedApps, unwrapSecret, wrapSecret } from './common.mjs'
 import { keypairFromHex, newRotationKey, pdsEndpoint, plcData, plcDocument, updatePlc } from './plc.mjs'
 import { seal } from './seal.mjs'
-import { CHAT_SPACE, DATING_SPACE, chatSpace, ownerSpace } from './space-read.mjs'
-import { readChats, readCopy, sealedNames } from './store.mjs'
+import { CHAT_SPACE, DATING_SPACE, MAX_CHAT_BYTES, MAX_CHAT_PAGES, MAX_CHAT_RECORDS, chatSpace, ownerSpace, readSpaceRecords } from './space-read.mjs'
+import { currentCopyPath, readChats, readCopy, sealedNames } from './store.mjs'
 import { assessCopy, checkTakeoverAllowed, describeCopy, probeSeveralTimes, withMemberLock } from './takeover-guard.mjs'
 
 const xrpc = (base, method) => `${base}/xrpc/${method}`
@@ -95,7 +95,7 @@ async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, 
     for (let attempt = 1; ; attempt += 1) {
       try {
         fs.rmSync(`${dir}.partial`, { recursive: true, force: true })
-        fs.cpSync(live, `${dir}.partial`, { recursive: true })
+        fs.cpSync(currentCopyPath(live), `${dir}.partial`, { recursive: true })
         // A sync swapping the directory mid-copy can mix two generations without an error.
         const copied = readCopy(`${dir}.partial`)
         if (contentDigest(copied.records) !== copied.manifest.digest || copied.manifest.blobs.some(b => !fs.existsSync(path.join(`${dir}.partial`, 'blobs', b.cid)))) throw new Error('The copy changed while it was snapshotted')
@@ -289,6 +289,18 @@ async function restorePublicRepo(ctx, { auth, dir, log }) {
   }
 }
 
+async function ensureRestoreSpace(pds, { space, spaceType, skey, policy, headers, redactError = false }) {
+  try {
+    await jfetch(xrpc(pds, 'com.atproto.space.createSpace'), { headers, redactError, body: { spaceType, skey, policy } })
+  } catch (error) {
+    if (error.status !== 409 && error.status !== 400) throw error
+    // A resumed takeover can find the Space already present. Check its policy before writing private records.
+    const { policy: existing } = await jfetch(`${xrpc(pds, 'com.atproto.space.getSpace')}?${new URLSearchParams({ space })}`, { headers, redactError })
+    const canonical = value => stable({ ...value, allowedApps: [...(value?.allowedApps ?? [])].sort() })
+    if (canonical(existing) !== canonical(policy)) throw new Error('The existing Space policy does not match the restore policy')
+  }
+}
+
 // The chat Space comes back with its records unchanged. Its policy names no app at all (`publicRead` false): only the
 // owner, signed in through any app, reads it. The apps the profile is shared with are not named, and neither is the
 // enrolling app, which reaches the Space as the owner's session. A backup chosen later is added by the owner's app.
@@ -299,28 +311,15 @@ export async function restoreChats(ctx, { did, auth, dir, log, chatState = null 
   // No chat copy means the member had no chat Space this backup could read: nothing to restore, no empty Space made.
   if (!copy) return { restored: false, records: 0 }
   const space = chatSpace(did)
-  try {
-    await jfetch(xrpc(config.pds, 'com.atproto.space.createSpace'), { headers: auth, body: { spaceType: CHAT_SPACE, skey: 'chats', policy: spacePolicy([]) } })
-  } catch (error) {
-    // A resumed takeover finds the Space already created.
-    if (error.status !== 409 && error.status !== 400) throw error
-  }
-  const list = async () => {
-    const out = []
-    let cursor
-    for (let pages = 0; ; pages += 1) {
-      const query = new URLSearchParams({ space, repo: did, limit: '100', ...(cursor ? { cursor } : {}) })
-      const page = await jfetch(`${xrpc(config.pds, 'com.atproto.space.listRecords')}?${query}`, { headers: auth })
-      out.push(...page.records.map(({ collection, rkey, value }) => ({ collection, rkey, value })))
-      if (!page.cursor) return out
-      if (page.cursor === cursor || !page.records.length || pages >= 5000) throw new Error('The new home does not stop paging')
-      cursor = page.cursor
-    }
-  }
+  await ensureRestoreSpace(config.pds, { space, spaceType: CHAT_SPACE, skey: 'chats', policy: spacePolicy([]), headers: auth, redactError: true })
+  const list = () => readSpaceRecords(cursor => {
+    const query = new URLSearchParams({ space, repo: did, limit: '100', ...(cursor ? { cursor } : {}) })
+    return jfetch(`${xrpc(config.pds, 'com.atproto.space.listRecords')}?${query}`, { headers: auth, redactError: true })
+  }, MAX_CHAT_RECORDS, { maxPages: MAX_CHAT_PAGES, maxBytes: MAX_CHAT_BYTES })
   let imported = false
   if (copy.starFile) {
     try {
-      await jfetch(xrpc(config.pds, 'com.atproto.space.importRepo'), { headers: { ...auth, 'content-type': 'application/vnd.dasl.star' }, body: fs.readFileSync(copy.starFile), timeout: 300000 })
+      await jfetch(xrpc(config.pds, 'com.atproto.space.importRepo'), { headers: { ...auth, 'content-type': 'application/vnd.dasl.star' }, body: fs.readFileSync(copy.starFile), timeout: 300000, redactError: true })
       imported = true
       log('Chat Space archive imported')
     } catch (error) {
@@ -336,7 +335,7 @@ export async function restoreChats(ctx, { did, auth, dir, log, chatState = null 
     // One slow answer must not undo a long restore: three tries per record.
     for (let attempt = 1; ; attempt += 1) {
       try {
-        await jfetch(xrpc(config.pds, 'com.atproto.space.putRecord'), { headers: auth, body: { space, repo: did, collection: record.collection, rkey: record.rkey, validate: false, record: record.value } })
+        await jfetch(xrpc(config.pds, 'com.atproto.space.putRecord'), { headers: auth, redactError: true, body: { space, repo: did, collection: record.collection, rkey: record.rkey, validate: false, record: record.value } })
         break
       } catch (error) {
         if (attempt === 3 || (error.status && error.status < 500 && error.status !== 429)) throw error
@@ -349,7 +348,7 @@ export async function restoreChats(ctx, { did, auth, dir, log, chatState = null 
   let removed = 0
   for (const [key, item] of held) {
     if (expected.has(key)) continue
-    await jfetch(xrpc(config.pds, 'com.atproto.space.deleteRecord'), { headers: auth, body: { space, repo: did, collection: item.collection, rkey: item.rkey } })
+    await jfetch(xrpc(config.pds, 'com.atproto.space.deleteRecord'), { headers: auth, redactError: true, body: { space, repo: did, collection: item.collection, rkey: item.rkey } })
     removed += 1
   }
   // Complete or visible failure: the new Space must hold exactly the copy.
@@ -367,18 +366,7 @@ async function restore(ctx, { did, auth, dir, records, manifest, allowedApps, lo
   const { config } = ctx
   const out = { records: 0, blobs: 0 }
   const space = ownerSpace(did)
-  try {
-    await jfetch(xrpc(config.pds, 'com.atproto.space.createSpace'), {
-      headers: auth, body: {
-        spaceType: DATING_SPACE, skey: 'profile',
-        policy: spacePolicy(allowedApps),
-      },
-    })
-  } catch (error) {
-    // A resumed takeover finds the Space already created; the record writes prove it exists.
-    if (error.status !== 409 && error.status !== 400) throw error
-    log(`createSpace: ${error.message}`)
-  }
+  await ensureRestoreSpace(config.pds, { space, spaceType: DATING_SPACE, skey: 'profile', policy: spacePolicy(allowedApps), headers: auth })
   // The beta can take a Space in whole (importRepo) for a same-identity move, so the archive the standby kept goes in
   // first. The records below are then only checked, and written one by one where one differs or is missing: that
   // path is also the whole restore when there is no archive or the import is refused.

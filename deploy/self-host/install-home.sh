@@ -3,6 +3,8 @@ set -Eeuo pipefail
 
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 self_host="$source_dir/deploy/self-host"
+# shellcheck source=deploy/self-host/read-secret-file.sh
+source "$self_host/read-secret-file.sh"
 default_settings=/root/odp-home.env
 default_partners=/root/odp-partners.json
 # Exists from the moment this installer generates the partner key until a run has told the operator about it.
@@ -25,15 +27,17 @@ Unattended runs pass the same answers as flags or ODP_* environment variables:
   --home-name N           ODP_HOME_NAME          name shown to members (default "Open Dating Protocol")
   --contact-email E       ODP_CONTACT_EMAIL      operator contact address
   --email-from E          ODP_EMAIL_FROM         sender of reset and invite mail (default no-reply@<domain>)
-  --smtp-url URL          ODP_SMTP_URL           smtps://user:password@host:465/ (URL-encode special characters)
+  --smtp-url-file F       root-owned mode-600 file with one SMTP URL (URL-encode special characters)
+  --smtp-url URL          ODP_SMTP_URL           deprecated flag, use --smtp-url-file
   --authority-email E     ODP_AUTHORITY_EMAIL    account email of the dating Space authority (default: contact)
   --recovery-did DID      ODP_AUTHORITY_RECOVERY_DID   public did:key of a recovery key you made elsewhere
   --print-recovery-key-once   generate the recovery key here, show it once on the terminal (never in a log or
                               on standard output), never store it. Needs a terminal; without one the
                               installer stops before a key is made: use --recovery-did, or ssh -t
-  --partner-id ID --partner-origin URL --partner-verify-url URL [--partner-secret S]
+  --partner-id ID --partner-origin URL --partner-verify-url URL [--partner-secret-file F]
                           ODP_PARTNER_ID / _ORIGIN / _VERIFY_URL / _SECRET   one trusted app (secret is
                           generated when omitted and shown at the end)
+  --partner-secret S      deprecated flag, use --partner-secret-file (a root-owned mode-600 file)
   --partners-file F       ODP_PARTNERS_FILE      JSON for several apps or the Supabase adapter (see partners.example.json)
   --home-app-id ID        ODP_HOME_APP_ID        default app (cherishly, or the only one)
   --pds-port N            ODP_PDS_PORT           local PDS port (default 31338)
@@ -85,7 +89,7 @@ for name in ODP_PDS_HOST ODP_ACCOUNTS_HOST ODP_HOME_NAME ODP_CONTACT_EMAIL ODP_E
   ODP_PARTNER_VERIFY_URL ODP_PARTNER_SECRET ODP_PARTNERS_FILE ODP_HOME_APP_ID ODP_PDS_PORT ODP_SERVER_IP; do
   [[ -z "${!name:-}" ]] || given[$name]="${!name}"
 done
-settings_file=''
+settings_file='' smtp_url_file='' partner_secret_file=''
 non_interactive=false; prerequisites_only=false; print_key_once=false
 skip_dns=false; skip_smtp=false; skip_partner=false
 while (($#)); do
@@ -98,13 +102,19 @@ while (($#)); do
     --home-name) value_flag ODP_HOME_NAME "${2:-}"; shift 2 ;;
     --contact-email) value_flag ODP_CONTACT_EMAIL "${2:-}"; shift 2 ;;
     --email-from) value_flag ODP_EMAIL_FROM "${2:-}"; shift 2 ;;
-    --smtp-url) value_flag ODP_SMTP_URL "${2:-}"; shift 2 ;;
+    --smtp-url)
+      value_flag ODP_SMTP_URL "${2:-}"; smtp_url_file=''; shift 2
+      printf 'Deprecated: pass --smtp-url-file to keep the SMTP password out of process arguments.\n' >&2 ;;
+    --smtp-url-file) smtp_url_file="${2:-}"; [[ -n "$smtp_url_file" ]] || die "Missing value for $flag." 2; shift 2 ;;
     --authority-email) value_flag ODP_AUTHORITY_EMAIL "${2:-}"; shift 2 ;;
     --recovery-did) value_flag ODP_AUTHORITY_RECOVERY_DID "${2:-}"; shift 2 ;;
     --partner-id) value_flag ODP_PARTNER_ID "${2:-}"; shift 2 ;;
     --partner-origin) value_flag ODP_PARTNER_ORIGIN "${2:-}"; shift 2 ;;
     --partner-verify-url) value_flag ODP_PARTNER_VERIFY_URL "${2:-}"; shift 2 ;;
-    --partner-secret) value_flag ODP_PARTNER_SECRET "${2:-}"; shift 2 ;;
+    --partner-secret)
+      value_flag ODP_PARTNER_SECRET "${2:-}"; partner_secret_file=''; shift 2
+      printf 'Deprecated: pass --partner-secret-file to keep the partner key out of process arguments.\n' >&2 ;;
+    --partner-secret-file) partner_secret_file="${2:-}"; [[ -n "$partner_secret_file" ]] || die "Missing value for $flag." 2; shift 2 ;;
     --partners-file) value_flag ODP_PARTNERS_FILE "${2:-}"; shift 2 ;;
     --home-app-id) value_flag ODP_HOME_APP_ID "${2:-}"; shift 2 ;;
     --pds-port) value_flag ODP_PDS_PORT "${2:-}"; shift 2 ;;
@@ -120,6 +130,16 @@ while (($#)); do
   esac
 done
 [[ "${EUID:-$(id -u)}" -eq 0 ]] || { usage >&2; die 'Run this installer with sudo.' 2; }
+
+if [[ -n "$smtp_url_file" ]]; then
+  given[ODP_SMTP_URL]="$(read_secret_file --smtp-url-file "$smtp_url_file")"
+  [[ "${given[ODP_SMTP_URL]}" =~ ^smtps?:// ]] || die 'The SMTP address must start with smtp:// or smtps://.' 2
+fi
+if [[ -n "$partner_secret_file" ]]; then
+  given[ODP_PARTNER_SECRET]="$(read_secret_file --partner-secret-file "$partner_secret_file")"
+  [[ ${#given[ODP_PARTNER_SECRET]} -ge 32 && "${given[ODP_PARTNER_SECRET]}" != replace-with* ]] ||
+    die 'The partner secret must be at least 32 characters and not a placeholder.' 2
+fi
 
 if $prerequisites_only; then exec bash "$self_host/install-prerequisites.sh"; fi
 
@@ -201,7 +221,7 @@ PY
 )"
   unset _smtp_pass _smtp_host _smtp_port _smtp_user
 fi
-[[ -n "${ODP_SMTP_URL:-}" ]] || missing+=('--smtp-url (ODP_SMTP_URL)')
+[[ -n "${ODP_SMTP_URL:-}" ]] || missing+=('--smtp-url-file (or ODP_SMTP_URL)')
 ODP_AUTHORITY_EMAIL="${ODP_AUTHORITY_EMAIL:-${ODP_CONTACT_EMAIL:-}}"
 ODP_PDS_PORT="${ODP_PDS_PORT:-31338}"
 ODP_HOME_APP_ID="${ODP_HOME_APP_ID:-}"

@@ -7,7 +7,7 @@ import { loadConfig } from './config.mjs'
 import { handleOf, newRotationKey, pdsEndpoint, plcData, plcDocument } from './plc.mjs'
 import { checkDeliveryKey } from './seal.mjs'
 import { chatSpace, clientMetadata, clientMetadataUrl, openReader, ownerSpace } from './space-read.mjs'
-import { destroyCopy, openStore, readAllSealed, readCopy, removeChats, sealedNames, writeSealedFile } from './store.mjs'
+import { currentCopyPath, destroyCopy, openStore, readAllSealed, readCopy, removeChats, sealedNames, writeSealedFile } from './store.mjs'
 import { startPolling, syncEnrollment, withLock } from './sync.mjs'
 
 const PENDING_TTL_MS = 24 * 3600 * 1000
@@ -106,6 +106,7 @@ export function createService(config = loadConfig()) {
     // PLC allows five rotation keys and a takeover adds this home's own key, so one must stay free.
     if (data.rotationKeys.length > 4) throw new HttpError(409, 'The PLC entry has no room left for a takeover; remove an unused rotation key first', 'NoKeyHeadroom')
     try { await syncEnrollment(ctx, e, { force: true, allowPending: true, activate: true }) } catch (error) {
+      if (error.code === 'SyncBusy') throw error
       if (error.code === 'NotAllowedReader') throw new HttpError(409, `Allow ${clientId} in the Space policy first`, 'NotAllowedReader')
       throw new HttpError(502, `First copy failed: ${error.message}`, 'FirstSyncFailed')
     }
@@ -147,7 +148,7 @@ export function createService(config = loadConfig()) {
   function sealedRecord(req, did, name, body) {
     const e = store.get(did)
     if (!e || e.status !== 'active') throw new HttpError(409, `Enrollment is ${e?.status ?? 'missing'}`, 'BadState')
-    const dir = store.dir(did)
+    const dir = currentCopyPath(store.dir(did))
     const file = path.join(dir, 'sealed', `${name}.json`)
     if (req.method === 'PUT') {
       if (body.sealed?.v !== 1 || JSON.stringify(body.sealed).length > SEALED_MAX) throw new HttpError(400, 'A sealed object under 256 KiB is required', 'BadRequest')
@@ -189,7 +190,10 @@ export function createService(config = loadConfig()) {
     if (action === 'complete' && req.method === 'POST') return [200, await complete(e)]
     if (action === 'sync' && req.method === 'POST') {
       if (e.status !== 'active') throw new HttpError(409, `Enrollment is ${e.status}`, 'BadState')
-      try { await syncEnrollment(ctx, e) } catch (error) { if (error.code !== 'NotAllowedReader') throw new HttpError(502, error.message, 'SyncFailed') }
+      try { await syncEnrollment(ctx, e) } catch (error) {
+        if (error.code === 'SyncBusy') throw error
+        if (error.code !== 'NotAllowedReader') throw new HttpError(502, error.message, 'SyncFailed')
+      }
       return [200, await statusOf(store.get(did))]
     }
     if (action === 'settings' && req.method === 'PUT') {

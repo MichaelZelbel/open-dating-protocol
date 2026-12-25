@@ -108,6 +108,7 @@ if [[ ! -e "$pending" && ! -L "$pending" ]]; then
   [[ "$source_digest" =~ ^[0-9a-f]{64}$ && "$(checksum "$archive")" == "$source_digest" ]] || {
     echo 'Local backup checksum failed.' >&2; exit 1;
   }
+  [[ $(( $(date +%s) - $(stat -c %Y "$archive") )) -le 7200 ]] || { echo 'Latest local backup is stale.' >&2; exit 1; }
   if [[ -f "$completed" ]]; then
     read -r last_route last_name last_source _ <"$completed"
     if [[ "$last_route" == "$route" && "$last_name" == "$name" ]]; then
@@ -117,8 +118,6 @@ if [[ ! -e "$pending" && ! -L "$pending" ]]; then
       exit 0
     fi
   fi
-  [[ $(( $(date +%s) - $(stat -c %Y "$archive") )) -le 7200 ]] || { echo 'Latest local backup is stale.' >&2; exit 1; }
-
   staging="$(mktemp -d "$STATE/.offsite-encrypt.XXXXXX")"
   age --recipient "$ODP_OFFSITE_RECIPIENT" --output "$staging/archive.age" "$archive"
   digest="$(checksum "$staging/archive.age")"

@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { destroyCopy, openStore, readAllSealed, readCopy, sealedNames, writeCopy, writeSealedFile } from './store.mjs'
+import { destroyCopy, openStore, readAllSealed, readChats, readCopy, removeChats, sealedNames, writeChats, writeCopy, writeSealedFile } from './store.mjs'
 
 const did = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'
 const row = extra => ({
@@ -70,4 +70,42 @@ test('sealed records are written through a temporary file, and one unreadable re
     assert.deepEqual(Object.keys(sealed), ['intimate'])
     assert.match(unreadable.broken, /Unreadable/)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('a stopped swap keeps the last complete profile and chat copies available for reads and later writes', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odp-standby-recover-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const target = path.join(dir, 'member')
+  const chats = path.join(target, 'chats')
+  const profile = rev => ({ records: [], blobs: new Map(), manifest: { rev, blobs: [] } })
+  const chat = rev => ({ records: [{ collection: 'example.test.chat', rkey: 'self', value: { rev } }], manifest: { rev } })
+  const stopSwap = directory => {
+    fs.renameSync(directory, `${directory}.old`)
+    fs.mkdirSync(`${directory}.staging`)
+    fs.writeFileSync(path.join(`${directory}.staging`, 'manifest.json'), '{"rev":"partial"}')
+  }
+
+  writeCopy(target, profile('profile 1'))
+  writeChats(target, chat('chat 1'))
+  writeSealedFile(path.join(target, 'sealed', 'record.json'), { v: 1 })
+  stopSwap(chats)
+  stopSwap(target)
+  assert.equal(readCopy(target).manifest.rev, 'profile 1')
+  assert.equal(readChats(target).manifest.rev, 'chat 1')
+  assert.deepEqual(sealedNames(target), ['record'])
+
+  writeCopy(target, profile('profile 2'))
+  assert.equal(readCopy(target).manifest.rev, 'profile 2')
+  assert.equal(readChats(target).manifest.rev, 'chat 1')
+  stopSwap(chats)
+  writeChats(target, chat('chat 2'))
+  assert.equal(readChats(target).manifest.rev, 'chat 2')
+
+  stopSwap(chats)
+  stopSwap(target)
+  removeChats(target)
+  assert.equal(readChats(target), null)
+  assert.equal(fs.existsSync(path.join(`${target}.old`, 'chats.staging')), false)
+  assert.equal(destroyCopy(target).sealed, 1)
+  assert.deepEqual(fs.readdirSync(dir), [])
 })

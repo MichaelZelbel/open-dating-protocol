@@ -1,4 +1,4 @@
-import { zipSync, strToU8 } from "npm:fflate@0.8.2";
+import { zipSync, strToU8 } from "npm:fflate@0.8.3";
 import { assertPublicDns, labMode, publicAddress } from "../odp-bind/security.ts";
 import { pinnedGet, type PinnedConnect } from "./pinned-get.ts";
 

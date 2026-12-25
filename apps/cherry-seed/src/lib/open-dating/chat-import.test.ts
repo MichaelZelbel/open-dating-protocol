@@ -275,7 +275,7 @@ describe("bringing in the member's own chats", () => {
     expect(mark).toEqual({ newest: key(150), rest: null, whole: false });
   });
 
-  it("is done with an account that is full or empty, or a home that repeats itself", async () => {
+  it("is done with an account that is full or empty", async () => {
     home!.messages = range(1, 500);
     room = 200;
     look(true);
@@ -289,7 +289,9 @@ describe("bringing in the member's own chats", () => {
     look(true);
     await settled();
     expect(mark).toEqual({ newest: "2222222222222", rest: null, whole: false });
+  });
 
+  it("keeps the message checkpoint when the home repeats its cursor", async () => {
     odd = (collection) =>
       collection === MESSAGE
         ? Response.json({ records: [message(1)], cursor: "at:x/same" })
@@ -299,9 +301,11 @@ describe("bringing in the member's own chats", () => {
     look(true);
     await settled();
     expect(asked("read messages")).toHaveLength(2);
+    expect(mark).toMatchObject({ rest: "at:x/same" });
+    expect(asked("connect")).toEqual([]);
   });
 
-  it("leaves a home alone that never comes to an end, and still reads the messages", async () => {
+  it("leaves a chat scan unfinished when the home cycles between cursors", async () => {
     // two pages that send each other on, for ever
     odd = (collection, cursor) =>
       Response.json({
@@ -309,9 +313,20 @@ describe("bringing in the member's own chats", () => {
         cursor: cursor === "at:x/one" ? "at:x/two" : "at:x/one",
       });
     look(true);
-    for (let i = 0; i < 40; i++) await settled();
+    await settled();
+    expect(asked("read chats")).toHaveLength(3);
+    expect(asked("all chats read")).toEqual([]);
+    expect(asked("read messages")).toEqual([]);
+  });
+
+  it("leaves a chat scan unfinished when the page budget runs out", async () => {
+    odd = (_collection, cursor) =>
+      Response.json({ records: [], cursor: String(Number(cursor) + 1) });
+    look(true);
+    await settled();
     expect(asked("read chats")).toHaveLength(40);
-    expect(asked("read messages")).toHaveLength(2500);
+    expect(asked("all chats read")).toEqual([]);
+    expect(asked("read messages")).toEqual([]);
   });
 
   it("asks the home nothing for someone without an account of their own here", async () => {
@@ -359,6 +374,8 @@ describe("bringing in the member's own chats", () => {
     // the second page does not come; an answer that is no list; a Space that vanishes half way
     await no(new Response("", { status: 503 }), (cursor) => cursor !== null);
     await no(Response.json({ hello: "world" }), () => true);
+    await no(Response.json({ records: [], cursor: 123 }), () => true);
+    await no(Response.json({ records: chatsOf(101) }), () => true);
     await no(Response.json({ error: "Forbidden" }, { status: 403 }), () => true);
     await no(Response.json({ error: "SpaceNotFound" }, { status: 400 }), (c) => c !== null);
     // nor when the database did not take them
@@ -379,6 +396,19 @@ describe("bringing in the member's own chats", () => {
     look(true);
     await settled();
     expect(log.slice(0, 2)).toEqual(["read chats", "all chats read"]);
+  });
+
+  it("keeps safety checks pending when the database cannot store safety information", async () => {
+    const real = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation(async (fn: string, args: Record<string, unknown>) =>
+      fn === "bring_chats"
+        ? { data: { skipped: 1, safetyPending: true }, error: null }
+        : real(fn, args),
+    );
+    look(true);
+    await settled();
+    expect(asked("all chats read")).toEqual([]);
+    expect(asked("read messages")).toEqual([]);
   });
 
   it("tells the pages how it stands: at once when the chats are read, and again after the messages", async () => {

@@ -9,6 +9,10 @@ services:
   functions:
     environment:
       CS_CHECK_DIAGNOSTICS: "false"
+      ODP_LAB_MODE: "false"
+  migrate:
+    environment:
+      CHERRY_SEED_CHAT_COPIES_KEY: ${CS_CHAT_COPIES_KEY:?Run deploy/self-host/install-cherry-seed.sh}
   auth:
     environment:
       GOTRUE_MAILER_AUTOCONFIRM: ${CS_MAILER_AUTOCONFIRM:-false}

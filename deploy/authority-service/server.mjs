@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { P256Keypair } from '@atproto/crypto'
 import { createSpaceSigHeaders, isP256DidKey, parseSpaceToken, verifySpaceToken, spaceHostAud } from '@atproto/space'
-import { feedTokenPolicy, loadApps, notifyWebhooks, originPolicy, readPartnersFile } from './apps-config.mjs'
+import { appSettingsReader, feedTokenPolicy, notifyWebhooks, originPolicy } from './apps-config.mjs'
 import { membershipStore } from './membership-store.mjs'
 import { ownerProfileSpace, profileAppRegistry, profileDirectory, ProfileDirectoryError, resolveProfileSharing } from './profile-directory.mjs'
 import { checkIntimateAccess, intimateAccessMethod, intimateAccessReplayStore, intimateManager, intimateSpaceOwner, IntimateAccessError } from './intimate-access.mjs'
@@ -40,20 +40,17 @@ if(config.labWriterPds && !(process.env.ODP_ALLOW_LOCAL_PLC==='true' &&
     /^http:\/\/127\.0\.0\.1:\d+$/.test(config.labWriterPds))){
   throw Error('A writer PDS override is only allowed in the isolated local lab')
 }
-function readApps(warn){
-  return loadApps({env:process.env,warn,
-    partnersJson:readPartnersFile({file:config.partnersFile,explicit:Boolean(process.env.ODP_PARTNERS_FILE),fs})})
-}
-const {partners,defaultAppId,webhooks}=readApps(console.error)
-// An app taken out of the partners file must lose its feed access without a restart. An unreadable file
-// refuses feed requests rather than serving from the list loaded at startup.
-function currentPartners(){
-  try{return readApps(()=>{}).partners}
+const readApps=appSettingsReader({env:process.env,file:config.partnersFile,fs})
+const {partners,defaultAppId}=readApps(console.error)
+// An unreadable file refuses requests rather than falling back to an old list or to a legacy app.
+function currentAppSettings(){
+  try{return readApps(()=>{})}
   catch(error){
     console.error('Partners file could not be read',error.message)
     throw new ApiError(503,'The list of dating clients could not be read')
   }
 }
+function currentPartners(){return currentAppSettings().partners}
 
 const db = new DatabaseSync(config.db)
 db.exec(`CREATE TABLE IF NOT EXISTS issuances (sub TEXT NOT NULL, issued_at INTEGER NOT NULL);
@@ -87,10 +84,17 @@ let refreshing = null
 
 class ApiError extends Error { constructor(status, message) { super(message); this.status=status } }
 async function jsonRequest(url, options={}) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(12000), ...options })
-  const data = await response.json().catch(() => ({}))
-  if (!response.ok) throw new ApiError(response.status >= 500 ? 502 : response.status, data.message || data.error || 'Upstream request failed')
-  return data
+  let response
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(12000), ...options, redirect:'error' })
+  } catch {
+    throw new ApiError(502, 'Upstream request failed')
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
+    throw new ApiError(response.status >= 500 ? 502 : response.status, 'Upstream request failed')
+  }
+  return response.json().catch(() => ({}))
 }
 const blockedIps=new net.BlockList()
 for(const [address,prefix] of [
@@ -146,6 +150,9 @@ function atCall(nsid, body, authorization) {
     method:'POST', headers:{'content-type':'application/json', ...(authorization?{authorization}:{})}, body:JSON.stringify(body),
   })
 }
+function isAdultAge(age) {
+  return Number.isSafeInteger(age) && age>=18
+}
 async function adultUser(request) {
   const auth = request.headers.authorization || ''
   if (!auth.startsWith('Bearer ') || auth.length > 8192) throw new ApiError(401, 'Sign in to your dating client')
@@ -161,13 +168,13 @@ async function adultUser(request) {
     const user=await jsonRequest(`${partner.url}/auth/v1/user`,{
       headers:{apikey:partner.publicKey,authorization:`Bearer ${jwt}`},
     })
-    if(!user.id||!user.email_confirmed_at)throw new ApiError(403,'Confirm your email first')
+    if(typeof user?.id!=='string'||!user.id||!user.email_confirmed_at)throw new ApiError(403,'Confirm your email first')
     const url=`${partner.url}/rest/v1/accounts?user_id=eq.${encodeURIComponent(user.id)}&select=age,adult_confirmed_at,consent_at,person_id&limit=1`
     const accounts=await jsonRequest(url,{
       headers:{apikey:partner.serviceKey,authorization:`Bearer ${partner.serviceKey}`},
     })
-    const account=accounts[0]
-    if(!account||Number(account.age)<18||!account.adult_confirmed_at||!account.consent_at||!account.person_id){
+    const account=Array.isArray(accounts)?accounts[0]:undefined
+    if(!isAdultAge(account?.age)||!account.adult_confirmed_at||!account.consent_at||!account.person_id){
       throw new ApiError(403,'Adult account confirmation is required')
     }
     return { appId:id, sub:id==='cherishly'?user.id:`${id}:${user.id}` }
@@ -175,7 +182,7 @@ async function adultUser(request) {
   const result=await jsonRequest(partner.verifyUrl,{
     method:'POST',headers:{authorization:`Bearer ${jwt}`,'x-odp-partner-key':partner.secret},
   })
-  if(typeof result.subject!=='string'||!result.subject||Number(result.age)<18||
+  if(typeof result?.subject!=='string'||!result.subject||!isAdultAge(result.age)||
       result.emailConfirmed!==true||result.adultConfirmed!==true||result.consent!==true){
     throw new ApiError(403,'Adult account confirmation is required')
   }
@@ -363,11 +370,11 @@ function profileDirectoryPage(request) {
   return {clientId,events,cursor:events.at(-1)?.seq||after}
 }
 async function intimateRpc(name,params) {
-  const adapter=partners.cherishly
+  const adapter=currentPartners().cherishly
   if(adapter?.type!=='supabase-adult')
     throw new ApiError(503,'Private profile sharing is unavailable')
   return jsonRequest(`${adapter.url}/rest/v1/rpc/${name}`,{
-    method:'POST',redirect:'error',signal:AbortSignal.timeout(4500),
+    method:'POST',signal:AbortSignal.timeout(4500),
     headers:{apikey:adapter.serviceKey,authorization:`Bearer ${adapter.serviceKey}`,'content-type':'application/json'},
     body:JSON.stringify(params),
   })
@@ -526,7 +533,7 @@ const server=http.createServer(async(req,res)=>{
 })
 server.listen(config.port,'127.0.0.1',()=>console.log(`ODP authority service listening on loopback ${config.port}`))
 async function scheduledSync(){
-  try { await refreshWriters(); await notifyWebhooks(webhooks) }
+  try { await refreshWriters(); await notifyWebhooks(currentAppSettings().webhooks) }
   catch(error){console.error('Scheduled Space sync failed',error.message)}
 }
 setInterval(scheduledSync,300000).unref()

@@ -623,6 +623,14 @@ select t.ok(t.bring(t.d(), 'did:plc:doraaaaaaaaaaaaaaaaaaaaa', '[]', jsonb_build
 insert into private.chat_halves (household_id, chat_key, kind, created_at)
 select t.hh(t.d()), t.k(20000 + g), 'date', now() from generate_series(1, 2000 - (select count(*)::integer from private.chat_halves where household_id = t.hh(t.d()))) g;
 select t.ok(t.bring(t.d(), 'did:plc:doraaaaaaaaaaaaaaaaaaaaa', jsonb_build_array(t.chat(99, 'Harbor', null, null))) ->> 'skipped' = '1', 'nor more than 2,000 chats');
+select set_config('t.dora_next_chat', jsonb_build_array(t.chat(99, 'Harbor', t.secret('dora-another'), null))::text, false);
+select t.as_user(t.d());
+set local role authenticated;
+select t.ok(public.bring_chats('did:plc:doraaaaaaaaaaaaaaaaaaaaa', current_setting('t.dora_next_chat')::jsonb)
+  = '{"skipped": 1, "safetyPending": true}',
+  'an unreadable half that could match a block leaves the safety check pending');
+reset role;
+select t.ok((select chats_at is null from private.chat_readings where household_id = t.hh(t.d())), 'the previous completed check no longer counts');
 
 -- Someone leaves (issue #333 builds on this) ------------------------------------------------------------------------
 
