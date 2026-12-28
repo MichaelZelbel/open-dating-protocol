@@ -1,19 +1,25 @@
 #!/usr/bin/env bash
+. "$(dirname -- "$0")/platform-check.sh"
 set -Eeuo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: bash deploy/cherry-seed/up.sh [--with-home] [--name NAME] [--port PORT] [--api-port PORT] [--app-id ID]
-         [--look ID] [--no-email-confirm]
+Usage: bash deploy/cherry-seed/up.sh [--with-home] [--name NAME] [--port PORT] [--api-port PORT] [--home-port PORT]
+         [--app-id ID] [--look ID] [--no-email-confirm]
+
+Needs Linux or WSL, bash 4.4 or newer, Docker with Compose, openssl and Node 22 or newer.
 
 Starts one Cherry Seed instance in Docker: a trimmed Supabase (db, auth, rest, kong, functions,
 storage), the migrations, and the app. Only two ports are published, both on 127.0.0.1 (loopback):
 the app (--port, default the first free one from 3000) and the API (--api-port, from 54321); with
---with-home a third, 127.0.0.1:9443 or the next free port, lets a browser reach the home.
+--with-home a third (--home-port, default 9443 or the next free port) lets a browser reach the home.
 Nothing else is reachable from outside and no secret is printed. Ready means the app answers.
 
   --name NAME     the instance and the app's displayed name (default "Cherry Seed"); a second
                   instance needs another name, and usually its own --port and --api-port
+  --port, --api-port, --home-port
+                  also change the ports of an instance that already exists, while it is stopped (the addresses
+                  that follow from them change too); the other settings stay as they were made
   --app-id ID     the id the app has at its home (default: NAME as a lowercase slug)
   --look ID       the app's look preset: cherry-seed (default), harbour or meadow
   --no-email-confirm
@@ -23,19 +29,31 @@ Nothing else is reachable from outside and no secret is printed. Ready means the
                   the authority service and three fictional example profiles); the app keeps its members'
                   profiles there, never in its own database. Without it the app has no home.
 
-Settings are fixed when the instance is first made; to change one, remove the instance (down.sh) and start it again.
-State (secrets, certificate) is kept in ${XDG_STATE_HOME:-~/.local/state}/cherry-seed/<slug>/ until
-down.sh removes it. Stop and remove one instance with: bash deploy/cherry-seed/down.sh --name NAME
+Settings other than the ports are fixed when the instance is first made; to change one, remove the instance
+(down.sh) and start it again. State (secrets, certificate) is kept in ${XDG_STATE_HOME:-~/.local/state}/cherry-seed/<slug>/
+until down.sh removes it; XDG_STATE_HOME chooses another place. The lab certificate is renewed here when it has
+less than 7 days left. Start a stopped instance (after a reboot too) with the same command.
+Stop one and keep its data: bash deploy/cherry-seed/down.sh --name NAME --keep-data
+Remove one with everything it holds (database, files, secrets): bash deploy/cherry-seed/down.sh --name NAME
+
+  --force-installed
+                  start an instance although a server installation of that name exists (see below)
+
+An app that deploy/self-host/install-cherry-seed.sh installed on this machine (it has a systemd service
+cherry-seed-<slug>.service, and real members) is never started, reset or reconfigured by this script, unless
+--force-installed is given.
 USAGE
 }
 
-name='Cherry Seed' port='' api_port='' app_id='' with_home=false look='' no_confirm=false
+name='Cherry Seed' port='' api_port='' home_port='' app_id='' with_home=false look='' no_confirm=false force_installed=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --name) name="${2:?--name needs a value}"; shift 2 ;;
     --port) port="${2:?--port needs a value}"; shift 2 ;;
     --api-port) api_port="${2:?--api-port needs a value}"; shift 2 ;;
+    --home-port) home_port="${2:?--home-port needs a value}"; shift 2 ;;
+    --force-installed) force_installed=true; shift ;;
     --app-id) app_id="${2:?--app-id needs a value}"; shift 2 ;;
     --look) look="${2:?--look needs a value}"; shift 2 ;;
     --no-email-confirm) no_confirm=true; shift ;;
@@ -53,8 +71,30 @@ docker compose version >/dev/null
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd -- "$here/../.." && pwd)"
 lib=(node "$here/lib.mjs")
+tools=(node "$here/instance-tools.mjs")
+# shellcheck source=deploy/cherry-seed/lab-certificate.sh
+source "$here/lab-certificate.sh"
 slug="$(node --input-type=module -e "import { slugOf } from '$here/lib.mjs'; console.log(slugOf(process.argv[1]))" "$name")"
 project="cherry-seed-$slug"
+
+# The server installer keeps an app with real members under this project name and this service; starting,
+# resetting or reconfiguring it from here would put a second copy on top of it. Its documented Remove steps
+# delete the service file first, so they are not stopped by this.
+unit_file="${CS_SYSTEMD_DIR:-/etc/systemd/system}/cherry-seed-$slug.service"
+if [[ -e "$unit_file" && "$force_installed" != true ]]; then
+  echo "\"$name\" is an app installed on this server (the service $(basename "$unit_file") exists) and it has real members. Manage it with systemctl, or choose another --name; --force-installed starts it from here anyway." >&2
+  exit 1
+fi
+if [[ -n "$home_port" && "$with_home" != true && ! -s "${XDG_STATE_HOME:-$HOME/.local/state}/cherry-seed/$slug/instance.env" ]]; then
+  echo '--home-port belongs to an instance with a home: add --with-home.' >&2
+  exit 2
+fi
+
+state_root="${XDG_STATE_HOME:-$HOME/.local/state}/cherry-seed"
+if ! mkdir -p -- "$state_root" 2>/dev/null || [[ ! -d "$state_root" || ! -w "$state_root" ]]; then
+  echo "Cherry Seed cannot write to $state_root, where it keeps the secrets of an instance. Set XDG_STATE_HOME to a folder you can write to, for example: XDG_STATE_HOME=\$HOME/state bash deploy/cherry-seed/up.sh --name \"$name\"" >&2
+  exit 1
+fi
 
 # The first port from $1 that nothing listens on, and that no other Cherry Seed instance has chosen.
 free_port() {
@@ -67,17 +107,21 @@ free_port() {
       if (free) { console.log(port); break }
     }" "$@"
 }
+# The ports every instance has chosen (running or not), or with an argument every instance but that slug.
 claimed_ports() {
   local file
-  for file in "${XDG_STATE_HOME:-$HOME/.local/state}"/cherry-seed/*/instance.env; do
-    [[ -e "$file" ]] && sed -n "s/^CS_\(APP\|API\|HOME\)_PORT='\(.*\)'$/\2/p" "$file"
+  for file in "$state_root"/*/instance.env; do
+    [[ -e "$file" && "$file" != "$state_root/${1:-}/instance.env" ]] && sed -n "s/^CS_\(APP\|API\|HOME\)_PORT='\(.*\)'$/\2/p" "$file"
   done
+  return 0
 }
+had_instance=false
+[[ -s "$state_root/$slug/instance.env" ]] && had_instance=true
 
 state_dir="$("${lib[@]}" init --name "$name" \
   --port "${port:-$(free_port 3000 $(claimed_ports))}" \
   --api-port "${api_port:-$(free_port 54321 $(claimed_ports))}" \
-  $([[ "$with_home" == true ]] && echo --home-port "$(free_port 9443 $(claimed_ports))") \
+  $([[ "$with_home" == true ]] && echo --home-port "${home_port:-$(free_port 9443 $(claimed_ports))}") \
   ${app_id:+--app-id "$app_id"} ${look:+--look "$look"} \
   $([[ "$no_confirm" == true ]] && echo --no-email-confirm) \
   $([[ "$with_home" == true ]] && echo --with-home))"
@@ -108,37 +152,65 @@ else
 fi
 
 if [[ -n "$("${compose[@]}" "${profiles[@]}" ps --quiet 2>/dev/null)" ]]; then
-  echo "Instance \"$name\" is already running. Stop it with: bash deploy/cherry-seed/down.sh --name \"$name\"" >&2
+  echo "Instance \"$name\" is already running. To stop it and keep its data: bash deploy/cherry-seed/down.sh --name \"$name\" --keep-data" >&2
+  echo 'Without --keep-data, down.sh deletes the instance with its database, its files and its secrets, and does not ask.' >&2
   exit 1
+fi
+
+# A port chosen on the command line replaces the one an existing instance was made with (it is stopped here).
+if [[ "$had_instance" == true && -n "$port$api_port$home_port" ]]; then
+  "${tools[@]}" set-ports "$state_dir" ${port:+--port "$port"} ${api_port:+--api-port "$api_port"} ${home_port:+--home-port "$home_port"}
 fi
 
 api_port="$(setting CS_API_PORT)"
 app_port="$(setting CS_APP_PORT)"
-for published in "$api_port" "$app_port" $([[ "$(setting CS_WITH_HOME)" == true ]] && setting CS_HOME_PORT); do
-  if [[ "$(free_port "$published")" != "$published" ]]; then
-    echo "Port $published is taken; choose another with --port or --api-port." >&2
+home_port="$([[ "$(setting CS_WITH_HOME)" == true ]] && setting CS_HOME_PORT || true)"
+others="$(claimed_ports "$slug")"
+for published in "app:$app_port:--port" "api:$api_port:--api-port" ${home_port:+"home:$home_port:--home-port"}; do
+  IFS=: read -r what number flag <<< "$published"
+  if [[ "$(free_port "$number")" != "$number" ]]; then
+    echo "Port $number (the $what port of \"$name\") is taken by something else. Choose another with $flag, for example: bash deploy/cherry-seed/up.sh --name \"$name\" $flag $((number + 1))" >&2
+    exit 1
+  fi
+  if grep -qx "$number" <<< "$others"; then
+    echo "Port $number (the $what port of \"$name\") is the saved port of another Cherry Seed instance. Choose another with $flag." >&2
     exit 1
   fi
 done
 
-if [[ ! -s "$state_dir/tls/cert.pem" ]]; then
-  mkdir -p "$state_dir/tls"
+# The lab certificate lasts 30 days; one that has less than 7 left (or is missing) is made again.
+if ! lab_certificate_valid "$state_dir/tls"; then
   sans="DNS:supabase.test,DNS:accounts.$slug.odp.test,DNS:pds.$slug.odp.test,DNS:accounts.$slug.localhost,DNS:pds.$slug.localhost,DNS:$(setting CS_APP_ID).odp.test"
-  # The functions' TLS client refuses a certificate that is both CA and server, so a one-use CA signs the
-  # server certificate; ca.pem is what the containers trust, and the CA key is deleted at once.
-  tls="$state_dir/tls"
-  openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=cherry-seed-lab-ca \
-    -keyout "$tls/ca-key.pem" -out "$tls/ca.pem" >/dev/null 2>&1
-  openssl req -newkey rsa:2048 -nodes -subj /CN=supabase.test -keyout "$tls/key.pem" -out "$tls/server.csr" >/dev/null 2>&1
-  openssl x509 -req -in "$tls/server.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca-key.pem" -CAcreateserial -days 30 \
-    -extfile <(printf 'subjectAltName=%s\nbasicConstraints=CA:FALSE\n' "$sans") -out "$tls/cert.pem" >/dev/null 2>&1
-  rm -- "$tls/ca-key.pem" "$tls/server.csr" "$tls/ca.srl"
-  # The directory is 0700 and holds this lab certificate's key; the gateway runs as another user in its container.
-  chmod 644 "$tls/ca.pem" "$tls/cert.pem" "$tls/key.pem"
+  make_lab_certificate "$state_dir/tls" "$sans"
 fi
+
+# The last lines of the log of every service that is not running well, with every secret of the instance and
+# every password in a URL hidden. They are printed before the containers (and their logs) are removed.
+show_failures() {
+  local id line service state health code logs not_started=''
+  for id in $(docker ps -aq --filter "label=com.docker.compose.project=$project" 2>/dev/null); do
+    line="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.State.ExitCode}}' "$id" 2>/dev/null)" || continue
+    IFS='|' read -r service state health code <<< "$line"
+    [[ "$state" == running && ( -z "$health" || "$health" == healthy ) ]] && continue
+    if [[ "$state" == created ]]; then not_started+="${not_started:+, }$service"; continue; fi
+    [[ "$state" == exited && "$code" == 0 ]] && continue
+    echo "--- $service ($state${health:+, $health}): its last log lines" >&2
+    if logs="$(docker logs --tail 25 "$id" 2>&1 | "${tools[@]}" redact "$state_dir")"; then
+      echo "$logs" >&2
+    else
+      echo '(not shown: the log could not be checked for secrets)' >&2
+    fi
+  done
+  [[ -z "$not_started" ]] || echo "--- never started: $not_started" >&2
+}
 
 fail_closed() {
   echo "$1 Stopping the instance." >&2
+  show_failures
+  # The containers go first, with the anonymous volumes of their images; the named volumes (the data) stay.
+  local ids
+  ids="$(docker ps -aq --filter "label=com.docker.compose.project=$project" 2>/dev/null)" || ids=''
+  [[ -z "$ids" ]] || docker rm --force --volumes $ids >/dev/null 2>&1 || true
   "${compose[@]}" "${profiles[@]}" down --remove-orphans >/dev/null 2>&1 || true
   exit 1
 }
@@ -185,8 +257,13 @@ for function_name in odp-bind odp-managed; do
     }
     process.exit(1)" "$api_port" "$function_name" || fail_closed "The function $function_name did not load."
 done
-docker network disconnect "${project}_warm" "$("${compose[@]}" "${profiles[@]}" ps --quiet functions)" ||
-  fail_closed 'The functions could not be cut off from the outside network.'
+# A container that was stopped and started again (after a reboot) was already cut off, so only disconnect it when it is attached.
+functions_id="$("${compose[@]}" "${profiles[@]}" ps --quiet functions)"
+attached="$(docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{"\n"}}{{end}}' "$functions_id")"
+if grep -qx "${project}_warm" <<< "$attached"; then
+  docker network disconnect "${project}_warm" "$functions_id" ||
+    fail_closed 'The functions could not be cut off from the outside network.'
+fi
 
 echo "Cherry Seed \"$name\" is ready."
 echo "  app: http://localhost:$app_port"

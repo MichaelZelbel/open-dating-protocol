@@ -353,6 +353,7 @@ test('the fixture child supplies marker-linked collector status and the standalo
   let email
   let requestId
   let slowHealthProbe = true
+  let ownerRequests = 0
   const server = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
@@ -373,8 +374,11 @@ test('the fixture child supplies marker-linked collector status and the standalo
     } else if (path === '/rest/v1/listings') {
       data = []
     } else if (path === '/functions/v1/odp-managed' && req.method === 'POST') {
-      requestId = req.headers['x-cherry-seed-check-id']
-      writeFileSync(fixture, JSON.stringify({ id: requestId, time, mode: 'child' }))
+      // The checker asks for both test accounts in each run; the evidence belongs to the first request of a run.
+      if (ownerRequests++ % 2 === 0) {
+        requestId = req.headers['x-cherry-seed-check-id']
+        writeFileSync(fixture, JSON.stringify({ id: requestId, time, mode: 'child' }))
+      }
       res.statusCode = 503
       data = { error: knownError, profile: 'fixture-profile-sentinel', accessJwt: 'Bearer eyJsecret.token' }
     } else if (path === '/rest/v1/profiles' && !req.headers.apikey) {
@@ -411,5 +415,7 @@ test('the fixture child supplies marker-linked collector status and the standalo
   })
   assert.equal(standalone.status, 1)
   assert.match(standalone.stdout, new RegExp(`request-id=${requestId}; origin=Kong`))
+  // The second test account is probed even though the first failed, and its failure is a line of its own.
+  assert.match(standalone.stdout, new RegExp(`^FAIL ${homeProfileCheck} for Checkb \\(`, 'm'))
   assert.equal(standalone.stderr, '')
 })
