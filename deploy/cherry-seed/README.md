@@ -10,18 +10,37 @@ node deploy/cherry-seed/check.mjs --name "Cherry Seed"
 bash deploy/cherry-seed/down.sh --name "Cherry Seed" # removes everything of it
 ```
 
-Needs Docker with Compose, `openssl` and Node 22 or newer. Open the app at the address `up.sh` prints
-(`http://localhost:3000` for the first instance).
+Needs **Linux or WSL** (Windows Subsystem for Linux; Git Bash on Windows does not work), **bash 4.4 or newer**, Docker
+with Compose, `openssl` and Node 22 or newer. `up.sh` and `down.sh` stop at the first line with one plain sentence when
+the shell is too old or the system is Windows. Open the app at the address `up.sh` prints (`http://localhost:3000` for
+the first instance).
+
+`down.sh` without `--keep-data` deletes the instance with its database, its files and its secrets, and does not ask.
+To stop an instance and keep its data, run `down.sh --name NAME --keep-data`; `up.sh` with the same name starts it again.
+
+**Starting it again.** After a reboot, or after the containers were stopped some other way (`docker stop`, `docker compose
+stop`), run the same `up.sh --name NAME` command again: it brings the stopped instance back with its data and its
+settings, and it makes the lab certificate again if that has less than 7 days left. A failed start prints the last log
+lines of the services that failed (secrets hidden) before it removes the containers; the data stays.
+
+An app that `deploy/self-host/install-cherry-seed.sh` installed on a server (it has a service
+`/etc/systemd/system/cherry-seed-<slug>.service`, and real members) uses the same project name and the same default name. `up.sh`
+and `down.sh` refuse to touch it and say so, unless you add `--force-installed`. The Remove steps in the
+[self-host guide](../self-host/README.md#cherry-seed) delete that service file first, so they keep working.
 
 ## Settings
 
-Settings are flags of `up.sh`, fixed when the instance is first made (to change one, `down.sh` and start again):
+Settings are flags of `up.sh`, fixed when the instance is first made (to change one, `down.sh` and start again). The
+three ports are the exception: when a port is taken, `up.sh` names the flag to use, and giving `--port`, `--api-port` or
+`--home-port` for an instance that already exists (and is stopped) changes its saved ports and the addresses that follow
+from them. Members' sessions of the old address end; a local home keeps the accounts it made under the old home port, so
+for an instance with a home choose the home port before the first start if you can.
 
 | Flag | Meaning |
 | --- | --- |
 | `--name NAME` | the instance and the app's displayed name (default "Cherry Seed") |
 | `--app-id ID` | the id the app has at its home (default: the name as a slug) |
-| `--port`, `--api-port` | the app's and the API's loopback ports (default: the first free ones from 3000 and 54321) |
+| `--port`, `--api-port`, `--home-port` | the app's, the API's and (with a home) the home's loopback ports (default: the first free ones from 3000, 54321 and 9443) |
 | `--look ID` | the app's look preset: `cherry-seed` (default), `harbour` or `meadow` |
 | `--with-home` | also start a local home (below) |
 | `--no-email-confirm` | sign-ups are confirmed at once; already the only mode, since no mail server is reachable |
@@ -37,8 +56,8 @@ bash deploy/cherry-seed/up.sh --name "Second Seed" --app-id second-seed
 
 Each instance is a Compose project `cherry-seed-<slug>` (the slug is the name in lowercase letters, digits and
 `-`), so its containers, volumes and networks are its own. The app port (default: the first free one from 3000)
-and the API port (from 54321) are chosen free and different from every other instance's; `--port` and
-`--api-port` set them.
+and the API port (from 54321) are chosen free and different from every other instance's; `--port`,
+`--api-port` and `--home-port` set them.
 
 ## With a local home
 
@@ -79,10 +98,8 @@ also require complete functions evidence. The line omits credentials, authorizat
 
 Start the instance with the `up.sh --with-home` command above from this revision to enable both service events.
 To refresh an older local instance while retaining its data, run `down.sh --keep-data` with the same `--name`, then
-start it again with the command above. If the saved lab certificates have expired, remove only the
-`ca.pem`, `cert.pem`, and `key.pem` files from `${XDG_STATE_HOME:-~/.local/state}/cherry-seed/<slug>/tls/`
-while the instance is stopped. The next start generates a new chain and uses the saved settings and volumes.
-Trust the new CA if you browse the home.
+start it again with the command above. A lab certificate that has expired (or has less than 7 days left) is made again
+by the next `up.sh`, which keeps the saved settings and volumes; trust the new CA if you browse the home.
 
 ### Browsing the home
 
@@ -100,20 +117,46 @@ The home's PDS is the stock pinned image plus one patch (`deploy/pds-patched/`):
 
 - Only two ports are published, both on `127.0.0.1`: the app and the API; with `--with-home` also `127.0.0.1:<home port>`
   for the home. The database and every other service have no published port.
-- All services run on an `internal` Docker network with no route out, so none of them can contact a live
-  server. The app and the gateway also join one ordinary network, which exists only to publish those ports.
-  The functions get a network for the first minute so they can download their modules, and `up.sh` then
-  disconnects it; `check.mjs` verifies both.
+- All services run on an `internal` Docker network with no route out. The app and the gateway also join one
+  ordinary network, which exists only to publish those ports, and that network has a route out. The functions get a
+  second network for the first minute so they can download their modules, and `up.sh` then disconnects it; `check.mjs`
+  verifies both. So a live server is not unreachable from the instance: the app's password-leak check sends the first
+  five characters of the SHA-1 hash of a new password (never the password) to `api.pwnedpasswords.com`, and the app and
+  the gateway are able to reach other addresses. Nothing of a member's profile is sent anywhere, and the local home never
+  contacts a live home or `accounts.opendatingprotocol.com`.
 - Secrets (database password, JWT secret, the signed API keys) are generated on your machine by `lib.mjs` and kept
   in `${XDG_STATE_HOME:-~/.local/state}/cherry-seed/<slug>/` (directory 0700, `instance.env` 0600) next to the
   instance's lab TLS certificate (a one-use CA signs it; the CA key is deleted at once). Nothing is printed or committed. The API key the browser receives is the
   anon key, a public value by design.
 - `down.sh` removes the containers, network and volumes of the instance and its state directory, then fails if
   anything of it is left. Built images stay (`cherry-seed-app`, `cherry-seed-migrate`).
-- Sign-ups are confirmed automatically because no mail server is reachable.
+- Sign-ups are confirmed automatically because no mail server is configured.
 
 The browser and the app's server use one API address, `http://api.<slug>.localhost:<api-port>`. Browsers resolve
 `*.localhost` to your machine; inside Docker the gateway answers to the same name and listens on the same port.
+
+## On a server (`compose.production.yaml`)
+
+`deploy/self-host/install-cherry-seed.sh` lays `compose.production.yaml` over `compose.yaml`. It differs in these ways:
+
+- **Mail.** GoTrue sends sign-up and reset mail through the operator's mail account. `compose.yaml` sets
+  `GOTRUE_MAILER_URLPATHS_*` to `/auth/v1/verify`, because that is where the gateway (`kong.yml`) serves the link; without
+  it GoTrue mails `<API address>/verify` and every link ends in a 404. After the link, the person is sent to the page the
+  app asked for (the allow list holds the app's address; GoTrue accepts every path on that host) or, for any other
+  address, to the start page. `mail-links.test.mjs` keeps the mailed path and the gateway's routes in step.
+- **Mail limit.** GoTrue counts all mail of the app (confirmations, resets, sign-in codes) in one bucket per hour. Its default
+  of 30 would block all of them after about 30 sign-ups. The production file sets 100 (`GOTRUE_RATE_LIMIT_EMAIL_SENT`); to change it, add
+  `CS_RATE_LIMIT_EMAIL_SENT='300'` to the instance's `instance.env` and restart the service. Keep it under your mail provider's own limit.
+- **Sign-in guessing.** GoTrue limits sign-in, reset and code requests per visitor address (about 30 sign-in attempts in
+  a few minutes per address), using the header named in `GOTRUE_RATE_LIMIT_HEADER`. The path is browser, Caddy, Kong,
+  GoTrue. Caddy replaces any `X-Forwarded-For` the visitor sent with the address it saw; Kong reads the visitor from that
+  header (it trusts it from every peer, which is safe because its published port is bound to `127.0.0.1` and only Caddy on the
+  server reaches it) and passes it to GoTrue as `X-Real-IP`, which Kong always sets itself. GoTrue is set to use `X-Real-IP`, so a
+  visitor can neither choose their own address nor be counted together with all the others. This rests on Caddy
+  in front (the installer sets that up); an instance whose Kong port is reachable by others must not use this file.
+- **Restart and logs.** Every long-running container has `restart: unless-stopped` (a crashed one starts again, and one
+  the systemd service stopped on purpose stays stopped until the service starts it), and keeps at most 3 log files of
+  10 MB. The one-shot migrator does not restart.
 
 ## Pinned versions
 

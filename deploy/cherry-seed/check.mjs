@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { collectorDiagnosticsEnv } from './managed-check-diagnostics.mjs'
+import { forEveryone, removeAll } from './check-steps.mjs'
 import { homeProfileCheck, openOwnerSession } from './managed-check.mjs'
 import { readInstance, slugOf, stateDir } from './lib.mjs'
 
@@ -40,7 +41,13 @@ let exampleIds = []
 async function check(label, run) {
   try {
     const failure = await run()
-    results.push({ label, ok: !failure, why: failure })
+    if (Array.isArray(failure)) {
+      // A step for both test accounts: each account that failed is its own line, the first one under the plain label.
+      if (failure.length === 0) results.push({ label, ok: true })
+      for (const { name, first, why } of failure) results.push({ label: first ? label : `${label} for ${name}`, ok: false, why })
+    } else {
+      results.push({ label, ok: !failure, why: failure })
+    }
   } catch (error) {
     results.push({ label, ok: false, why: error.message.split('\n')[0] })
   }
@@ -140,15 +147,16 @@ async function browseLikeMatchChat() {
   const read = await rpc('read_messages', second.token, { p_conversation_id: conversation.id })
   return read.messages.some((message) => message.text === `Hi, this is ${marker}`) ? undefined : 'the message did not arrive'
 }
-await check('a test account signs up and signs in', async () => (await signUpAndIn(first)) ?? (await signUpAndIn(second)))
-await check('each account makes a profile and reads it back', async () => (await makeProfile(first)) ?? (await makeProfile(second)))
+await check('a test account signs up and signs in', () => forEveryone(people, signUpAndIn))
+await check('each account makes a profile and reads it back', () => forEveryone(people, makeProfile))
 if (instance.CS_WITH_HOME === 'true') {
-  await check(homeProfileCheck, async () => (await profileOnHome(first)) ?? (await profileOnHome(second)))
+  await check(homeProfileCheck, () => forEveryone(people, profileOnHome))
 }
 await check('the second account finds the first in Browse, likes it, matches and chats', browseLikeMatchChat)
 await check('the test accounts are removed', async () => {
-  for (const id of toDelete.filter(Boolean)) await api(`/auth/v1/admin/users/${id}`, { token: instance.SERVICE_ROLE_KEY, method: 'DELETE' })
-  return toDelete.length === people.length ? undefined : 'a test account was not made'
+  // Every account is tried, so a failed removal of the first never leaves the second one behind.
+  const failed = await removeAll(toDelete.filter(Boolean), (id) => api(`/auth/v1/admin/users/${id}`, { token: instance.SERVICE_ROLE_KEY, method: 'DELETE' }))
+  return failed ?? (toDelete.length === people.length ? undefined : 'a test account was not made')
 })
 
 await check('every migration is applied', () => {

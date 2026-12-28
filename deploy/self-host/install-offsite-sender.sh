@@ -40,9 +40,10 @@ fi
 recipient='' host='' host_key_file=''
 while (($#)); do
   case "$1" in
-    --recipient) recipient="${2:-}"; shift 2 ;;
-    --host) host="${2:-}"; shift 2 ;;
-    --host-key-file) host_key_file="${2:-}"; shift 2 ;;
+    # An option without its value would make `shift 2` fail, and `set -e` would end the script without a word.
+    --recipient) [[ $# -ge 2 ]] || { usage; exit 2; }; recipient="$2"; shift 2 ;;
+    --host) [[ $# -ge 2 ]] || { usage; exit 2; }; host="$2"; shift 2 ;;
+    --host-key-file) [[ $# -ge 2 ]] || { usage; exit 2; }; host_key_file="$2"; shift 2 ;;
     *) usage; exit 2 ;;
   esac
 done

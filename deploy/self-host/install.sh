@@ -9,12 +9,20 @@ BACKUPS='/var/backups/open-dating-protocol'
 SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=compose-version.sh
 source "$SOURCE/compose-version.sh"
+# shellcheck source=pds-user.sh
+source "$SOURCE/pds-user.sh"
+# shellcheck source=pds-rate-limits.sh
+source "$SOURCE/pds-rate-limits.sh"
 hostname=''
 contact=''
 port='31338'
 resume='false'
 initializing='false'
 configured='false'
+# What this run creates in a first install, so a failed run removes only that (see cleanup_incomplete).
+created_paths=()
+config_existed='false'
+config_mode=''
 
 usage() {
   cat <<'EOF'
@@ -32,8 +40,16 @@ EOF
 cleanup_incomplete() {
   local result=$?
   if [[ "$result" -ne 0 && "$initializing" == 'true' && "$configured" == 'false' ]]; then
-    # These exact paths were absent in preflight and no container was started.
-    rm -rf -- /opt/open-dating-protocol-pds /etc/open-dating-protocol /var/lib/open-dating-protocol /var/backups/open-dating-protocol
+    # Only what this run created: those paths were absent in preflight and no container was started. A
+    # configuration folder that was already there (it may hold partner feed tokens written before the home)
+    # stays, with every file it held; only the three files this run wrote into it go.
+    if ((${#created_paths[@]})); then
+      rm -rf -- "${created_paths[@]}"
+    fi
+    if [[ "$config_existed" == 'true' ]]; then
+      rm -f -- "$CONFIG/deploy.env" "$CONFIG/pds.env" "$CONFIG/pds-hostname"
+      [[ -z "$config_mode" ]] || chmod "$config_mode" "$CONFIG" 2>/dev/null || true
+    fi
   fi
 }
 trap cleanup_incomplete EXIT
@@ -66,6 +82,10 @@ if [[ "$resume" == 'true' ]]; then
   # up to the beta, and make sure the background Spaces migration is switched on (an existing value is kept).
   echo 'Building the patched Spaces beta PDS image.'
   IMAGE="$(bash "$SOURCE/../pds-patched/build.sh")"
+  # The server runs as the locked account odp-pds. The lock keeps the backup from starting the server while its
+  # data changes owner and the Compose file changes; it is let go once the container is up again below.
+  pds_take_lock
+  pds_ensure_run_as "$CONFIG/deploy.env" "$DATA"
   install -m 0644 "$SOURCE/compose.yaml" "$BASE/compose.yaml"
   if grep -q '^PDS_IMAGE=' "$CONFIG/deploy.env"; then
     sed -i "s|^PDS_IMAGE=.*|PDS_IMAGE=$IMAGE|" "$CONFIG/deploy.env"
@@ -73,8 +93,11 @@ if [[ "$resume" == 'true' ]]; then
     printf 'PDS_IMAGE=%s
 ' "$IMAGE" >>"$CONFIG/deploy.env"
   fi
+  # An operator's last line may lack its newline; do not glue the next setting onto it.
+  [[ -z "$(tail -c 1 "$CONFIG/pds.env")" ]] || printf '\n' >>"$CONFIG/pds.env"
   grep -q '^PDS_SPACES_MIGRATION=' "$CONFIG/pds.env" || printf 'PDS_SPACES_MIGRATION=enabled
 ' >>"$CONFIG/pds.env"
+  pds_ensure_rate_limits "$CONFIG/pds.env" announce
 else
   [[ "$hostname" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || { echo 'Use a full domain name for --hostname.' >&2; exit 2; }
   [[ "$contact" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || { echo 'Use an email address for --contact.' >&2; exit 2; }
@@ -122,11 +145,17 @@ fi
 echo 'Building the patched Spaces beta PDS image.'
 IMAGE="$(bash "$SOURCE/../pds-patched/build.sh")"
 initializing='true'
+for path in "$BASE" "$CONFIG" "$DATA_PARENT" "$BACKUPS"; do
+  [[ -e "$path" ]] || created_paths+=("$path")
+done
+if [[ -d "$CONFIG" ]]; then
+  config_existed='true'
+  config_mode="$(stat -c %a "$CONFIG")"
+fi
 install -d -m 0755 "$BASE"
 install -d -m 0700 "$CONFIG" "$BACKUPS"
 install -d -m 0700 "$DATA_PARENT"
 install -d -m 0700 "$DATA"
-chown 1000:1000 "$DATA"
 install -m 0644 "$SOURCE/compose.yaml" "$BASE/compose.yaml"
 cat >"$CONFIG/deploy.env" <<EOF
 PDS_IMAGE=$IMAGE
@@ -135,12 +164,15 @@ PDS_DATA_DIR=$DATA
 PDS_LOCAL_PORT=$port
 EOF
 chmod 0600 "$CONFIG/deploy.env"
+# The server runs as the locked account odp-pds (its numbers go into deploy.env as PDS_RUN_AS), never as a
+# login account. The lock is let go once the container is up below.
+pds_take_lock
+pds_ensure_run_as "$CONFIG/deploy.env" "$DATA"
 cat >"$CONFIG/pds.env" <<EOF
 PDS_HOSTNAME=$hostname
-PDS_SERVICE_NAME=Open Dating Protocol
-PDS_HOME_URL=https://opendatingprotocol.com
-PDS_LOGO_URL=https://accounts.opendatingprotocol.com/logo.svg
-PDS_SUPPORT_URL=mailto:support@opendatingprotocol.com
+PDS_SERVICE_NAME=$hostname
+PDS_HOME_URL=https://$hostname
+PDS_SUPPORT_URL=mailto:$contact
 PDS_EMAIL_DISABLE_CONFIRMATION_LINK=true
 PDS_PORT=3000
 PDS_DATA_DIRECTORY=/pds
@@ -160,6 +192,7 @@ PDS_EMAIL_SMTP_URL=
 PDS_EMAIL_FROM_ADDRESS=
 EOF
 chmod 0600 "$CONFIG/pds.env"
+pds_ensure_rate_limits "$CONFIG/pds.env"
 configured='true'
 fi
 
@@ -171,6 +204,8 @@ install -m 0755 "$SOURCE/tls-ask.py" "$BASE/tls-ask.py"
 install -m 0755 "$SOURCE/odp-alert.py" "$BASE/odp-alert.py"
 docker compose --env-file "$CONFIG/deploy.env" -f "$BASE/compose.yaml" config --quiet
 docker compose --env-file "$CONFIG/deploy.env" -f "$BASE/compose.yaml" up --detach
+# The server is up again, so the backup and the health checks may take the lock.
+pds_release_lock
 if [[ "$resume" == 'true' ]]; then
   hostname="$(sed -n 's/^PDS_HOSTNAME=//p' "$CONFIG/pds.env")"
 fi

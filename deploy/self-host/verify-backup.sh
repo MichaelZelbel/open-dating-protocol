@@ -45,6 +45,15 @@ if grep -q '^standby/' "$listing"; then
   grep -qx 'standby/attestation-key.json' "$listing" && grep -qx 'standby/standby.sqlite' "$listing" || {
     echo 'Backup holds standby data but not its attestation key and database.' >&2; exit 1; }
 fi
+# The nightly snapshots of the apps beside this home (cherry-seed-app-backup.sh). A home without an app has no apps/;
+# when it is there each app must be complete, or its data could not be brought back.
+app_slugs="$(sed -n 's#^apps/\([^/][^/]*\)/.*#\1#p' "$listing" | sort -u)"
+for slug in $app_slugs; do
+  for file in snapshot.json SHA256SUMS database.dump vault.dump pgsodium_root.key storage.tar instance.env; do
+    grep -qx "apps/$slug/$file" "$listing" || {
+      echo "Backup holds the app $slug but its snapshot has no $file." >&2; exit 1; }
+  done
+done
 if grep -Eq '(^/|(^|/)\.\.(/|$))' "$listing"; then
   echo 'Backup contains an unsafe path.' >&2
   exit 1
@@ -90,3 +99,20 @@ if examples.is_dir():
             raise SystemExit(f'Example {handle} has no published did:web document in the backup.')
     print(f'{len(accounts)} fictional example identities kept their credentials and did:web documents.')
 PY
+# Each app snapshot: its own checksums, then a dump that really is a database dump. When the app's database is running
+# on this server, its own pg_restore reads the dump back; elsewhere the header and checksum are what can be checked.
+for slug in $app_slugs; do
+  snapshot="$temporary/apps/$slug"
+  (cd "$snapshot" && sha256sum --check --quiet SHA256SUMS) || { echo "The snapshot of the app $slug does not match its checksums." >&2; exit 1; }
+  for dump in database.dump vault.dump; do
+    [[ "$(head -c 5 "$snapshot/$dump")" == PGDMP ]] || { echo "The $dump of the app $slug is not a database dump." >&2; exit 1; }
+  done
+  tar -tf "$snapshot/storage.tar" >/dev/null || { echo "The file archive of the app $slug cannot be read." >&2; exit 1; }
+  db="$(docker ps --quiet --filter "label=com.docker.compose.project=cherry-seed-$slug" --filter 'label=com.docker.compose.service=db' 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$db" ]]; then
+    docker exec -i "$db" pg_restore --list <"$snapshot/database.dump" >/dev/null || { echo "The database dump of the app $slug cannot be read." >&2; exit 1; }
+    echo "App $slug: snapshot complete; its database dump was read back by pg_restore."
+  else
+    echo "App $slug: snapshot complete; checksums and dump headers match (its database is not running here, so pg_restore did not read it)."
+  fi
+done

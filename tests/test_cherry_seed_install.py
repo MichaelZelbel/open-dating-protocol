@@ -32,7 +32,7 @@ class CherrySeedInstallerDryRun(unittest.TestCase):
                      'Put Caddy in front', 'Dry run finished: nothing was changed'):
             self.assertIn(step, out)
         for path in ('/etc/cherry-seed/demo-seed.env', '/var/lib/cherry-seed/demo-seed/instance.env',
-                     '/etc/cherry-seed/demo-seed.partners.json', '/etc/systemd/system/cherry-seed-demo-seed.service',
+                     '/root/odp-partners.json', '/etc/systemd/system/cherry-seed-demo-seed.service',
                      '/etc/open-dating-protocol/Caddyfile'):
             self.assertIn(path, out)
         self.assertIn('WantedBy=multi-user.target', out)
@@ -43,7 +43,7 @@ class CherrySeedInstallerDryRun(unittest.TestCase):
     def test_the_home_on_this_server_goes_through_the_home_installer_with_the_app_registered(self):
         out = run(*FLAGS).stdout
         line = next(line for line in out.splitlines() if 'install-home.sh' in line and line.startswith('    $'))
-        self.assertIn('--partners-file /etc/cherry-seed/demo-seed.partners.json', line)
+        self.assertIn('--partners-file /root/odp-partners.json', line)
         self.assertIn('--home-app-id demo-seed', line)
         self.assertIn('--pds-host pds.example.org', line)
 
@@ -147,7 +147,8 @@ class InstallShExistingInstallCheck(unittest.TestCase):
                 text = text.replace(old, new, 1)
             text = text.replace('[[ "${EUID:-$(id -u)}" -eq 0 ]] ||', 'true ||', 1)  # tests do not run as root
             script = root / 'install.sh'
-            (root / 'compose-version.sh').write_text((ROOT / 'deploy' / 'self-host' / 'compose-version.sh').read_text())
+            for helper in ('compose-version.sh', 'pds-user.sh', 'pds-rate-limits.sh'):
+                (root / helper).write_text((ROOT / 'deploy' / 'self-host' / helper).read_text())
             script.write_text(text)
             if config_files is not None:
                 config = root / 'etc' / 'open-dating-protocol'

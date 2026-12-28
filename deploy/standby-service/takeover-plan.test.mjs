@@ -16,14 +16,15 @@ const rotationDid = 'did:key:zStandbyRotation'
 const MIN = 60_000
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0)
 
-async function setup({ plcFails = false, row = {} } = {}) {
+async function setup({ plcFails = false, row = {}, pds = 'https://primary.example' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odp-plan-'))
   const server = http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json')
     if (plcFails && req.url.startsWith('/plc/')) { res.statusCode = 500; return res.end('{"error":"Down"}') }
-    if (req.url === `/plc/${did}`) return res.end(JSON.stringify({ service: [{ id: '#atproto_pds', serviceEndpoint: 'https://primary.example' }], alsoKnownAs: [] }))
+    if (req.url === `/plc/${did}`) return res.end(JSON.stringify({ service: [{ id: '#atproto_pds', serviceEndpoint: pds }], alsoKnownAs: [] }))
     if (req.url === `/plc/${did}/data`) return res.end(JSON.stringify({ rotationKeys: ['did:key:zMember', rotationDid], verificationMethods: { atproto: 'did:key:zSigning' } }))
     if (req.url === '/v1/apps') return res.end(JSON.stringify({ apps: [{ id: 'cherishly', clientId: 'https://cherishly.example/client.json' }] }))
+    if (req.url.startsWith('/xrpc/com.atproto.admin.getAccountInfo?')) { res.statusCode = 400; return res.end('{"error":"NotFound","message":"Account not found"}') }
     res.statusCode = 404
     res.end('{}')
   })
@@ -39,7 +40,7 @@ async function setup({ plcFails = false, row = {} } = {}) {
   const ctx = {
     store, now: () => NOW,
     config: {
-      dataDir: dir, plcUrl: `${origin}/plc`, accountsOrigin: origin, publicPds: 'https://standby.example', pds: 'http://127.0.0.1:1', allowLocal: true,
+      dataDir: dir, plcUrl: `${origin}/plc`, accountsOrigin: origin, publicPds: 'https://standby.example', pdsHostname: 'standby.example', pds: origin, allowLocal: true,
       minPrimaryDownMinutes: 30, maxCopyGapMinutes: 15, probeGapSeconds: 0, keySecret: 'a'.repeat(32),
     },
     probes, result: { state: 'down', attempts: 3 },
@@ -105,14 +106,26 @@ test('plan: a failure to read the PLC directory stops the plan; it never counts 
   } finally { await done() }
 })
 
-test('a takeover that stopped half-way resumes without being checked again', async () => {
-  const { ctx, store, done } = await setup()
+test('a takeover that moved the identity already resumes without being checked again', async () => {
+  const { ctx, store, done } = await setup({ pds: 'https://standby.example' })
   try {
-    store.update(did, { status: 'takeover-running', takeover_state: JSON.stringify({ step: 'account' }), primary_down_since: null, last_ok_at: null })
+    store.update(did, { status: 'takeover-running', takeover_state: JSON.stringify({ step: 'identity' }), primary_down_since: null, last_ok_at: null })
     ctx.result = new Error('the primary must not be probed again')
     const plan = await takeoverPlan(ctx, did)
     assert.deepEqual(ctx.probes, [])
     assert.equal(plan.reachable, false)
+  } finally { await done() }
+})
+
+test('a takeover that stopped before that asks the old home again, but not how long it was down or how old the copy is', async () => {
+  const { ctx, store, done } = await setup()
+  try {
+    store.update(did, { status: 'takeover-running', takeover_state: JSON.stringify({ step: 'account', tempDid: 'did:key:zSigning' }), primary_down_since: null, last_ok_at: null, primary_pds: 'https://primary.example' })
+    assert.equal(await refusal(takeoverPlan(ctx, did)), 'allowed')
+    assert.equal(ctx.probes.length, 1)
+    ctx.result = { state: 'ok', attempts: 1 }
+    assert.equal(await refusal(takeoverPlan(ctx, did)), 'PrimaryAlive')
+    assert.equal(await refusal(takeoverPlan(ctx, did, { force: true })), 'allowed')
   } finally { await done() }
 })
 

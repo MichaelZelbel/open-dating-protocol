@@ -1,6 +1,12 @@
-# Cherishly and Open Dating Protocol
+# How a dating app connects to a home
 
-Cherishly is the first client of the ODP dating Space. The live Space is
+This is the contract for every dating app, not only for Cherishly. Cherishly is the first
+client, so it is the example here. To try your app, run a home of your own
+([complete home guide](../deploy/self-host/FULL-HOME.md)) or start the sample app with a
+local home (`bash deploy/cherry-seed/up.sh --with-home`). To connect an app to the first
+public home, ask at support@opendatingprotocol.com. Its operator decides which apps it trusts.
+
+The live Space of that first home is
 `at:space/did:plc:d3dxmnets3bsqzyrkuja6alw/com.opendatingprotocol.datingSpace/main`
 at `https://pds.opendatingprotocol.com`. Its authority account is
 `authority.pds.opendatingprotocol.com`; its policy is a private memberspace.
@@ -50,17 +56,39 @@ cannot bypass its block by using a new client account.
 The first admission adapter verifies Cherishly's confirmed email, age at least
 18, adult confirmation and consent against its server-side account row. Other
 clients register a trusted server-side eligibility adapter, identified with the
-`X-ODP-Client` request header. The authority supports a Supabase adult adapter
+`X-ODP-Client` request header. For the HTTPS endpoint, the authority sends a `POST`
+without a body and follows no redirect. The authority supports a Supabase adult adapter
 or an HTTPS adult verification endpoint. The latter receives the signed-in
 user's bearer token plus a private partner key and returns
 `{subject,age,emailConfirmed,adultConfirmed,consent}`. The authority requires
-an integer age of at least 18 and all three booleans true. Its operator stores partner
+status 200, an integer age of at least 18 and all three booleans true. `subject` must
+never change for the same person and never pass to another person. Its operator stores partner
 settings in a mode-600 `partners.json`, copied to its private data directory
 by the installer. The browser cannot vouch for its own age. This admission
 policy does not make the profile format Cherishly-owned.
 
-Cherishly OAuth requests the narrowly scoped permission
-`space:com.opendatingprotocol.datingSpace?authority=did:plc:d3dxmnets3bsqzyrkuja6alw&skey=main`.
+An app asks a member's account only for that person's own Spaces. The sample app requests
+these permissions (`ACCOUNT_PERMISSIONS` in
+[client-metadata.ts](../apps/cherry-seed/src/lib/open-dating/client-metadata.ts)), next to
+`atproto` and `blob?accept=image/*&accept=video/*`:
+
+```text
+space:com.opendatingprotocol.datingSpace?skey=profile&collection=com.opendatingprotocol.profile&collection=com.opendatingprotocol.listing&manage=create&manage=update
+space:com.opendatingprotocol.chatSpace?skey=chats&collection=com.opendatingprotocol.chat&collection=com.opendatingprotocol.chatMessage&action=read&action=create&action=update&manage=create&manage=update&manage=delete
+space:com.opendatingprotocol.intimateSpace?collection=com.opendatingprotocol.intimateProfile&manage=create&manage=delete
+```
+
+Ask for the second only if your app keeps chats, and for the third only if it has intimate
+tags.
+
+The calls above that take a `delegationToken` prove who the member is. Get the token from the
+member's own PDS with `GET /xrpc/com.atproto.space.getDelegationToken?space={spaceUri}`,
+where `spaceUri` is the one from `/v1/config`; every token works once. With an OAuth login
+this needs one more permission, for the first home
+`space:com.opendatingprotocol.datingSpace?authority=did:plc:d3dxmnets3bsqzyrkuja6alw&skey=main&action=read`.
+A profile from the first months may still be stored in that shared Space; to edit or delete
+it there, add the two profile collections, `action=update` and `action=delete`.
+
 The profile key is `self`; each listing has a TID key. Listings may carry
 `createdBy` with the creating client's origin so that client can recover its
 own listing URI after a failed local bind. Clients preserve unknown optional
@@ -227,7 +255,7 @@ The isolated lab, with fictional accounts and a local PLC, is described in
 `bash demo/migration-run.sh` (same-DID migration with the private Space imported whole, image and video, between two beta homes,
 using the account's independent recovery key, plus a move from a home on the Spaces alpha image to a beta home with
 `tools/account-migration --source-alpha`, which cannot import the alpha's archives and writes the records one by one) and
-`bash demo/standby-run.sh` (the standby copy and takeover, 29 checks) each passed twice in a row. Details and what the beta changed
+`bash demo/standby-run.sh` (the standby copy and takeover) each passed twice in a row. Details and what the beta changed
 are in [ACCOUNT-MIGRATION.md](ACCOUNT-MIGRATION.md) and [STANDBY-HOME.md](STANDBY-HOME.md). An alpha home cannot be upgraded
 in place: the beta image does not start healthy on an alpha data directory. The live PDS has local daily backups,
 but no verified off-host restore. AT Protocol's [beta notice](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta)

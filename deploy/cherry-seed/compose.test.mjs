@@ -90,3 +90,33 @@ test('only production configures the chat copy job with the same key as the work
   assert.equal(production.migrate.environment.CHERRY_SEED_CHAT_COPIES_KEY, production.functions.environment.ODP_CHAT_COPIES_KEY)
   assert.equal(production.functions.environment.ODP_LAB_MODE, 'false')
 })
+
+test('production: every long-running service restarts after a crash and keeps a bounded log; the migrator does neither', () => {
+  const services = renderServices(['--profile', 'home', '-f', 'compose.production.yaml'], { CS_LAB_MODE: 'true' })
+  const oneShot = new Set(['migrate'])
+  for (const [name, service] of Object.entries(services)) {
+    if (oneShot.has(name)) {
+      assert.notEqual(service.restart, 'unless-stopped', name)
+      continue
+    }
+    assert.equal(service.restart, 'unless-stopped', `${name} restarts`)
+    assert.equal(service.logging?.driver, 'json-file', `${name} log driver`)
+    assert.equal(service.logging.options['max-size'], '10m', `${name} log size`)
+    assert.equal(service.logging.options['max-file'], '3', `${name} log files`)
+  }
+  assert.ok(Object.keys(services).length >= 12)
+})
+
+test('production: GoTrue gets the visitor address Kong sets, a mail limit of its own, and the verify path the gateway serves', () => {
+  const { auth, kong } = renderServices(['-f', 'compose.production.yaml'])
+  assert.equal(auth.environment.GOTRUE_RATE_LIMIT_HEADER, 'X-Real-IP')
+  assert.equal(auth.environment.GOTRUE_RATE_LIMIT_EMAIL_SENT, '100')
+  assert.equal(kong.environment.KONG_REAL_IP_HEADER, 'X-Forwarded-For')
+  for (const kind of ['CONFIRMATION', 'RECOVERY', 'INVITE', 'EMAIL_CHANGE']) assert.equal(auth.environment[`GOTRUE_MAILER_URLPATHS_${kind}`], '/auth/v1/verify')
+})
+
+test('the local file has no restart policy and no rate limit header (no mail, no proxy in front)', () => {
+  const { auth, db } = renderServices([])
+  assert.equal(db.restart, undefined)
+  assert.equal(auth.environment.GOTRUE_RATE_LIMIT_HEADER, undefined)
+})

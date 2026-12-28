@@ -2,11 +2,57 @@
 # GoTrue sends sign-up mail through the operator's mail account (so it needs a route out, and addresses are
 # confirmed by the link), and the functions keep their route out to reach the home. The published ports stay on
 # 127.0.0.1; Caddy is the only thing that faces the internet.
+#
+# A crashed container is started again by Docker (a service the unit stopped on purpose stays stopped), and no
+# container keeps more than 3 log files of 10 MB. The one-shot migrator is left alone.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "3" }
+
 services:
+  db:
+    restart: unless-stopped
+    logging: *logging
+  rest:
+    restart: unless-stopped
+    logging: *logging
+  storage:
+    restart: unless-stopped
+    logging: *logging
+  pg:
+    restart: unless-stopped
+    logging: *logging
+  plc:
+    restart: unless-stopped
+    logging: *logging
+  pds:
+    restart: unless-stopped
+    logging: *logging
+  home:
+    restart: unless-stopped
+    logging: *logging
+  home-edge:
+    restart: unless-stopped
+    logging: *logging
+  app:
+    restart: unless-stopped
+    logging: *logging
   kong:
+    restart: unless-stopped
+    logging: *logging
     environment:
       CS_CHECK_DIAGNOSTICS: "false"
+      # GoTrue limits sign-in guessing per visitor address, so it must be told the visitor's address. The
+      # path is browser -> Caddy -> Kong -> GoTrue. Caddy replaces any X-Forwarded-For the visitor sent with
+      # the address it saw. Kong reads the visitor from that header and passes it on as X-Real-IP, which
+      # Kong always sets itself, so a visitor cannot choose it. Kong trusts the header from every peer
+      # because its published port is bound to 127.0.0.1 and only Caddy (on this server) can reach it.
+      KONG_TRUSTED_IPS: 0.0.0.0/0,::/0
+      KONG_REAL_IP_HEADER: X-Forwarded-For
+      KONG_REAL_IP_RECURSIVE: "on"
   functions:
+    restart: unless-stopped
+    logging: *logging
     environment:
       CS_CHECK_DIAGNOSTICS: "false"
       ODP_LAB_MODE: "false"
@@ -14,6 +60,8 @@ services:
     environment:
       CHERRY_SEED_CHAT_COPIES_KEY: ${CS_CHAT_COPIES_KEY:?Run deploy/self-host/install-cherry-seed.sh}
   auth:
+    restart: unless-stopped
+    logging: *logging
     environment:
       GOTRUE_MAILER_AUTOCONFIRM: ${CS_MAILER_AUTOCONFIRM:-false}
       GOTRUE_SMTP_HOST: ${CS_SMTP_HOST}
@@ -22,4 +70,10 @@ services:
       GOTRUE_SMTP_PASS: ${CS_SMTP_PASS}
       GOTRUE_SMTP_ADMIN_EMAIL: ${CS_SMTP_FROM}
       GOTRUE_SMTP_SENDER_NAME: ${CS_NAME}
+      # Per visitor address (the header Kong sets, see above): sign-in guesses, mail requests and code checks.
+      GOTRUE_RATE_LIMIT_HEADER: X-Real-IP
+      # GoTrue counts every mail of the app (sign-up confirmations, resets, sign-in codes) in one bucket per
+      # hour, 30 by default: about 30 sign-ups an hour would block all of them. 100 is for a small app; raise it
+      # by adding CS_RATE_LIMIT_EMAIL_SENT='300' to the instance's instance.env (and check your mail provider's own limit).
+      GOTRUE_RATE_LIMIT_EMAIL_SENT: ${CS_RATE_LIMIT_EMAIL_SENT:-100}
     networks: [internal, warm]

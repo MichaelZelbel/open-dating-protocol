@@ -2,9 +2,10 @@
 
 This adds to the SDLC pack's default merge policy.
 
-## There is no GitHub check
+## The factory's own checks are the gate
 
-The repository is private on a free GitHub plan, which offers no branch rules.
+Since 19 December 2026 the repository is public, and GitHub requires its own check (`required`) before a
+merge into main. The factory does not rely on it:
 `harness/harness.config.json` says `required_checks: none`; the factory's own checks on its machine are
 the gate (`.github/workflows/check.yml` runs the same checks on GitHub for people, and is not what a
 merge waits for). A missing GitHub check is never a reason to hold a pull request.

@@ -14,12 +14,19 @@ for command in docker npm node python3 systemctl setfacl curl; do
 done
 # The PDS is recreated below with the new Compose file, which reads pds.env raw: check before anything is changed.
 source "$SOURCE/deploy/self-host/compose-version.sh"
+source "$SOURCE/deploy/self-host/pds-user.sh"
+source "$SOURCE/deploy/self-host/pds-rate-limits.sh"
 require_recent_compose
 for file in pds.env deploy.env authority.env admission.env resend-send-key; do
   [[ -f "$CONFIG/$file" ]] || { echo "Missing $CONFIG/$file" >&2; exit 1; }
   [[ "$(stat -c %a "$CONFIG/$file")" == 600 ]] || { echo "$file must be mode 600" >&2; exit 1; }
 done
 [[ -f "$PDS/compose.yaml" && -d "$DATA/pds" ]] || { echo 'Install the PDS first.' >&2; exit 1; }
+# The new Compose file runs the server as the locked account odp-pds (PDS_RUN_AS in deploy.env). Move the data to
+# that account first, under the backup's lock, so the backup cannot start the server while the data changes owner
+# and the Compose file changes; the lock is let go after the server is recreated below.
+pds_take_lock
+pds_ensure_run_as "$CONFIG/deploy.env" "$DATA/pds"
 install -m 0644 "$SOURCE/deploy/self-host/compose.yaml" "$PDS/compose.yaml"
 
 python3 - "$CONFIG/pds.env" "$CONFIG/resend-send-key" <<'PY'
@@ -49,6 +56,7 @@ for name, value in desired.items():
 path.write_text('\n'.join(lines) + '\n')
 path.chmod(0o600)
 PY
+pds_ensure_rate_limits "$CONFIG/pds.env" announce
 
 install -m 0755 "$SOURCE/deploy/self-host/backup.sh" "$PDS/backup.sh"
 install -m 0755 "$SOURCE/deploy/self-host/verify-backup.sh" "$PDS/verify-backup.sh"
@@ -73,6 +81,7 @@ if [[ -f "$CONFIG/offsite-backup.env" ]]; then
   systemctl enable --now odp-pds-offsite.timer >/dev/null
 fi
 docker compose --env-file "$CONFIG/deploy.env" -f "$PDS/compose.yaml" up --detach --force-recreate --no-deps pds >/dev/null
+pds_release_lock
 for _ in {1..60}; do
   if curl --silent --fail --max-time 2 http://127.0.0.1:31338/xrpc/_health >/dev/null; then break; fi
   sleep 1
@@ -85,6 +94,7 @@ install -m 0644 "$SOURCE/deploy/authority-service/package.json" "$APP/package.js
 install -m 0644 "$SOURCE/deploy/authority-service/package-lock.json" "$APP/package-lock.json"
 install -m 0644 "$SOURCE/deploy/authority-service/server.mjs" "$APP/server.mjs"
 install -m 0644 "$SOURCE/deploy/authority-service/apps-config.mjs" "$APP/apps-config.mjs"
+install -m 0644 "$SOURCE/deploy/authority-service/authority-session.mjs" "$APP/authority-session.mjs"
 install -m 0644 "$SOURCE/deploy/authority-service/membership-store.mjs" "$APP/membership-store.mjs"
 install -m 0644 "$SOURCE/deploy/authority-service/profile-directory.mjs" "$APP/profile-directory.mjs"
 install -m 0644 "$SOURCE/deploy/authority-service/intimate-access.mjs" "$APP/intimate-access.mjs"

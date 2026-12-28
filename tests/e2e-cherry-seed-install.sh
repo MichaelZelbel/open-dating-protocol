@@ -37,18 +37,20 @@ echo '==> run the installer in the container'
 # The recovery key is shown on a terminal only, and this run has none (its output goes to a log), so the lab
 # makes a throwaway key itself and hands the installer only the public half.
 recovery_did="$(docker exec "$tag" bash -c 'key=$(mktemp -u /dev/shm/e2e-recovery.XXXXXX); python3 /opt/odp/deploy/self-host/make-recovery-key.py "$key"; rm -f "$key"')"
-docker exec "$tag" bash /opt/odp/deploy/self-host/install-cherry-seed.sh --non-interactive --no-email-confirm \
-  --name 'E2E Seed' --domain dates.example.test --contact-email ops@example.test --email-from hello@example.test \
-  --smtp-url 'smtps://mailer:secret@smtp.example.test:465/' --home local \
-  --home-pds-host pds.example.test --home-accounts-host accounts.example.test --recovery-did "$recovery_did" \
-  --skip-dns-check --skip-smtp-check >/tmp/"$tag".log 2>&1 || { tail -60 /tmp/"$tag".log >&2; rm -f /tmp/"$tag".log; echo 'FAIL the installer failed' >&2; exit 1; }
+# An apostrophe in the name and in the mail password (%27) must not stop the install.
+install_args=(--non-interactive --no-email-confirm
+  --name "Anna's E2E" --domain dates.example.test --contact-email ops@example.test --email-from hello@example.test
+  --smtp-url "smtps://mailer:se%27cret@smtp.example.test:465/" --home local
+  --home-pds-host pds.example.test --home-accounts-host accounts.example.test --recovery-did "$recovery_did"
+  --skip-dns-check --skip-smtp-check)
+docker exec "$tag" bash /opt/odp/deploy/self-host/install-cherry-seed.sh "${install_args[@]}" >/tmp/"$tag".log 2>&1 || { tail -60 /tmp/"$tag".log >&2; rm -f /tmp/"$tag".log; echo 'FAIL the installer failed' >&2; exit 1; }
 grep -q 'WARNING.*without mail' /tmp/"$tag".log || { echo 'FAIL the installer did not warn about unconfirmed sign-ups' >&2; exit 1; }
 rm -f /tmp/"$tag".log
 
 echo '==> sign a member up and in through the installed instance'
 docker exec -i "$tag" bash -s <<'INNER'
 set -Eeuo pipefail
-env_file=/var/lib/cherry-seed/e2e-seed/instance.env
+env_file=/var/lib/cherry-seed/anna-s-e2e/instance.env
 anon="$(sed -n "s/^ANON_KEY='\(.*\)'$/\1/p" "$env_file")"
 api="http://127.0.0.1:$(sed -n "s/^CS_API_PORT='\(.*\)'$/\1/p" "$env_file")"
 body='{"email":"member@example.test","password":"correct-horse-battery-9"}'
@@ -59,3 +61,23 @@ token="$(curl "${auth[@]}" "$api/auth/v1/token?grant_type=password")"
 python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["access_token"] and d["user"]["email"]=="member@example.test"' "$token"
 echo 'PASS the member signed up and signed in'
 INNER
+
+echo '==> the nightly snapshot exists and its timers are on'
+docker exec -i "$tag" bash -s <<'INNER'
+set -Eeuo pipefail
+snap=/var/lib/open-dating-protocol/apps/anna-s-e2e
+for f in snapshot.json SHA256SUMS database.dump vault.dump pgsodium_root.key storage.tar instance.env; do test -s "$snap/$f" || { echo "FAIL snapshot lacks $f" >&2; exit 1; }; done
+systemctl is-enabled cherry-seed-backup@anna-s-e2e.timer cherry-seed-backup-check@anna-s-e2e.timer >/dev/null
+/opt/open-dating-protocol-pds/cherry-seed-app-backup.sh --check anna-s-e2e
+echo 'PASS the snapshot is there and fresh, the timers are enabled'
+INNER
+
+echo '==> a rerun with other ports applies them'
+docker exec "$tag" bash /opt/odp/deploy/self-host/install-cherry-seed.sh "${install_args[@]}" --app-port 3105 --api-port 54105 >/tmp/"$tag".log 2>&1 \
+  || { tail -60 /tmp/"$tag".log >&2; rm -f /tmp/"$tag".log; echo 'FAIL the rerun failed' >&2; exit 1; }
+rm -f /tmp/"$tag".log
+docker exec "$tag" grep -q "^CS_API_PORT='54105'" /var/lib/cherry-seed/anna-s-e2e/instance.env \
+  || { echo 'FAIL the rerun did not apply the new ports' >&2; exit 1; }
+docker exec "$tag" curl --silent --fail --max-time 30 "http://127.0.0.1:54105/auth/v1/health" -H "apikey: $(docker exec "$tag" sed -n "s/^ANON_KEY='\(.*\)'$/\1/p" /var/lib/cherry-seed/anna-s-e2e/instance.env)" >/dev/null \
+  || { echo 'FAIL the app does not answer on the new API port' >&2; exit 1; }
+echo 'PASS the new ports are applied'

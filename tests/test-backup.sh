@@ -28,7 +28,7 @@ created='true'
 install -d -m 0700 /etc/open-dating-protocol /opt/open-dating-protocol-pds /var/backups/open-dating-protocol
 cp "$ROOT/deploy/self-host/compose.yaml" /opt/open-dating-protocol-pds/compose.yaml
 printf 'PDS_HOSTNAME=pds.example.org\n' >/etc/open-dating-protocol/pds.env
-printf 'PDS_LOCAL_PORT=31338\n' >/etc/open-dating-protocol/deploy.env
+printf 'PDS_LOCAL_PORT=31338\nPDS_RUN_AS=4242:4242\n' >/etc/open-dating-protocol/deploy.env
 printf 'ODP_SPACE_AUTHORITY_PASSWORD=synthetic\n' >/etc/open-dating-protocol/authority.env
 printf 'ODP_ADMISSION_PORT=31339\n' >/etc/open-dating-protocol/admission.env
 python3 - <<'PY'

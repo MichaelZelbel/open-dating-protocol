@@ -5,7 +5,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { generateInstance, sharedHomeSettings, parseEnv, partnerEntry, productionSettings, readInstance, renderEnv, signJwt, slugOf, token, validateAppId, validateLook, validatePort, writeInstance } from './lib.mjs'
+const here = path.dirname(fileURLToPath(import.meta.url))
 
 const instance = (withHome) => generateInstance({ name: 'Cherry Seed', slug: 'cherry-seed', appId: 'cherry-seed', appPort: 3000, apiPort: 54321, withHome })
 
@@ -26,7 +28,7 @@ test('app ids and ports follow the authority service and the unprivileged range'
 })
 
 test('every preset file declares the id its file name gives it (the app keys presets by that id)', () => {
-  const dir = path.join(import.meta.dirname, '..', '..', 'apps', 'cherry-seed', 'src', 'config', 'presets')
+  const dir = path.join(here, '..', '..', 'apps', 'cherry-seed', 'src', 'config', 'presets')
   const files = fs.readdirSync(dir).filter((file) => file.endsWith('.ts'))
   assert.ok(files.length > 0)
   for (const file of files) {
@@ -89,7 +91,8 @@ test('the env file round-trips, is private, and is never replaced', () => {
   assert.equal(fs.statSync(path.join(dir, 'instance.env')).mode & 0o777, 0o600)
   assert.throws(() => writeInstance(dir, values), /EEXIST/)
   assert.deepEqual(parseEnv(renderEnv({ A: 'x=y z' })), { A: 'x=y z' })
-  assert.throws(() => renderEnv({ A: "it's" }), /cannot be written/)
+  assert.throws(() => renderEnv({ A: 'two\nlines' }), /cannot be written/)
+  assert.deepEqual(parseEnv(renderEnv({ A: "it's" })), { A: "it's" })
   fs.rmSync(path.dirname(dir), { recursive: true })
 })
 
@@ -136,7 +139,7 @@ test("the home's entry for the app uses the supabase adapter with the app's publ
   assert.equal(entry.webhook.url, 'https://api.dates.example.org/functions/v1/odp-bind')
 })
 
-const cli = (args, env = {}) => spawnSync(process.execPath, [path.join(import.meta.dirname, 'lib.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, ODP_SMTP_URL: '', ...env } })
+const cli = (args, env = {}) => spawnSync(process.execPath, [path.join(here, 'lib.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, ODP_SMTP_URL: '', ...env } })
 
 function withState(run) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-lib-'))

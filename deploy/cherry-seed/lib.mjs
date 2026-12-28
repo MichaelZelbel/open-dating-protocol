@@ -102,20 +102,32 @@ export function generateInstance({ name, slug, appId, appPort, apiPort, homePort
   return values
 }
 
-/** Compose env-file text. Values are single-quoted, so JSON and punctuation stay literal. */
+/**
+ * Compose env-file text. A value is single-quoted, so JSON and punctuation stay literal. A value with an
+ * apostrophe, or ending in a backslash (Compose reads backslash + apostrophe inside single quotes as an
+ * apostrophe), is double-quoted instead: `\\`, `\"` and `$$` stand for the three characters Compose reads
+ * specially there. The shell readers (`setting()` in up.sh, the installer's sed lines) read only values
+ * the generator makes, which never contain an apostrophe, so they keep reading the single-quoted form.
+ */
+function renderValue(value) {
+  if (!value.includes("'") && !value.endsWith('\\')) return `'${value}'`
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '$$$$')}"`
+}
+
 export function renderEnv(values) {
   for (const [key, value] of Object.entries(values)) {
-    if (!/^[A-Z][A-Z0-9_]*$/.test(key) || /['\n\r]/.test(value)) throw new Error(`Setting ${key} cannot be written to an env file`)
+    if (!/^[A-Z][A-Z0-9_]*$/.test(key) || /[\n\r]/.test(value)) throw new Error(`Setting ${key} cannot be written to an env file`)
   }
-  return `${Object.entries(values).map(([key, value]) => `${key}='${value}'`).join('\n')}\n`
+  return `${Object.entries(values).map(([key, value]) => `${key}=${renderValue(value)}`).join('\n')}\n`
 }
 
 export function parseEnv(text) {
   return Object.fromEntries(
     text.split(/\r?\n/).filter((line) => line.trim() && !/^\s*#/.test(line)).map((line) => {
-      const match = /^([A-Z][A-Z0-9_]*)='(.*)'$/s.exec(line)
+      const match = /^([A-Z][A-Z0-9_]*)=(?:'(.*)'|"(.*)")$/s.exec(line)
       if (!match) throw new Error('The instance env file is not in the expected format')
-      return [match[1], match[2]]
+      if (match[2] !== undefined) return [match[1], match[2]]
+      return [match[1], match[3].replace(/\\(["\\])|\$\$/g, (_, escaped) => escaped ?? '$')]
     }),
   )
 }
@@ -176,13 +188,32 @@ const FEED_PREFIX = 'odp_'
  * domain, the API at api.<domain>), the mail account GoTrue sends sign-up mail through, and, once the home
  * exists, ODP_HOMES with that home as the primary. Addresses are confirmed by mail unless `noEmailConfirm` (the
  * installer's test switch) confirms them on sign-up. Everything already in the file (every secret) is kept.
+ *
+ * A second run's answers reach the app too: `name`, `appPort`, `apiPort` and `look`, when given, replace what the
+ * file holds (`init` never touches an existing file). The app's id is the exception: the home keeps its
+ * members' sharing choices under it, so a different id is refused with a sentence that says what to do.
  */
-export function productionSettings(values, { domain, smtpUrl, emailFrom, home, noEmailConfirm = false }) {
+export function productionSettings(values, { domain, smtpUrl, emailFrom, home, noEmailConfirm = false, name, appId, appPort, apiPort, look }) {
   const shape = 'ODP_SMTP_URL must be smtps://user:password@host:465/'
+  if (appId !== undefined && appId !== values.CS_APP_ID) {
+    throw new Error(`This app already has the id "${values.CS_APP_ID}" at its home, and the id cannot change to "${appId}": ` +
+      `the home keeps its members' sharing choices under it. Run again with --app-id ${values.CS_APP_ID} (or leave --app-id out), ` +
+      'or give this app another name to install a second app.')
+  }
+  const applied = {}
+  if (name !== undefined) applied.CS_NAME = name
+  if (appPort !== undefined || apiPort !== undefined) {
+    const nextApp = validatePort(appPort ?? values.CS_APP_PORT, '--app-port')
+    const nextApi = validatePort(apiPort ?? values.CS_API_PORT, '--api-port')
+    if (nextApp === nextApi) throw new Error('--app-port and --api-port must be two different ports')
+    Object.assign(applied, { CS_APP_PORT: String(nextApp), CS_API_PORT: String(nextApi) })
+  }
+  if (look !== undefined) applied.CS_LOOK = validateLook(look)
   if (!smtpUrl) throw new Error(shape)
   const smtp = new URL(smtpUrl)
   if (!['smtp:', 'smtps:'].includes(smtp.protocol) || !smtp.hostname) throw new Error(shape)
   const settings = {
+    ...applied,
     CS_APP_URL: `https://${domain}`,
     CS_API_URL: `https://api.${domain}`,
     CS_SMTP_HOST: smtp.hostname,
@@ -267,8 +298,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       process.exit(0)
     }
     if (process.argv[2] === 'production') {
-      // `ODP_SMTP_URL=smtps://… node lib.mjs production <state dir> --domain D --email-from E [--no-email-confirm] [--home-name N
-      // --home-pds-host H --home-accounts-host H --space-uri U]` rewrites the addresses, mail and home settings of an instance.
+      // `ODP_SMTP_URL=smtps://… node lib.mjs production <state dir> --domain D --email-from E [--no-email-confirm] [--name N]
+      // [--app-id ID] [--app-port P] [--api-port P] [--look ID] [--home-name N --home-pds-host H --home-accounts-host H --space-uri U]`
+      // rewrites the addresses, mail, ports, look and home settings of an instance. A changed --app-id is refused.
       const [, , , dir, ...rest] = process.argv
       const given = {}
       for (let index = 0; index < rest.length; index += 2) {
@@ -280,7 +312,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       if (given['smtp-url'] !== undefined) throw new Error('--smtp-url is not accepted here; set ODP_SMTP_URL')
       const values = readInstance(dir)
       const home = given['space-uri'] ? { name: given['home-name'], pdsHost: given['home-pds-host'], accountsHost: given['home-accounts-host'], spaceUri: given['space-uri'] } : undefined
-      const next = { ...values, ...productionSettings(values, { domain: given.domain, smtpUrl: process.env.ODP_SMTP_URL, emailFrom: given['email-from'], home, noEmailConfirm: given['no-email-confirm'] === true }) }
+      const next = {
+        ...values,
+        ...productionSettings(values, {
+          domain: given.domain, smtpUrl: process.env.ODP_SMTP_URL, emailFrom: given['email-from'], home, noEmailConfirm: given['no-email-confirm'] === true,
+          name: given.name, appId: given['app-id'], appPort: given['app-port'], apiPort: given['api-port'], look: given.look,
+        }),
+      }
       replaceInstance(dir, next)
       process.exit(0)
     }

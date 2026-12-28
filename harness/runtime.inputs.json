@@ -4,7 +4,7 @@
   "holdout": ".factory/holdout/HOLDOUT.md",
   "driver": "http",
   "http": {
-    "start": "bash deploy/cherry-seed/dev.sh $PORT",
+    "start": "bash deploy/cherry-seed/up.sh --name \"Cherry Seed $PORT\" --port $PORT",
     "health_path": "/",
     "health_contains": "Cherry Seed",
     "boot_timeout_s": 180,
@@ -32,6 +32,6 @@
     "fresh_database": true,
     "assertion_evidence_required": true,
     "cleanup": "Owned process and environment cleanup must be verified by the producer",
-    "data": "Until deploy/cherry-seed/dev.sh exists there is no app to start: the app check reports INCOMPLETE (harness/RUNTIME.md). Afterwards Cherry Seed runs against the demo's own homes on an internal Docker network and never reaches a live server."
+    "data": "Cherry Seed starts with its own database in Docker and sample data only; bash deploy/cherry-seed/down.sh --name \"Cherry Seed $PORT\" removes it with its data (harness/RUNTIME.md). It never uses a live home."
   }
 }

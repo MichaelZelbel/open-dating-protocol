@@ -32,7 +32,7 @@ class RawEnvFile(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
             (temp / 'deploy.env').write_text(
-                f'PDS_IMAGE=example\nPDS_ENV_FILE={temp}/pds.env\nPDS_DATA_DIR={temp}\nPDS_LOCAL_PORT=31338\n', encoding='utf-8')
+                f'PDS_IMAGE=example\nPDS_ENV_FILE={temp}/pds.env\nPDS_DATA_DIR={temp}\nPDS_LOCAL_PORT=31338\nPDS_RUN_AS=4242:4242\n', encoding='utf-8')
             (temp / 'pds.env').write_text(
                 'PDS_EMAIL_SMTP_URL=smtps://u:a$b#c@h:465/\nPLAIN=x #y\nQUOTED="q"\n', encoding='utf-8')
             result = subprocess.run(['docker', 'compose', '--env-file', str(temp / 'deploy.env'), '-f', str(COMPOSE),

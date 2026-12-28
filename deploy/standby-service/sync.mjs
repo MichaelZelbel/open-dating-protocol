@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { asPlcLookup, assertPublicHttps, blobMatchesCid, contentDigest, HttpError, jfetch, nextPrimaryDownSince } from './common.mjs'
+import { asPlcLookup, assertPublicHttps, blobMatchesCid, classifyConnectionError, contentDigest, HttpError, jfetch, nextPrimaryDownSince, recordedDownSince } from './common.mjs'
 import { kemKey, pdsEndpoint, plcDocument } from './plc.mjs'
 import { chatSpace, clientMetadataUrl, MAX_CHAT_BYTES, MAX_CHAT_PAGES, MAX_CHAT_RECORDS, openReader, ownerSpace } from './space-read.mjs'
 import { currentCopyPath, hasChatCopy, readCopyManifest, removeChats, writeChats, writeCopy } from './store.mjs'
@@ -14,6 +14,24 @@ const MAX_RECORD_BYTES = 16 * 1024 * 1024
 const MAX_ACTIVE_SYNCS = 2
 const MAX_WAITING_SYNCS = 16
 const syncPools = new WeakMap()
+
+// A home that answers 429 is not down, it asks for fewer requests. All members of that home then wait for the time it
+// names (kept between 30 seconds and 15 minutes; 5 minutes when it names none), or every poll would keep the limit up.
+const PAUSE_MS = { min: 30 * 1000, unknown: 5 * 60 * 1000, max: 15 * 60 * 1000 }
+const pausedHomes = new Map()
+const originOf = url => { try { return new URL(url).origin } catch { return null } }
+const noteRateLimit = (pds, error) => {
+  if (error.status !== 429 || !error.answered) return
+  pausedHomes.set(originOf(pds), Date.now() + Math.min(PAUSE_MS.max, Math.max(PAUSE_MS.min, error.retryAfterMs ?? PAUSE_MS.unknown)))
+}
+// How much longer (in milliseconds) this home is left alone; 0 when it is not.
+export function homePause(pds) {
+  const home = originOf(pds)
+  const left = (pausedHomes.get(home) ?? 0) - Date.now()
+  if (left > 0) return left
+  pausedHomes.delete(home)
+  return 0
+}
 
 const commitRev = value => typeof value === 'string' && value.trim() ? value : null
 const getPublicRepoRevision = async (pds, did, guard) => {
@@ -36,6 +54,7 @@ export async function publicRepoState(pds, did, e, { guard = false } = {}) {
   try {
     latest = await getPublicRepoRevision(pds, did, guard)
   } catch (error) {
+    noteRateLimit(pds, error)
     return noPublicRepo(error, e) ? 'none' : 'unknown'
   }
   if (!latest) return 'unknown'
@@ -58,6 +77,8 @@ export function withLock(did, task) {
 // first; records and blobs are fetched only when it moved (or when forced). `allowPending`
 // is for the first copy during enrollment; every other caller needs an active enrollment.
 export function syncEnrollment(ctx, enrollment, { force = false, allowPending = false, activate = false } = {}) {
+  const pause = homePause(enrollment.primary_pds)
+  if (pause) return Promise.reject(new HttpError(503, `The member's home asked for fewer requests; try again in ${Math.ceil(pause / 60000)} min`, 'SyncBusy'))
   if (!syncPools.has(ctx)) syncPools.set(ctx, { running: 0, waiting: [], jobs: new Map() })
   const pool = syncPools.get(ctx)
   const key = `${enrollment.did}/${force}/${allowPending}/${activate}`
@@ -89,10 +110,10 @@ async function syncLocked(ctx, did, options) {
   let result
   try { result = await syncProfileLocked(ctx, did, options, found) } catch (error) {
     // A profile-only fault must not leave the chat status looking current: the chat copy is still tried.
-    if (found.doc && !options.activate) await syncChatsLocked(ctx, did, { ...found, force: options.force }).catch(() => {})
+    if (found.doc && !options.activate && !homePause(found.pds)) await syncChatsLocked(ctx, did, { ...found, force: options.force }).catch(() => {})
     throw error
   }
-  if (result?.skipped || !found.doc) return result
+  if (result?.skipped || !found.doc || homePause(found.pds)) return result
   const chats = await syncChatsLocked(ctx, did, { ...found, force: options.force })
   return { ...result, chats }
 }
@@ -156,6 +177,7 @@ export async function syncChatsLocked(ctx, did, { doc, pds, force }) {
     store.update(did, { chat_state: 'ok', chat_rev: rev, chat_records: records.length, chat_digest: digest, chat_synced_at: now, chat_checked_at: now, chat_error: null })
     return { state: 'ok', changed: true, records: records.length }
   } catch (error) {
+    noteRateLimit(pds, error)
     return fail(`Chat copy failed: ${String(error.message).slice(0, 150)}`)
   }
 }
@@ -166,6 +188,8 @@ async function syncProfileLocked(ctx, did, { force, allowPending, activate }, fo
   if (!e || !(e.status === 'active' || (allowPending && e.status === 'pending'))) return { skipped: 'not syncing this enrollment' }
   const now = Date.now()
   const guard = !config.allowLocal
+  let downSince = recordedDownSince(e, now, config.pollSeconds)
+  let answered = false
   try {
     const doc = await asPlcLookup(plcDocument(config.plcUrl, did))
     const endpoint = pdsEndpoint(doc)
@@ -175,6 +199,11 @@ async function syncProfileLocked(ctx, did, { force, allowPending, activate }, fo
     const reader = await openReader({
       pds, did, space: ownerSpace(did), key: config.attestationKey, clientId: clientMetadataUrl(config.accountsOrigin), kem: kemKey(doc), guard,
     })
+    // The home has just answered, so an outage recorded before is over, however this sync ends. Without this a copy
+    // that fails again and again for another reason would keep the mark of an outage long past, and look current.
+    answered = true
+    downSince = null
+    if (e.primary_down_since != null) store.update(did, { primary_down_since: null, primary_down_seen_at: null })
     const rev = commitRev((await reader.commit()).commit?.rev)
     if (!rev) throw new Error('The home gave no revision for the profile Space')
     const dir = store.dir(did)
@@ -221,6 +250,7 @@ async function syncProfileLocked(ctx, did, { force, allowPending, activate }, fo
     try {
       latest = await getPublicRepoRevision(pds, did, guard)
     } catch (error) {
+      noteRateLimit(pds, error)
       if (noPublicRepo(error, e)) publicRepo = 'none'
     }
     if (latest && latest !== repoRev) {
@@ -262,10 +292,14 @@ async function syncProfileLocked(ctx, did, { force, allowPending, activate }, fo
     })
     return { changed: true, rev, records: records.length, blobs: manifestBlobs.length, digest }
   } catch (error) {
+    if (found.pds) noteRateLimit(found.pds, error)
     if (store.get(did)) {
+      // An outage that begins after the home had answered begins now, not when this sync started.
+      const failedAt = answered ? Date.now() : now
       store.update(did, {
         last_checked_at: now, fail_count: e.fail_count + 1, last_error: String(error.message).slice(0, 300),
-        primary_down_since: nextPrimaryDownSince(error, e, now),
+        primary_down_since: nextPrimaryDownSince(error, { primary_down_since: downSince }, failedAt),
+        ...(classifyConnectionError(error).state === 'down' ? { primary_down_seen_at: failedAt } : {}),
       })
     }
     throw error
@@ -275,10 +309,12 @@ async function syncProfileLocked(ctx, did, { force, allowPending, activate }, fo
 export function startPolling(ctx, log = console) {
   let running = false
   const pass = async () => {
-    const enrollments = ctx.store.all('active').values()
+    // Longest unchecked first, so members left out while their home was paused are the first ones afterwards.
+    const enrollments = ctx.store.all('active').sort((a, b) => (a.last_checked_at ?? 0) - (b.last_checked_at ?? 0)).values()
     const worker = async () => {
       for (let item = enrollments.next(); !item.done; item = enrollments.next()) {
         const e = item.value
+        if (homePause(e.primary_pds)) continue
         try { await syncEnrollment(ctx, e) } catch (error) { log.error(`sync ${e.did.slice(-6)}: ${error.message}`) }
       }
     }

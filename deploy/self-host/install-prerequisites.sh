@@ -57,7 +57,7 @@ apt_get() {
 fetch_apt_key() {
   local url="$1" fpr="$2" dest="$3" tmp home
   tmp="$(mktemp)"; home="$(mktemp -d)"
-  curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 "$url" -o "$tmp"
+  curl --fail --silent --show-error --location --retry 5 --retry-connrefused --connect-timeout 20 --proto '=https' --tlsv1.2 "$url" -o "$tmp"
   GNUPGHOME="$home" gpg --batch --quiet --import "$tmp" 2>/dev/null || true
   # Only a primary key fingerprint counts: gpg also lists subkeys, and exporting by a subkey
   # fingerprint would install the whole (attacker-chosen) primary key that carries it.
@@ -115,7 +115,7 @@ install_node() {
   dir="$NODE_ROOT/v${NODE_VERSION}"
   log "Installing Node ${NODE_VERSION} (checksum-pinned official tarball)."
   tmp="$(mktemp -d)"
-  curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 "$url" -o "$tmp/$tarball"
+  curl --fail --silent --show-error --location --retry 5 --retry-connrefused --connect-timeout 20 --proto '=https' --tlsv1.2 "$url" -o "$tmp/$tarball"
   [[ "$(sha256sum "$tmp/$tarball" | cut -d' ' -f1)" == "$sha" ]] || { rm -rf "$tmp"; die "Checksum mismatch for $tarball; refusing to install it."; }
   rm -rf "$dir"; install -d -m 0755 "$dir"
   tar -xJf "$tmp/$tarball" -C "$dir" --strip-components=1

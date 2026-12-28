@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS enrollments (
   digest TEXT, fail_count INTEGER NOT NULL DEFAULT 0, last_error TEXT, primary_down_since INTEGER,
   takeover_state TEXT, takeover_result TEXT,
   member_email TEXT, chat_state TEXT, chat_rev TEXT, chat_records INTEGER NOT NULL DEFAULT 0, chat_digest TEXT,
-  chat_synced_at INTEGER, chat_checked_at INTEGER, chat_error TEXT);
+  chat_synced_at INTEGER, chat_checked_at INTEGER, chat_error TEXT, primary_down_seen_at INTEGER);
 CREATE TABLE IF NOT EXISTS removals (did_hash TEXT PRIMARY KEY, enrollment_removed_at INTEGER NOT NULL);`)
   // last_synced_at is when the copy's content last changed; last_ok_at is when a poll last found the copy
   // current (see assessCopy). A store made before it existed gets the column; a row whose last check did not fail
@@ -32,9 +32,10 @@ CREATE TABLE IF NOT EXISTS removals (did_hash TEXT PRIMARY KEY, enrollment_remov
       db.exec('UPDATE enrollments SET last_ok_at=last_checked_at WHERE fail_count=0 AND last_checked_at IS NOT NULL')
     } catch (error) { if (!/duplicate column/i.test(String(error.message))) throw error }
   }
-  // Columns added after the first release: member_email (wrapped with the service key) and the chat copy's state.
+  // Columns added after the first release: member_email (wrapped with the service key), the chat copy's state, and
+  // when a poll last failed to connect to the home (see recordedDownSince).
   for (const [name, type] of [['member_email', 'TEXT'], ['chat_state', 'TEXT'], ['chat_rev', 'TEXT'], ['chat_records', 'INTEGER NOT NULL DEFAULT 0'],
-    ['chat_digest', 'TEXT'], ['chat_synced_at', 'INTEGER'], ['chat_checked_at', 'INTEGER'], ['chat_error', 'TEXT']]) {
+    ['chat_digest', 'TEXT'], ['chat_synced_at', 'INTEGER'], ['chat_checked_at', 'INTEGER'], ['chat_error', 'TEXT'], ['primary_down_seen_at', 'INTEGER']]) {
     if (db.prepare('PRAGMA table_info(enrollments)').all().some(c => c.name === name)) continue
     try { db.exec(`ALTER TABLE enrollments ADD COLUMN ${name} ${type}`) } catch (error) { if (!/duplicate column/i.test(String(error.message))) throw error }
   }
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS removals (did_hash TEXT PRIMARY KEY, enrollment_remov
     app: token => db.prepare('SELECT id FROM apps WHERE token_hash=?').get(createHash('sha256').update(token).digest('hex'))?.id,
     get: did => byDid.get(did),
     all: status => db.prepare('SELECT * FROM enrollments WHERE status=?').all(status),
+    everyone: () => db.prepare('SELECT * FROM enrollments ORDER BY created_at, did').all(),
     insert(row) {
       const keys = Object.keys(row)
       db.prepare(`INSERT INTO enrollments (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...keys.map(k => row[k]))
@@ -142,6 +144,13 @@ export function readChats(dir) {
 export function hasChatCopy(dir) {
   const target = currentCopyPath(path.join(currentCopyPath(dir), 'chats'))
   return fs.existsSync(path.join(target, 'manifest.json')) && fs.existsSync(path.join(target, 'records.json'))
+}
+
+// After `run --skip-chats` the takeover is complete for the app, but the chats exist only in the copy here. True until
+// a later run has restored them.
+export function chatsWaiting(e, dir) {
+  if (e.status !== 'taken-over' || JSON.parse(e.takeover_result).chats?.skipped !== true) return false
+  return hasChatCopy(`${dir}.takeover`) || hasChatCopy(dir)
 }
 
 export function removeChats(dir) {

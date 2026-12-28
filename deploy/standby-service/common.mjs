@@ -120,6 +120,16 @@ function guardedRequest(url, { method, headers, payload, timeout }) {
 // timeout). The takeover check needs the difference: any answer means the server is alive.
 const answeredBy = error => Object.assign(error, { answered: true })
 
+// How long a server that answered 429 asks to wait, in milliseconds, or null when it does not say. A PDS sends
+// `Retry-After` in seconds and `RateLimit-Reset` as the time of the reset in epoch seconds.
+export function retryAfterMs(headers, now = Date.now()) {
+  const after = headers.get('retry-after')
+  if (after && /^\d+$/.test(after.trim())) return Number(after) * 1000
+  const reset = Number(headers.get('ratelimit-reset'))
+  if (reset > 1e9) return Math.max(0, reset * 1000 - now)
+  return reset > 0 ? reset * 1000 : null
+}
+
 async function readCapped(body, maxBytes) {
   const parts = []
   let size = 0
@@ -152,6 +162,9 @@ export async function jfetch(url, { method, body, headers, token, raw, timeout =
     throw answeredBy(new HttpError(413, 'Response too large'))
   }
   const bytes = await readCapped(response.body ?? [], limit)
+  if (response.status === 429) {
+    throw Object.assign(answeredBy(new HttpError(429, `${new URL(url).pathname}: HTTP 429, too many requests`, 'RateLimitExceeded')), { retryAfterMs: retryAfterMs(response.headers) })
+  }
   if (raw) {
     if (!response.ok) throw answeredBy(new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status}`))
     return { bytes, headers: response.headers }
@@ -230,6 +243,24 @@ export function classifyConnectionError(error) {
 // primary only counts as unreachable once a failure of the primary itself was seen.
 export function primaryStatus(e) {
   return { reachable: e.primary_down_since == null, unreachableSince: e.primary_down_since, consecutiveFailures: e.fail_count, lastError: e.last_error }
+}
+// What the status answer and the operator's list say about the copy itself:
+//   none         there is no copy yet
+//   ok           the last check found the copy current
+//   unconfirmed  the last check worked, but could not tell whether the member's public repository has moved
+//   failed       the last check failed, whether or not the home answered: the copy is as old as `last_ok_at`
+export function copyState(e) {
+  if (e.last_synced_at == null) return 'none'
+  if (e.fail_count > 0) return 'failed'
+  return e.last_ok_at != null && e.last_ok_at >= e.last_checked_at ? 'ok' : 'unconfirmed'
+}
+// A recorded outage counts only while this standby went on seeing the home down. After a silence (the service was
+// stopped, its disk was full so nothing could be saved) nobody knows whether the home was back in between, and an old
+// mark would make an old copy look current. Then it counts as "not recorded", and the next failed poll starts anew.
+export function recordedDownSince(e, now, pollSeconds = 60) {
+  if (e.primary_down_since == null) return null
+  const seenAt = e.primary_down_seen_at ?? e.last_checked_at ?? e.primary_down_since
+  return now - seenAt > Math.max(2 * 3600 * 1000, 3 * pollSeconds * 1000) ? null : e.primary_down_since
 }
 // The recorded outage starts at the first failed connection or timeout and ends at any answer of the home. An error
 // that says nothing about the home (the PLC directory, a bug) neither starts nor ends it.

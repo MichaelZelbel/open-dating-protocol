@@ -1,0 +1,10 @@
+[Unit]
+Description=Snapshot the data of the Cherry Seed app %i for the home's nightly backup
+After=docker.service
+Requires=docker.service
+OnFailure=odp-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/open-dating-protocol-pds/cherry-seed-app-backup.sh %i
+ExecStartPost=-/opt/open-dating-protocol-pds/odp-alert.py clear %n

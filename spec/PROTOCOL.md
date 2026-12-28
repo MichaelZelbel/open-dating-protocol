@@ -37,7 +37,7 @@ The account DID and record URI identify the owner and record. The hosting PDS an
 
 Chats are portable too, in a separate Space of their own: see "Chats" below. Likes, matches that have no chat, blocks that have no chat, and reports still stay with the app that holds them.
 
-These records are for permissioned Spaces. Do not write them to a public AT Protocol repository or firehose. Exact location, date of birth, identity documents, age-check details, and contact details are outside this draft. Private messages belong only in the chat records below. `age` is optional and must be kept current by the writer; `0` or an unknown age is omitted. The Spaces beta's handling of blobs, sharing, revocation, and migration must be tested before real use.
+These records are for permissioned Spaces. Do not write them to a public AT Protocol repository or firehose. Exact location, date of birth, identity documents, age-check details, and contact details are outside this draft. Private messages belong only in the chat records below. `age` is optional and must be kept current by the writer; `0` or an unknown age is omitted. An operator tests the Spaces beta's handling of blobs, sharing, revocation, and migration on its own setup before members use it, and again before adopting a new beta release.
 
 ## How Cherishly maps today
 
@@ -158,11 +158,11 @@ A person's chats live in that person's own account and move with it. When an app
 ## Work before a public version
 
 - Validate the published Lexicons and examples against each beta release before adopting it.
-- Test the Spaces beta with a fictional profile, multiple listings, image and video blobs, two clients, and two independent PDS hosts before any real dating data is uploaded.
+- Test each new Spaces beta release with a fictional profile, multiple listings, image and video blobs, two clients, and two independent PDS hosts before a home with members adopts it.
 - Define cross-client vocabulary for matching terms and a safe policy for unfamiliar values.
 - Prove profile migration, access withdrawal, and client cache purging with test accounts.
 - Decide how a represented person can challenge or remove unwanted group-profile information, and how independent age or identity checks would be attested.
-- Set retention and safety rules for clients before any real dating data is stored.
+- Agree on shared retention and safety rules for clients. Until they exist, every client sets and publishes its own before it stores members' data.
 
 ## References
 

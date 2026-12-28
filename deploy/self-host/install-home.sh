@@ -37,6 +37,10 @@ Unattended runs pass the same answers as flags or ODP_* environment variables:
   --partner-id ID --partner-origin URL --partner-verify-url URL [--partner-secret-file F]
                           ODP_PARTNER_ID / _ORIGIN / _VERIFY_URL / _SECRET   one trusted app (secret is
                           generated when omitted and shown at the end)
+  --partner-name N        ODP_PARTNER_NAME       with --partner-id: the app's name as members see it (optional)
+  --partner-public-jwk-file F   ODP_PARTNER_PUBLIC_JWK_FILE   with --partner-id: a file with the app's PUBLIC P-256 signing
+                          key (a JWK with a kid, without "d"). Optional, but without the name and this key members
+                          cannot share their profile with the app: the app is not listed at /v1/apps
   --partner-secret S      deprecated flag, use --partner-secret-file (a root-owned mode-600 file)
   --partners-file F       ODP_PARTNERS_FILE      JSON for several apps or the Supabase adapter (see partners.example.json)
   --home-app-id ID        ODP_HOME_APP_ID        default app (cherishly, or the only one)
@@ -86,7 +90,7 @@ PY
 declare -A given=()
 for name in ODP_PDS_HOST ODP_ACCOUNTS_HOST ODP_HOME_NAME ODP_CONTACT_EMAIL ODP_EMAIL_FROM ODP_SMTP_URL \
   ODP_AUTHORITY_EMAIL ODP_AUTHORITY_RECOVERY_DID ODP_AUTHORITY_PASSWORD ODP_PARTNER_ID ODP_PARTNER_ORIGIN \
-  ODP_PARTNER_VERIFY_URL ODP_PARTNER_SECRET ODP_PARTNERS_FILE ODP_HOME_APP_ID ODP_PDS_PORT ODP_SERVER_IP; do
+  ODP_PARTNER_VERIFY_URL ODP_PARTNER_SECRET ODP_PARTNER_NAME ODP_PARTNER_PUBLIC_JWK_FILE ODP_PARTNERS_FILE ODP_HOME_APP_ID ODP_PDS_PORT ODP_SERVER_IP; do
   [[ -z "${!name:-}" ]] || given[$name]="${!name}"
 done
 settings_file='' smtp_url_file='' partner_secret_file=''
@@ -111,6 +115,8 @@ while (($#)); do
     --partner-id) value_flag ODP_PARTNER_ID "${2:-}"; shift 2 ;;
     --partner-origin) value_flag ODP_PARTNER_ORIGIN "${2:-}"; shift 2 ;;
     --partner-verify-url) value_flag ODP_PARTNER_VERIFY_URL "${2:-}"; shift 2 ;;
+    --partner-name) value_flag ODP_PARTNER_NAME "${2:-}"; shift 2 ;;
+    --partner-public-jwk-file) value_flag ODP_PARTNER_PUBLIC_JWK_FILE "${2:-}"; shift 2 ;;
     --partner-secret)
       value_flag ODP_PARTNER_SECRET "${2:-}"; partner_secret_file=''; shift 2
       printf 'Deprecated: pass --partner-secret-file to keep the partner key out of process arguments.\n' >&2 ;;
@@ -155,10 +161,14 @@ if [[ -n "$settings_file" ]]; then
   [[ -f "$settings_file" ]] || die "Settings file not found: $settings_file" 2
   settings_file="$(realpath "$settings_file")"
   [[ "$(stat -c %u:%a "$settings_file")" == 0:600 ]] || die 'Home config must be root-owned, mode 600.'
-  # The root-owned operator configuration is an explicit input.
+  # The root-owned operator configuration is an explicit input. A mail account in the environment is one of the
+  # answers given now (kept in `given` above), so only the file's own is read here.
+  ODP_SMTP_URL=''
   # shellcheck disable=SC1090
   source "$settings_file"
 fi
+# The mail account an earlier run saved passed its check; one given now has not been tried yet.
+file_smtp="${ODP_SMTP_URL:-}"
 for name in "${!given[@]}"; do printf -v "$name" '%s' "${given[$name]}"; done
 export ODP_LAB_PLC_NETWORK ODP_LAB_PLC_HOST_URL
 
@@ -205,11 +215,24 @@ ask ODP_CONTACT_EMAIL 'Operator contact email' '' "$email" 'Use an email address
 mail_domain="${ODP_CONTACT_EMAIL:-}"; mail_domain="${mail_domain#*@}"
 ask ODP_EMAIL_FROM 'Sender address for password-reset and invite mail' "no-reply@${mail_domain:-}" "$email" \
   'Use an email address.' --email-from
-if [[ -z "${ODP_SMTP_URL:-}" ]] && $interactive; then
+# ask_smtp [FAILED ADDRESS]: asks for the mail account and builds ODP_SMTP_URL from the answers; the parts of an
+# address that failed are offered as the defaults, so only the mistyped one needs typing again.
+ask_smtp() {
+  local host='' port='' user=''
+  if [[ -n "${1:-}" ]]; then
+    # In the environment, not on the command line: every user of this server can list command lines.
+    { read -r host; read -r port; read -r user; } < <(FAILED_SMTP_URL="$1" python3 - <<'PY'
+import os, urllib.parse
+parts = urllib.parse.urlparse(os.environ['FAILED_SMTP_URL'])
+print(parts.hostname or ''); print(parts.port or ''); print(urllib.parse.unquote(parts.username or ''))
+PY
+)
+  fi
   echo 'Mail account the home sends through (any SMTP provider; the home cannot reset passwords without it).'
-  ask _smtp_host 'SMTP server name (e.g. smtp.example.org)' '' '^[A-Za-z0-9.-]+$' 'Enter a host name.' --smtp-url
-  ask _smtp_port 'SMTP port (465 = implicit TLS, 587 = STARTTLS)' 465 '^[0-9]{1,5}$' 'Enter a port number.' --smtp-url
-  ask _smtp_user 'SMTP user name' '' '' 'Enter the user name.' --smtp-url
+  _smtp_host='' _smtp_port='' _smtp_user='' _smtp_pass=''
+  ask _smtp_host 'SMTP server name (e.g. smtp.example.org)' "$host" '^[A-Za-z0-9.-]+$' 'Enter a host name.' --smtp-url
+  ask _smtp_port 'SMTP port (465 = implicit TLS, 587 = STARTTLS)' "${port:-465}" '^[0-9]{1,5}$' 'Enter a port number.' --smtp-url
+  ask _smtp_user 'SMTP user name' "$user" '' 'Enter the user name.' --smtp-url
   ask _smtp_pass 'SMTP password (not shown)' '' '' 'Enter the password.' --smtp-url secret
   export _smtp_host _smtp_port _smtp_user _smtp_pass
   ODP_SMTP_URL="$(python3 - <<'PY'
@@ -220,12 +243,38 @@ print(f"{scheme}://{urllib.parse.quote(user, safe='')}:{urllib.parse.quote(passw
 PY
 )"
   unset _smtp_pass _smtp_host _smtp_port _smtp_user
-fi
+}
+if [[ -z "${ODP_SMTP_URL:-}" ]] && $interactive; then ask_smtp; fi
 [[ -n "${ODP_SMTP_URL:-}" ]] || missing+=('--smtp-url-file (or ODP_SMTP_URL)')
+# A home that exists keeps the authority account it was made with: that is the default, not the contact address.
+if [[ -z "${ODP_AUTHORITY_EMAIL:-}" && -f "$config/authority.env" ]]; then
+  ODP_AUTHORITY_EMAIL="$(sed -n 's/^ODP_SPACE_AUTHORITY_EMAIL=//p' "$config/authority.env")"
+fi
 ODP_AUTHORITY_EMAIL="${ODP_AUTHORITY_EMAIL:-${ODP_CONTACT_EMAIL:-}}"
 ODP_PDS_PORT="${ODP_PDS_PORT:-31338}"
 ODP_HOME_APP_ID="${ODP_HOME_APP_ID:-}"
 
+# The optional name and public signing key of the app (see check-app-key.py). Without both, members cannot share their
+# profile with the app. A file that is not a public P-256 key is refused with the reason.
+ODP_PARTNER_PUBLIC_JWK=''
+load_partner_key() {  # $1: file; sets ODP_PARTNER_PUBLIC_JWK or returns 1 with the reason printed
+  ODP_PARTNER_PUBLIC_JWK="$(python3 "$self_host/check-app-key.py" "$1")" || { ODP_PARTNER_PUBLIC_JWK=''; return 1; }
+}
+ask_partner_details() {
+  if [[ -z "${ODP_PARTNER_NAME:-}" ]] && $interactive; then
+    read -r -p "Name members see for that app, e.g. First Client (Enter to skip: members cannot share their profile with it until it has a name and a key): " ODP_PARTNER_NAME
+  fi
+  [[ -z "${ODP_PARTNER_NAME:-}" || ( ${#ODP_PARTNER_NAME} -le 80 && "$ODP_PARTNER_NAME" != *[[:cntrl:]]* ) ]] ||
+    die 'Use a short, single-line name for the app (at most 80 characters).' 2
+  if [[ -z "${ODP_PARTNER_PUBLIC_JWK_FILE:-}" ]] && $interactive; then
+    read -r -p "File with the app's PUBLIC signing key (a JWK file; Enter to skip): " ODP_PARTNER_PUBLIC_JWK_FILE
+  fi
+  while [[ -n "${ODP_PARTNER_PUBLIC_JWK_FILE:-}" ]] && ! load_partner_key "$ODP_PARTNER_PUBLIC_JWK_FILE"; do
+    $interactive || die 'Give --partner-public-jwk-file a file with the PUBLIC P-256 key of the app, or leave it out.' 2
+    read -r -p "Another file (Enter to skip): " ODP_PARTNER_PUBLIC_JWK_FILE
+  done
+  export ODP_PARTNER_NAME ODP_PARTNER_PUBLIC_JWK
+}
 # One trusted dating app, asked or taken from flags; several apps need a partners file.
 partner_secret_generated=''
 export ODP_PARTNER_ID ODP_PARTNER_ORIGIN ODP_PARTNER_VERIFY_URL ODP_PARTNER_SECRET
@@ -242,6 +291,7 @@ if [[ -z "${ODP_PARTNERS_FILE:-}" ]]; then
       'Use an https:// address without a path.' --partner-origin
     ask ODP_PARTNER_VERIFY_URL 'App adult-check endpoint (https://...)' '' '^https://[^[:space:]]+$' \
       'Use the full https:// address of the endpoint.' --partner-verify-url
+    ask_partner_details
     if [[ -z "${ODP_PARTNER_SECRET:-}" ]]; then
       ODP_PARTNER_SECRET="$(openssl rand -hex 32)"; partner_secret_generated=yes
     fi
@@ -250,6 +300,8 @@ if [[ -z "${ODP_PARTNERS_FILE:-}" ]]; then
 import json, os, sys
 partner = {'type': 'http-adult', 'origin': os.environ['ODP_PARTNER_ORIGIN'],
            'verifyUrl': os.environ['ODP_PARTNER_VERIFY_URL'], 'secret': os.environ['ODP_PARTNER_SECRET']}
+if os.environ.get('ODP_PARTNER_NAME'): partner['name'] = os.environ['ODP_PARTNER_NAME']
+if os.environ.get('ODP_PARTNER_PUBLIC_JWK'): partner['profilePublicJwk'] = json.loads(os.environ['ODP_PARTNER_PUBLIC_JWK'])
 fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 with os.fdopen(fd, 'w') as handle:
     json.dump({os.environ['ODP_PARTNER_ID']: partner}, handle, indent=2); handle.write('\n')
@@ -259,6 +311,27 @@ PY
     fi
   else
     reuse_partner_file
+    # A name and key given now complete an app an earlier run saved without them (they are never replaced).
+    if [[ -n "${ODP_PARTNER_ID:-}" && ( -n "${ODP_PARTNER_NAME:-}" || -n "${ODP_PARTNER_PUBLIC_JWK_FILE:-}" ) ]]; then
+      ask_partner_details
+      python3 - "$default_partners" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+partners = json.load(open(path))
+entry = partners[os.environ['ODP_PARTNER_ID']]
+for field, value in (('name', os.environ.get('ODP_PARTNER_NAME')),
+                     ('profilePublicJwk', json.loads(os.environ['ODP_PARTNER_PUBLIC_JWK']) if os.environ.get('ODP_PARTNER_PUBLIC_JWK') else None)):
+    if value is None or value == '':
+        continue
+    if field in entry and entry[field] != value:
+        raise SystemExit(f'{path} already has a different {field} for this app; edit the file, or remove it.')
+    entry[field] = value
+with open(path + '.new', 'w') as handle:
+    json.dump(partners, handle, indent=2); handle.write('\n')
+os.chmod(path + '.new', 0o600)
+os.replace(path + '.new', path)
+PY
+    fi
   fi
 fi
 
@@ -327,24 +400,34 @@ if [[ -z "${ODP_AUTHORITY_RECOVERY_DID:-}" && -f "$config/authority.env" ]]; the
 fi
 [[ ${#ODP_AUTHORITY_PASSWORD} -ge 32 && "$ODP_AUTHORITY_PASSWORD" != replace-with* ]] ||
   die 'The authority password must be at least 32 characters and not a placeholder.' 2
+# The authority account belongs to the home once it exists. A different value is refused here, before this run has
+# saved or changed anything (a refusal later would leave pds.env and the saved answers already changed).
 if [[ -f "$config/authority.env" ]]; then
-  [[ "$(sed -n 's/^ODP_SPACE_AUTHORITY_PASSWORD=//p' "$config/authority.env")" == "$ODP_AUTHORITY_PASSWORD" &&
-     "$(sed -n 's/^ODP_SPACE_AUTHORITY_RECOVERY_DID=//p' "$config/authority.env")" == "${ODP_AUTHORITY_RECOVERY_DID:-}" ]] || {
-    echo 'Existing authority credentials differ; use the explicit recovery/rotation procedure.' >&2; exit 1;
-  }
+  authority_differs=()
+  [[ "$(sed -n 's/^ODP_SPACE_AUTHORITY_PASSWORD=//p' "$config/authority.env")" == "$ODP_AUTHORITY_PASSWORD" ]] || authority_differs+=('password')
+  [[ "$(sed -n 's/^ODP_SPACE_AUTHORITY_RECOVERY_DID=//p' "$config/authority.env")" == "${ODP_AUTHORITY_RECOVERY_DID:-}" ]] || authority_differs+=('recovery key')
+  [[ "$(sed -n 's/^ODP_SPACE_AUTHORITY_EMAIL=//p' "$config/authority.env")" == "$ODP_AUTHORITY_EMAIL" ]] || authority_differs+=('email address')
+  if ((${#authority_differs[@]})); then
+    echo "Existing authority credentials differ (${authority_differs[*]}): this home already has its own authority account, so a different one is refused. Nothing was changed. Leave --authority-email (and the recovery key and password) out, or give the saved values; changing them needs the explicit recovery/rotation procedure." >&2
+    exit 1
+  fi
 fi
 
 save_target="${settings_file:-$default_settings}"
 if [[ -n "$settings_file" && "$settings_file" != "$default_settings" && ! -e "$settings_file.before-installer" ]]; then
   cp -p "$settings_file" "$settings_file.before-installer"  # the operator's own file, kept as written
 fi
+# save_settings [yes]: a new mail account is written only once it has passed its check; until then the one an earlier
+# run saved stays. So a mistyped one is never reused silently by the next run, and never replaces one that works.
 save_settings() {
-  local old_umask; old_umask="$(umask)"; umask 077
+  local old_umask value; old_umask="$(umask)"; umask 077
   {
     echo '# Written by install-home.sh. Root only. Rerun the installer to reuse these answers.'
     for name in ODP_PDS_HOST ODP_ACCOUNTS_HOST ODP_HOME_NAME ODP_CONTACT_EMAIL ODP_EMAIL_FROM ODP_SMTP_URL \
       ODP_AUTHORITY_EMAIL ODP_AUTHORITY_PASSWORD ODP_PARTNERS_FILE ODP_PDS_PORT ODP_HOME_APP_ID ODP_SERVER_IP; do
-      [[ -z "${!name:-}" ]] || printf '%s=%q\n' "$name" "${!name}"
+      value="${!name:-}"
+      if [[ "$name" == ODP_SMTP_URL && "${1:-}" != yes ]] && ! $skip_smtp; then value="$file_smtp"; fi
+      [[ -z "$value" ]] || printf '%s=%q\n' "$name" "$value"
     done
     [[ -z "${ODP_AUTHORITY_RECOVERY_DID:-}" ]] || printf 'ODP_AUTHORITY_RECOVERY_DID=%q\n' "$ODP_AUTHORITY_RECOVERY_DID"
     for name in ODP_LAB_PLC_NETWORK ODP_LAB_PLC_HOST_URL; do
@@ -377,18 +460,80 @@ fi
 
 # ---- what must exist outside this server ----------------------------------------------------
 export ODP_SMTP_URL  # read from the environment by the check, never from its command line
-preflight_args=(--pds-host "$ODP_PDS_HOST" --accounts-host "$ODP_ACCOUNTS_HOST"
-  --email-from "$ODP_EMAIL_FROM" --partners-file "$ODP_PARTNERS_FILE")
-[[ -z "${ODP_SERVER_IP:-}" ]] || preflight_args+=(--server-ip "$ODP_SERVER_IP")
-$skip_dns && preflight_args+=(--skip-dns)
-$skip_smtp && preflight_args+=(--skip-smtp)
-$skip_partner && preflight_args+=(--skip-partners)
 log 'Checking DNS, the mail account and the dating app (before Docker, Node, Caddy or the home are installed).'
-until python3 "$self_host/home-preflight.py" "${preflight_args[@]}"; do
-  $interactive || die 'Set up the items marked MISSING above, then run this installer again; your answers are saved.'
-  read -r -p 'Fix them, then press Enter to check again (Ctrl-C stops; your answers are saved): ' _
-  resolvectl flush-caches >/dev/null 2>&1 || true  # a negative DNS answer may still be cached
-done
+# One part at a time, so that a failure says which answer is wrong. $1: dns, smtp or partners.
+preflight() {
+  local args=(--pds-host "$ODP_PDS_HOST" --accounts-host "$ODP_ACCOUNTS_HOST" --email-from "$ODP_EMAIL_FROM" --partners-file "$ODP_PARTNERS_FILE")
+  [[ -z "${ODP_SERVER_IP:-}" ]] || args+=(--server-ip "$ODP_SERVER_IP")
+  case "$1" in
+    dns) $skip_dns && return 0; args+=(--skip-smtp --skip-partners) ;;
+    smtp) $skip_smtp && return 0; args+=(--skip-dns --skip-partners) ;;
+    partners) $skip_partner && return 0; args+=(--skip-dns --skip-smtp) ;;
+  esac
+  python3 "$self_host/home-preflight.py" "${args[@]}"
+}
+# The one-app file this installer wrote itself: its address can be corrected by asking again.
+own_partner_file() { [[ "$ODP_PARTNERS_FILE" == "$default_partners" ]]; }
+check_outside_the_server() {
+  local dns_ok mail_ok partner_ok reply origin verify
+  while :; do
+    dns_ok=true mail_ok=true partner_ok=true
+    preflight dns || dns_ok=false
+    preflight smtp || mail_ok=false
+    preflight partners || partner_ok=false
+    if $dns_ok && $mail_ok && $partner_ok; then return 0; fi
+    if ! $interactive; then
+      $dns_ok || echo "The names in use are $ODP_PDS_HOST and $ODP_ACCOUNTS_HOST (saved as ODP_PDS_HOST and ODP_ACCOUNTS_HOST in $save_target). Fix the DNS records, or give the right names with --pds-host and --accounts-host." >&2
+      $mail_ok || echo "The mail account was not accepted and was not saved. Give a corrected one with --smtp-url-file <file> (or ODP_SMTP_URL); it replaces the one in $save_target." >&2
+      $partner_ok || echo "The app's addresses are in $ODP_PARTNERS_FILE (origin and verifyUrl of the app). Correct them there, or remove that file and give --partner-origin and --partner-verify-url again." >&2
+      die 'Set up the items marked MISSING above, then run this installer again; your answers are saved.'
+    fi
+    if ! $dns_ok; then
+      read -r -p "Account server name [$ODP_PDS_HOST] (Enter keeps it: add the DNS records first; type a name to change it): " reply
+      if [[ "$reply" =~ $domain ]]; then
+        ODP_PDS_HOST="$reply"
+        read -r -p "Invite and admission service name [$ODP_ACCOUNTS_HOST]: " reply
+        [[ ! "$reply" =~ $domain ]] || ODP_ACCOUNTS_HOST="$reply"
+        save_settings
+      fi
+    fi
+    if ! $mail_ok; then
+      echo 'The mail account was not accepted. Please enter it again.'
+      ask_smtp "$ODP_SMTP_URL"
+      export ODP_SMTP_URL
+    fi
+    if ! $partner_ok; then
+      if own_partner_file; then
+        read -r origin verify < <(python3 - "$default_partners" <<'PY'
+import json, sys
+entry = next(iter(json.load(open(sys.argv[1])).values()))
+print(entry.get('origin', ''), entry.get('verifyUrl', ''))
+PY
+)
+        read -r -p "App web address [$origin]: " reply; origin="${reply:-$origin}"
+        read -r -p "App adult-check endpoint [$verify]: " reply; verify="${reply:-$verify}"
+        if [[ "$origin" =~ ^https://[^/[:space:]]+$ && "$verify" =~ ^https://[^[:space:]]+$ ]]; then
+          python3 - "$default_partners" "$origin" "$verify" <<'PY'
+import json, os, sys
+path, origin, verify = sys.argv[1:4]
+partners = json.load(open(path))
+entry = next(iter(partners.values()))
+entry['origin'], entry['verifyUrl'] = origin, verify
+with open(path + '.new', 'w') as handle:
+    json.dump(partners, handle, indent=2); handle.write('\n')
+os.chmod(path + '.new', 0o600)
+os.replace(path + '.new', path)
+PY
+        else echo '  Use https:// addresses (the web address without a path).'; fi
+      else
+        read -r -p "Correct the app's addresses in $ODP_PARTNERS_FILE, then press Enter to check again: " _
+      fi
+    fi
+    resolvectl flush-caches >/dev/null 2>&1 || true  # a negative DNS answer may still be cached
+  done
+}
+check_outside_the_server
+save_settings yes
 
 # Tells the operator that the generated partner key must be given to the app. It is repeated by every run
 # until one has finished, so a run that stopped half-way cannot make it forgotten. The key itself is printed
@@ -469,7 +614,7 @@ EOF
   fi
 fi
 [[ "$ODP_AUTHORITY_RECOVERY_DID" =~ ^did:key:z[A-Za-z0-9]{20,}$ ]] || die 'Use a real public did:key recovery DID.' 2
-save_settings
+save_settings yes
 
 # ---- everything this server lacks -----------------------------------------------------------
 bash "$self_host/install-prerequisites.sh"
@@ -548,7 +693,7 @@ curl --silent --show-error --fail "http://127.0.0.1:${ODP_PDS_PORT}/xrpc/_health
 bash "$source_dir/deploy/self-host/install-authority.sh"
 
 install -d -m 0755 "$app"
-for file in package.json package-lock.json server.mjs apps-config.mjs membership-store.mjs profile-directory.mjs intimate-access.mjs register-client.mjs register-existing-client.mjs; do
+for file in package.json package-lock.json server.mjs apps-config.mjs authority-session.mjs membership-store.mjs profile-directory.mjs intimate-access.mjs register-client.mjs register-existing-client.mjs; do
   install -m 0644 "$source_dir/deploy/authority-service/$file" "$app/$file"
 done
 install -m 0750 "$source_dir/deploy/authority-service/member-policy.mjs" "$app/member-policy.mjs"
@@ -652,6 +797,16 @@ else
   echo '  this needs the DNS records to point here and ports 80 and 443 open to the internet.'
 fi
 announce_partner_key
+# An app without a name and a public key signs members up but is not listed at /v1/apps: say so once, plainly.
+python3 - "$data/admission/partners.json" "$ODP_PARTNERS_FILE" <<'PY'
+import json, sys
+partners = json.load(open(sys.argv[1]))
+unlisted = [name for name, entry in partners.items() if not (entry.get('profilePublicJwk') and str(entry.get('name', '')).strip())]
+if unlisted:
+    print()
+    print(f"Members cannot share their profile with {', '.join(unlisted)} yet: the app's name and public signing key are missing in {sys.argv[2]}. "
+          'Add "name" and "profilePublicJwk" to its entry (FULL-HOME.md, section "Let members share their profile with the app"), then run this installer again.')
+PY
 echo
 echo 'Still yours to do: send one real password-reset email before announcing the home, and set up the'
 echo 'off-host encrypted backup (install-offsite-sender.sh / install-offsite-receiver.sh on another machine).'

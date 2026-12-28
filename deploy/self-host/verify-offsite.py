@@ -52,6 +52,47 @@ def check_examples(restored: Path) -> int:
     return len(accounts)
 
 
+APP_SNAPSHOT_FILES = ('snapshot.json', 'SHA256SUMS', 'database.dump', 'vault.dump', 'pgsodium_root.key', 'storage.tar', 'instance.env')
+
+
+def check_apps(restored: Path) -> int:
+    """Confirm each app snapshot (apps/SLUG, written by cherry-seed-app-backup.sh) is complete and readable.
+
+    Archives of a home without an app have no apps directory and stay valid.
+    """
+    apps = restored / 'apps'
+    if not apps.is_dir():
+        return 0
+    count = 0
+    for snapshot in sorted(path for path in apps.iterdir() if path.is_dir()):
+        missing = [name for name in APP_SNAPSHOT_FILES if not (snapshot / name).is_file()]
+        if missing:
+            raise ValueError(f'Backup holds the app {snapshot.name} but its snapshot lacks {", ".join(missing)}')
+        for line in (snapshot / 'SHA256SUMS').read_text(encoding='utf-8').splitlines():
+            digest, _, name = line.partition('  ')
+            name = name[2:] if name.startswith('./') else name
+            target = snapshot / name
+            if not name or '..' in Path(name).parts or not target.is_file():
+                raise ValueError(f'The snapshot of the app {snapshot.name} lists a file it does not hold')
+            with target.open('rb') as handle:
+                actual = hashlib.file_digest(handle, 'sha256').hexdigest()
+            if actual != digest:
+                raise ValueError(f'The snapshot of the app {snapshot.name} does not match its checksums ({name})')
+        for dump in ('database.dump', 'vault.dump'):
+            with (snapshot / dump).open('rb') as stream:
+                if stream.read(5) != b'PGDMP':
+                    raise ValueError(f'The {dump} of the app {snapshot.name} is not a database dump')
+        if not tarfile.is_tarfile(snapshot / 'storage.tar'):
+            raise ValueError(f'The file archive of the app {snapshot.name} cannot be read')
+        count += 1
+    return count
+
+
+class Checked(tuple):
+    """(SQLite databases, fictional examples) of a restore check; `apps` counts the app snapshots."""
+    apps = 0
+
+
 def check_restore(restored: Path) -> tuple[int, int]:
     """Check an extracted archive, returning the SQLite and example counts."""
     config = restored / 'open-dating-protocol'
@@ -81,7 +122,9 @@ def check_restore(restored: Path) -> tuple[int, int]:
                 raise ValueError('A restored SQLite database failed quick_check')
         finally:
             connection.close()
-    return len(databases), check_examples(restored)
+    result = Checked((len(databases), check_examples(restored)))
+    result.apps = check_apps(restored)
+    return result
 
 
 def staging_destination(destination: Path) -> Path:
@@ -148,11 +191,14 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.stage_dir and not args.sha256:
         parser.error('--stage-dir requires --sha256 from a trusted sender receipt')
-    count, examples = verify(args.ciphertext, args.identity, args.stage_dir, args.sha256)
+    checked = verify(args.ciphertext, args.identity, args.stage_dir, args.sha256)
+    count, examples = checked
     message = (f'Encrypted off-host backup decrypted and restored in isolation; '
                f'{count} databases passed SQLite quick_check.')
     if examples:
         message += f' {examples} fictional example identities kept their credentials and did:web documents.'
+    if getattr(checked, 'apps', 0):
+        message += f' {checked.apps} app snapshot(s) (database, files, secrets) are complete and readable.'
     print(message)
     if args.stage_dir:
         print(f'Verified plaintext staged at {args.stage_dir}. No services or live files were changed.')
