@@ -790,7 +790,8 @@ if [[ "$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 
   echo '  certificate permission service approves the account server name'
 fi
 echo 'Public HTTPS'
-if curl --silent --fail --max-time 30 "https://${ODP_PDS_HOST}/xrpc/_health" >/dev/null 2>&1; then
+# Caddy was restarted a moment ago, and a new name gets its certificate on the first request: ask a few times before saying no.
+if curl --silent --fail --max-time 10 --retry 8 --retry-delay 2 --retry-max-time 40 --retry-all-errors "https://${ODP_PDS_HOST}/xrpc/_health" >/dev/null 2>&1; then
   echo "  https://${ODP_PDS_HOST} answers with a valid certificate"
 else
   echo "  https://${ODP_PDS_HOST} does not answer yet. Caddy requests the certificate on the first visit;"
@@ -808,5 +809,7 @@ if unlisted:
           'Add "name" and "profilePublicJwk" to its entry (FULL-HOME.md, section "Let members share their profile with the app"), then run this installer again.')
 PY
 echo
-echo 'Still yours to do: send one real password-reset email before announcing the home, and set up the'
-echo 'off-host encrypted backup (install-offsite-sender.sh / install-offsite-receiver.sh on another machine).'
+echo 'Still yours to do: send one real password-reset email before announcing the home.'
+if [[ ! -f "$config/offsite-backup.env" ]] && ! compgen -G "$config/offsite-backup.d/*.env" >/dev/null; then
+  echo 'Set up the off-host encrypted backup too (install-offsite-sender.sh / install-offsite-receiver.sh on another machine).'
+fi

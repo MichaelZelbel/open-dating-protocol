@@ -664,7 +664,8 @@ if $dry_run; then
 fi
 echo
 echo "Cherry Seed \"$name\" is installed."
-if curl --silent --fail --max-time 30 "https://$CHERRY_SEED_DOMAIN" >/dev/null 2>&1; then
+# Caddy was restarted a moment ago, and a new name gets its certificate on the first request: ask a few times before saying no.
+if curl --silent --fail --max-time 10 --retry 8 --retry-delay 2 --retry-max-time 40 --retry-all-errors "https://$CHERRY_SEED_DOMAIN" >/dev/null 2>&1; then
   echo "  https://$CHERRY_SEED_DOMAIN answers with a valid certificate"
 else
   echo "  https://$CHERRY_SEED_DOMAIN does not answer yet. Caddy requests the certificate on the first visit; this needs the"
