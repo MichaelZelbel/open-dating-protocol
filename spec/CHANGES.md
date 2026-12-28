@@ -1,5 +1,13 @@
 # Protocol changes
 
+## 28 December 2026
+
+- Wording only; no record, field, Space type or rule about records changed. Three sentences spoke of the time before
+  any real dating data existed. They now say what an operator tests before members use a home and before each new
+  beta release, and that a client sets and publishes its own retention and safety rules until shared ones exist.
+- The listing example now shows a profile in its owner's own dating Space (key `profile`), as the text has asked for,
+  not in the legacy shared Space.
+
 ## 23 December 2026
 
 - Draft 0.5 adds chats you keep. A new Space type `com.opendatingprotocol.chatSpace` (key `chats`) holds two new
