@@ -16,6 +16,12 @@ temporary="$(mktemp "$BACKUPS/.odp-pds-backup.XXXXXX")"
 was_running='false'
 admission_running='false'
 standby_running='false'
+# The services this run stopped and has not started again yet. Each is started at most once: right after the
+# archive is written (nothing reads the data after that), or by the trap on any failure or signal before that.
+pds_stopped='false'
+admission_stopped='false'
+standby_stopped='false'
+restart_failed='false'
 if docker inspect odp-pds >/dev/null 2>&1; then
   was_running="$(docker inspect --format '{{.State.Running}}' odp-pds)"
 fi
@@ -26,17 +32,27 @@ if systemctl is-active --quiet odp-standby-service.service; then
   standby_running='true'
 fi
 
+# A service that does not come back is a failure of the backup, but every service still gets its start.
+start_services() {
+  if [[ "$pds_stopped" == 'true' ]]; then
+    pds_stopped='false'
+    docker compose --env-file "$CONFIG" -f "$COMPOSE" up --detach >/dev/null || restart_failed='true'
+  fi
+  if [[ "$admission_stopped" == 'true' ]]; then
+    admission_stopped='false'
+    systemctl start odp-authority-service.service || restart_failed='true'
+  fi
+  if [[ "$standby_stopped" == 'true' ]]; then
+    standby_stopped='false'
+    systemctl start odp-standby-service.service || restart_failed='true'
+  fi
+  return 0
+}
+
 finish() {
   local result=$?
-  if [[ "$was_running" == 'true' ]]; then
-    docker compose --env-file "$CONFIG" -f "$COMPOSE" up --detach >/dev/null || result=1
-  fi
-  if [[ "$admission_running" == 'true' ]]; then
-    systemctl start odp-authority-service.service || result=1
-  fi
-  if [[ "$standby_running" == 'true' ]]; then
-    systemctl start odp-standby-service.service || result=1
-  fi
+  start_services
+  [[ "$restart_failed" != 'true' ]] || result=1
   [[ ! -f "$temporary" ]] || rm -f -- "$temporary"
   exit "$result"
 }
@@ -46,12 +62,16 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if [[ "$was_running" == 'true' ]]; then
+  # Marked before the stop, so a stop that fails half way is still followed by a start.
+  pds_stopped='true'
   docker compose --env-file "$CONFIG" -f "$COMPOSE" stop pds >/dev/null
 fi
 if [[ "$admission_running" == 'true' ]]; then
+  admission_stopped='true'
   systemctl stop odp-authority-service.service
 fi
 if [[ "$standby_running" == 'true' ]]; then
+  standby_stopped='true'
   systemctl stop odp-standby-service.service
 fi
 entries=(pds)
@@ -66,8 +86,15 @@ entries=(pds)
 # standby's keys, so it belongs in the daily backup (and it is mode 700, so the
 # archive stays mode 600 like the rest).
 [[ ! -d "$DATA_PARENT/standby" ]] || entries+=(standby)
+# The nightly snapshots of the apps installed beside this home (cherry-seed-app-backup.sh, run at 03:00 UTC) hold
+# each app's database, files and secrets. They are root-only and already finished, so they go into this archive
+# and with it into the encrypted off-host copy. A home without an app has no such directory.
+[[ ! -d "$DATA_PARENT/apps" ]] || entries+=(apps)
 tar -C "$DATA_PARENT" -czf "$temporary" "${entries[@]}" \
   -C /etc open-dating-protocol
+# The archive is complete and nothing reads the data any more: the home need not stay stopped while the archive
+# is listed and its checksum is computed.
+start_services
 chmod 0600 "$temporary"
 tar -tzf "$temporary" >/dev/null
 mv -- "$temporary" "$archive"

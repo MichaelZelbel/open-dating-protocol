@@ -1,0 +1,9 @@
+[Unit]
+Description=Snapshot the Cherry Seed app %i every night, before the home's backup at 03:15 UTC
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

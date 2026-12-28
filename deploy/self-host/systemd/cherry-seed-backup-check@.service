@@ -1,0 +1,8 @@
+[Unit]
+Description=Check that the Cherry Seed app %i has a recent snapshot
+OnFailure=odp-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/open-dating-protocol-pds/cherry-seed-app-backup.sh --check %i
+ExecStartPost=-/opt/open-dating-protocol-pds/odp-alert.py clear %n

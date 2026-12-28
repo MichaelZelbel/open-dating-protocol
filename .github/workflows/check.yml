@@ -2,6 +2,8 @@ name: required
 on:
   push:
   pull_request:
+permissions:
+  contents: read
 jobs:
   required:
     runs-on: ubuntu-latest
@@ -14,13 +16,15 @@ jobs:
         run: |
           bash -n install/install-pds.sh
           bash install/install-pds.sh --help | grep -q 'This does not install Open Dating Protocol'
-          bash -n install/spaces-alpha-lab.sh
+          bash -n install/spaces-lab.sh install/spaces-alpha-lab.sh
+          bash install/spaces-lab.sh --help | grep -q 'synthetic-data development only'
           bash install/spaces-alpha-lab.sh --help | grep -q 'synthetic-data development only'
           bash -n deploy/self-host/install.sh deploy/self-host/health.sh deploy/self-host/backup.sh deploy/self-host/verify-backup.sh
           bash -n deploy/self-host/offsite-send.sh deploy/self-host/install-offsite-sender.sh deploy/self-host/install-offsite-receiver.sh
           bash -n deploy/self-host/install-home.sh deploy/self-host/check-home-port.sh deploy/self-host/authority-health-generic.sh
           bash -n deploy/self-host/install-authority.sh deploy/self-host/install-production-authority.sh
-          bash -n deploy/self-host/install-prerequisites.sh
+          bash -n deploy/self-host/install-prerequisites.sh deploy/self-host/compose-version.sh
+          bash -n deploy/self-host/pds-user.sh deploy/self-host/pds-rate-limits.sh
           bash deploy/self-host/install-prerequisites.sh --help | grep -q 'Docker Engine'
           bash deploy/self-host/install-home.sh --help | grep -q 'one trusted app'
           python3 -m py_compile deploy/self-host/home-preflight.py deploy/self-host/make-recovery-key.py
@@ -33,7 +37,7 @@ jobs:
           grep -q 'examples.mjs' deploy/self-host/install-production-authority.sh
           grep -q 'entries+=(examples)' deploy/self-host/backup.sh
           grep -q 'examples/state.json' deploy/self-host/verify-backup.sh
-          python3 -m py_compile deploy/self-host/offsite-receive.py deploy/self-host/verify-offsite.py
+          python3 -m py_compile deploy/self-host/offsite-receive.py deploy/self-host/verify-offsite.py deploy/self-host/spaces-migration-status.py
           bash deploy/self-host/install.sh --help | grep -q 'persistent Open Dating Protocol PDS'
           grep -qx 'WantedBy=multi-user.target' deploy/self-host/systemd/odp-pds-tls-ask.service
       - name: Check durable PDS Compose file
@@ -74,9 +78,14 @@ jobs:
           node --test deploy/standby-service/*.test.mjs
       - name: Check the account migration tool
         run: |
-          for file in tools/account-migration/*.mjs demo/migration-lab.mjs; do node --check "$file"; done
+          for file in tools/account-migration/*.mjs demo/migration-lab.mjs demo/alpha-swap.mjs; do node --check "$file"; done
           bash -n demo/migration-run.sh
+          bash -n demo/alpha-swap-run.sh
           node --test tools/account-migration/migrate.test.mjs
+      - name: Check the Cherry Seed lab tooling
+        run: node --test deploy/cherry-seed/*.test.mjs
+      - name: Check the authority health lock
+        run: bash tests/test-authority-health-lock.sh
       - name: Verify the optional fictional example loader
         run: |
           (cd deploy/authority-service && npm ci --omit=dev --ignore-scripts)
@@ -86,3 +95,10 @@ jobs:
         run: |
           python3 -m pip install 'jsonschema==4.25.1'
           python3 -m unittest discover -s tests -v
+      - name: Build and test Cherry Seed
+        run: |
+          cd apps/cherry-seed
+          bun=(npx --yes --package=bun@1.4.2 -- bun)
+          "${bun[@]}" install --frozen-lockfile --ignore-scripts
+          "${bun[@]}" run build
+          NO_COLOR=1 FORCE_COLOR=0 "${bun[@]}" run test

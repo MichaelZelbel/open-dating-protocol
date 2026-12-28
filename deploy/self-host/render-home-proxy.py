@@ -53,7 +53,14 @@ EXAMPLE_DOCS = '/var/lib/open-dating-protocol/examples/did'
 }}
 
 {accounts} {{
-  reverse_proxy 127.0.0.1:31342
+  # A home that is another home's standby (docs/STANDBY-HOME.md) answers /v1/standby/* from its own service. The
+  # route is part of every home, so a rerun of the installer, which writes this file again, never loses it.
+  handle /v1/standby/* {{
+    reverse_proxy 127.0.0.1:31360
+  }}
+  handle {{
+    reverse_proxy 127.0.0.1:31342
+  }}
 }}
 
 # Sites of apps installed beside this home (install-cherry-seed.sh writes one file each).

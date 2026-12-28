@@ -2,8 +2,11 @@ name: open-dating-protocol-pds
 services:
   pds:
     container_name: odp-pds
-    # The stock beta image runs as root; the data directory is owned by 1000:1000 (install.sh), as it was under the alpha image.
-    user: "1000:1000"
+    # The stock beta image runs as root, so the container is told which numbers to use. PDS_RUN_AS (uid:gid) is
+    # written to deploy.env by install.sh and names the locked system account odp-pds, which owns the data directory.
+    # It is never a login account: on most servers number 1000 is the first ordinary login account, and any process
+    # with the same number could read this container's environment and files through /proc.
+    user: "${PDS_RUN_AS:?Run install.sh --resume: it creates the odp-pds account and records its numbers in deploy.env}"
     image: ${PDS_IMAGE:?Set the locally built image tag}
     # format: raw hands every value to the container exactly as written (Compose 2.30 or newer). Without it
     # Compose would change a value holding $, ' #' or quotes, for example an SMTP password; the other programs
