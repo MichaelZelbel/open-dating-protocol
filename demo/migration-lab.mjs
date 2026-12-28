@@ -311,6 +311,7 @@ try {
   pass('a message written after the export stops the identity switch; a second export holds it')
 
   step('5. Identity switch, activation, then the private data')
+  const entryBefore = await call(`${PLC}/${did}/data`)
   await mustSucceed('switch-identity')
   const doc = await call(`${PLC}/${did}`)
   assert.equal(doc.service.find(item => item.id.endsWith('#atproto_pds')).serviceEndpoint, homes.b.pds)
@@ -395,6 +396,17 @@ try {
   await refusal(back, 'create-account', ['--handle', `river.${homes.a.hostname}`, '--email', 'river@example.test'], /from an earlier time[\s\S]*intimate-/)
   assert.equal((await call(`${PLC}/${did}`)).service.find(item => item.id.endsWith('#atproto_pds')).serviceEndpoint, homes.b.pds)
   pass('she cannot be moved back onto her old account at home A, where the old chats and intimate tags would go live again')
+
+  step('7b. Home B turns out to be the wrong one: the way back')
+  await mustSucceed('switch-back')
+  assert.deepEqual(await call(`${PLC}/${did}/data`), entryBefore)
+  assert.equal((await call(xrpc(homes.a, 'com.atproto.repo.describeRepo', { repo: did }), { raw: true })).status, 200)
+  assert.notEqual((await call(xrpc(homes.b, 'com.atproto.repo.describeRepo', { repo: did }), { raw: true })).status, 200)
+  const homeAgain = await call(xrpc(homes.a, 'com.atproto.server.createSession'), { body: { identifier: did, password } })
+  await call(xrpc(homes.a, 'com.atproto.space.putRecord'), { token: homeAgain.accessJwt, body: {
+    space: chats, repo: did, collection: MESSAGE, rkey: 'back-home', validate: false, record: { $type: MESSAGE, chat: 'c1', mine: true, text: 'Back at the old home.' },
+  } })
+  pass('River\'s identity has exactly the entry it had before the move, home A serves her again although her account there was off, and home B does not')
 
   step('8. Alpha to beta: Sky leaves a home that still runs the Spaces alpha')
   assert.equal((await call(xrpc(homes.alpha, 'com.atproto.server.describeServer'))).spacesAlpha, true)
@@ -507,11 +519,11 @@ try {
     assert.match(message ?? 'it was accepted', pattern)
     return message
   }
-  // A deactivated account (River on home A, after step 7; her Space still exists there).
-  const riverOld = await call(xrpc(homes.a, 'com.atproto.server.createSession'), { body: { identifier: did, password } })
-  console.log(`      createSpace: ${await refusedWith(() => call(xrpc(homes.a, 'com.atproto.space.createSpace'), { token: riverOld.accessJwt, body: { spaceType: SPACE_TYPE, skey: 'second', policy: policyFor(homes.a) } }), /AccountDeactivated/)}`)
-  console.log(`      putRecord: ${await refusedWith(() => call(xrpc(homes.a, 'com.atproto.space.putRecord'), { token: riverOld.accessJwt, body: { space, repo: did, collection: LISTING, rkey: 'late', validate: false, record: { ...listing, headline: 'late' } } }), /AccountDeactivated/)}`)
-  const late = await call(xrpc(homes.a, 'com.atproto.repo.uploadBlob'), { token: riverOld.accessJwt, headers: { 'content-type': 'image/png' }, body: png })
+  // A deactivated account (River on home B, after step 7b; her Space still exists there).
+  const riverOff = await call(xrpc(homes.b, 'com.atproto.server.createSession'), { body: { identifier: did, password: env.ODP_MIGRATE_DEST_PASSWORD } })
+  console.log(`      createSpace: ${await refusedWith(() => call(xrpc(homes.b, 'com.atproto.space.createSpace'), { token: riverOff.accessJwt, body: { spaceType: SPACE_TYPE, skey: 'second', policy: policyFor(homes.b) } }), /AccountDeactivated/)}`)
+  console.log(`      putRecord: ${await refusedWith(() => call(xrpc(homes.b, 'com.atproto.space.putRecord'), { token: riverOff.accessJwt, body: { space, repo: did, collection: LISTING, rkey: 'late', validate: false, record: { ...listing, headline: 'late' } } }), /AccountDeactivated/)}`)
+  const late = await call(xrpc(homes.b, 'com.atproto.repo.uploadBlob'), { token: riverOff.accessJwt, headers: { 'content-type': 'image/png' }, body: png })
   assert.equal(late.blob.mimeType, 'image/png')
   pass('a deactivated account still cannot create a Space or write a record, but (new on the beta) it can upload a blob')
   // A blob that no record references, on an active account (Sky, home B).

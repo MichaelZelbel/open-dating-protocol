@@ -41,7 +41,7 @@ git checkout and delete them once the account is verified on the new home. The s
 | Profile Space (`profile`) with listings, photos and videos | the same, read by the apps you name with `--allowed-app` |
 | Chats (`chats`) | the same, read by **nobody** but the member. No dating app can be named for them |
 | Intimate tags | the same, readable by **the member only**, until the app saves them again |
-| Any other Space | the move stops and names it, until you move it with `--space` or leave it with `--leave-space` |
+| Any other Space | the move stops and names it, until you move it with `--space` or leave it with `--leave-space`. One whose readers a service decides about arrives readable by the member only |
 | Member lists, records in Spaces of other accounts | cannot be moved. The move stops and says so |
 
 - **An app list belongs to one Space.** `--allowed-app URL` names an app for the profile Space and never for the
@@ -90,6 +90,12 @@ Each step can also be run alone, and a step can be repeated after an interruptio
 was used after the move, export again: a Space that nobody used at the new home is then replaced by the newer
 export, and one that was used stays as it is and stops the import. Add what is missing at the new home with the app,
 or pass `--overwrite-destination SPACE`, which **destroys everything written in that Space at the new home**.
+
+**When the new home fails.** Until the old account is deleted there is a way back: `node migrate.mjs switch-back ...` with
+the same `--did`, `--source`, `--dest` and `--export-dir`, the recovery key and the old home's password. It gives the identity
+exactly the entry it had before `switch-identity` (home, keys and handle), switches the old account on again if it was
+off, and switches the one at the new home off if that home answers. What was written at the new home in between does not come
+back with it. The export folder holds the record of the old entry, so delete it only when the new home has proven itself.
 
 **Moving back to a home the member lived on before.** That home usually still has the old account, switched off, with the
 Spaces as they were. The tool stops before anything has moved, because those Spaces would be readable again by their

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util'
-import { buildConfig, deactivateSource, planMove, runAll, STEP_FUNCTIONS, verify } from './lib.mjs'
+import { buildConfig, deactivateSource, planMove, runAll, STEP_FUNCTIONS, switchBack, verify } from './lib.mjs'
 
 const usage = `Move an Open Dating Protocol account, with the same DID, to another Spaces home.
 
@@ -12,6 +12,7 @@ Commands
   export | create-account | switch-identity | activate | import-spaces | verify
                     one step; each can be repeated
   deactivate-source switch the old account off, only after a clean verify and while the source holds nothing new
+  switch-back       when the new home fails: point the identity at the source again, exactly as before the move
 
 A SPACE is written as profile, chats, TYPE/KEY or its whole address at:space/DID/TYPE/KEY.
 
@@ -52,7 +53,7 @@ Secrets are read from the environment, never from options:
   ODP_MIGRATE_SOURCE_IDENTIFIER login name on the source (default: the DID)
   ODP_MIGRATE_DEST_PASSWORD     password the account will have on the destination
   ODP_MIGRATE_INVITE_CODE       a one-use invite for the destination (create-account)
-  ODP_MIGRATE_RECOVERY_KEY      the person's own rotation private key as 64 hex characters (switch-identity)
+  ODP_MIGRATE_RECOVERY_KEY      the person's own rotation private key as 64 hex characters (switch-identity, switch-back)
   ODP_MIGRATE_DEST_BYPASS_KEY   optional: the destination's PDS_RATE_LIMIT_BYPASS_KEY, sent to the destination only
   ODP_MIGRATE_DEST_BYPASS_KEY_FILE   optional: a file that holds it (the key alone, or the destination's pds.env)
 `
@@ -81,6 +82,7 @@ try {
   else if (command === 'run') await runAll(config)
   else if (command === 'verify') { const problems = await verify(config); if (problems.length) process.exit(1) }
   else if (command === 'deactivate-source') await deactivateSource(config)
+  else if (command === 'switch-back') await switchBack(config)
   else if (STEP_FUNCTIONS[command]) await STEP_FUNCTIONS[command](config)
   else { process.stderr.write(`Unknown command: ${command}\n\n${usage}`); process.exit(2) }
 } catch (error) {

@@ -274,7 +274,7 @@ export async function startWorld({ source: sourceOptions } = {}) {
   })
   return {
     source, dest, plcUrl: plc.origin,
-    homeNow: () => identity.services.atproto_pds.endpoint,
+    identity, homeNow: () => identity.services.atproto_pds.endpoint,
     close: () => Promise.all([source, dest, plc].map(({ server }) => new Promise(resolve => { server.close(resolve); server.closeAllConnections() }))),
   }
 }

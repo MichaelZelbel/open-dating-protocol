@@ -98,8 +98,8 @@ for file in "$snapshot/etc"/*; do
   if [[ ! -f "$file" ]] || cmp -s -- "$file" "$target"; then continue; fi
   install -m 0600 -o root -g root --backup=simple --suffix=.before-restore "$file" "$target"  # one that differs is kept
 done
+finished=true  # before the rename: once it is done the data belongs to the app, and nothing here may remove it
 mv -- "$pending" "$state/instance.env"
-finished=true
 
 echo
 echo "The data of the app $slug is back. Now run install-cherry-seed.sh with the same answers as before:"

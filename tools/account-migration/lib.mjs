@@ -111,7 +111,8 @@ const isPrivate = space => space.type === CHAT_SPACE_TYPE || space.type === INTI
  * could not read them at the old home is refused.
  *
  * Intimate tags arrive readable by their owner only. The service that decides who else reads them belongs to
- * the old home, and the member's app shares them again as a new revision.
+ * the old home, and the member's app shares them again as a new revision. The same goes for every other Space
+ * whose policy names such a service, or is of a kind this tool does not know.
  */
 export function destinationPolicy(sourcePolicy, allowedApps, space = {}) {
   if (space.type === INTIMATE_SPACE_TYPE) {
@@ -120,7 +121,7 @@ export function destinationPolicy(sourcePolicy, allowedApps, space = {}) {
   }
   if (sourcePolicy?.$type && sourcePolicy.$type !== MEMBERSPACE) {
     if (allowedApps?.length) throw new Error(`The policy of ${space.uri ?? 'this Space'} has no app list (${sourcePolicy.$type}), so --allowed-app cannot name an app for it`)
-    return space.type === CHAT_SPACE_TYPE ? { $type: PERSONALSPACE } : { ...sourcePolicy }
+    return { $type: PERSONALSPACE }
   }
   const policy = { ...sourcePolicy }
   const had = Array.isArray(sourcePolicy?.allowedApps) ? sourcePolicy.allowedApps : []
@@ -367,7 +368,21 @@ const sourceSpace = (config, space) => config.sourceAlpha ? betaToAlpha(space.ur
 const withBetaUri = item => item && typeof item === 'object' && 'uri' in item ? { ...item, uri: alphaToBeta(item.uri) } : item
 const write = (file, data) => { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); fs.writeFileSync(file, data, { mode: 0o600 }) }
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'))
+/**
+ * A complete new export lies in `ready` until it has taken the place of the earlier one. If that was interrupted, this
+ * finishes it, so there is a complete export at every moment.
+ */
+function settleExport(config) {
+  const ready = path.join(config.exportDir, 'ready')
+  for (const name of ['repo.car', 'spaces', 'manifest.json']) {
+    if (!fs.existsSync(path.join(ready, name))) continue
+    fs.rmSync(path.join(config.exportDir, name), { recursive: true, force: true })
+    fs.renameSync(path.join(ready, name), path.join(config.exportDir, name))
+  }
+  fs.rmSync(ready, { recursive: true, force: true })
+}
 function readManifest(config) {
+  settleExport(config)
   const file = path.join(config.exportDir, 'manifest.json')
   if (!fs.existsSync(file)) throw new Error(`There is no complete export at ${config.exportDir}; run export first`)
   const manifest = readJson(file)
@@ -457,6 +472,7 @@ function describeSpace({ uri, type, info, policy }) {
   const backup = type === CHAT_SPACE_TYPE ? (info.policy.allowedApps ?? []).filter(app => !policy.allowedApps?.includes(app)) : []
   if (backup.length) lines.push(`  the backup home that reads the chats at the old home (${backup.join(', ')}) is not carried over; docs/ACCOUNT-MIGRATION.md says how to keep it or choose one again`)
   if (type === INTIMATE_SPACE_TYPE && info.policy.$type !== PERSONALSPACE) lines.push('  the intimate tags are shared again only when the app saves them at the new home')
+  else if (info.policy.managingApp) lines.push(`  who else reads it was decided by ${info.policy.managingApp}, which is not carried over; the app that made this Space has to share it again`)
   return lines.join('\n')
 }
 
@@ -478,6 +494,8 @@ async function sourceChanges(config, manifest, source) {
     if (now.rev !== item.rev) { changes.push(`${item.uri} was written to`); continue }
     const { policy } = await source.get('com.atproto.space.getSpace', { space: sourceSpace(config, item) })
     if (!samePolicy(policy, readJson(path.join(exportedSpaceDir(config, item), 'policy.json')).policy)) changes.push(`${item.uri} has another policy`)
+    // Somebody admitted since the export changes neither the revision nor the policy, so the member list is asked for again.
+    await refuseUnmovableState({ ...config, acceptStateLoss: config.acceptStateLoss || manifest.acceptStateLoss }, source, { ...item, info: { policy } })
   }
   changes.push(...unmoved(config, found, manifest.spaces, left).map(({ uri }) => `${uri} is not in the export`))
   if (!left.includes('public') && await publicRevision(config, source) !== manifest.repoRev) changes.push('the public repository was written to')
@@ -512,6 +530,14 @@ async function refuseUnmovableAlphaMembers(config, space, source) {
   if (members.length && !config.acceptStateLoss) {
     throw new Error(`${space.uri} has ${members.length} member(s) (a member list). This tool cannot move it, and the readers it admits would lose access. Re-admit them on the new home yourself and pass --accept-state-loss to continue.`)
   }
+}
+
+/** Stops at members and other writers of a Space, who cannot be moved. From a beta home it returns the archive that names them. */
+async function refuseUnmovableState(config, source, space) {
+  if (config.sourceAlpha) return refuseUnmovableAlphaMembers(config, space, source)
+  const { bytes } = await source.get('com.atproto.space.exportSpaceMeta', { space: sourceSpace(config, space) }, { raw: true })
+  await refuseUnmovableSpaceState(bytes, config, space)
+  return bytes
 }
 
 /**
@@ -567,6 +593,7 @@ function plannedPolicy(config, manifest, space) {
 export async function exportAccount(config) {
   const { log } = config
   loadState(config) // stops here already when the folder belongs to another move
+  settleExport(config)
   const source = await atSource(config)
   const { spaces, left } = await prepare(config, source)
   // Written beside an earlier export and moved into its place at the end: a failed export never damages a good one.
@@ -577,17 +604,14 @@ export async function exportAccount(config) {
     const car = await source.get('com.atproto.sync.getRepo', { did: config.did }, { raw: true, timeout: 120000 })
     write(path.join(staged.exportDir, 'repo.car'), car.bytes)
     log(`exported the public repository (${car.bytes.length} bytes)`)
-    const manifest = { did: config.did, source: config.source, repoRev, acceptAlphaContent: config.acceptAlphaContent, left, spaces: [] }
+    const manifest = { did: config.did, source: config.source, repoRev, acceptAlphaContent: config.acceptAlphaContent, acceptStateLoss: config.acceptStateLoss, left, spaces: [] }
     for (const space of spaces) manifest.spaces.push(await exportSpace(staged, source, space))
     write(path.join(staged.exportDir, 'manifest.json'), JSON.stringify(manifest, null, 1))
     checkExport(staged, manifest)
     const changes = await sourceChanges(staged, manifest, source)
     if (changes.length) throw new Error(`The account was used while it was exported (${changes.join('; ')}). Run export again.`)
-    fs.rmSync(path.join(config.exportDir, 'manifest.json'), { force: true })
-    for (const name of ['repo.car', 'spaces', 'manifest.json']) {
-      fs.rmSync(path.join(config.exportDir, name), { recursive: true, force: true })
-      fs.renameSync(path.join(staged.exportDir, name), path.join(config.exportDir, name))
-    }
+    fs.renameSync(staged.exportDir, path.join(config.exportDir, 'ready'))
+    settleExport(config)
   } finally {
     fs.rmSync(staged.exportDir, { recursive: true, force: true })
   }
@@ -599,13 +623,10 @@ async function exportSpace(config, source, space) {
   const dir = spaceDir(config, space)
   const ask = { space: sourceSpace(config, space), repo: config.did }
   log(describeSpace(space))
-  if (config.sourceAlpha) {
-    // No archive: the beta cannot import the alpha's, so the records themselves are read and written (see importSpaces).
-    await refuseUnmovableAlphaMembers(config, space, source)
-  } else {
-    const meta = await source.get('com.atproto.space.exportSpaceMeta', { space: ask.space }, { raw: true })
-    write(path.join(dir, 'meta.star'), meta.bytes)
-    await refuseUnmovableSpaceState(meta.bytes, config, space)
+  const meta = await refuseUnmovableState(config, source, space)
+  // From an alpha home no archive: the beta cannot import it, so the records themselves are read and written (see importSpaces).
+  if (!config.sourceAlpha) {
+    write(path.join(dir, 'meta.star'), meta)
     // A Space that was made but never written to has no archive.
     if (space.rev) {
       const star = await source.get('com.atproto.space.getRepo', ask, { raw: true, timeout: 120000 })
@@ -756,6 +777,8 @@ export async function switchIdentity(config) {
       if (droppedKeys.length) log(`replacing: rotation key(s) ${droppedKeys.join(', ')} are not carried over (the old home's key must go; keep another party's key such as a standby home's with --keep-rotation-key)`)
       const droppedNames = (data.alsoKnownAs ?? []).filter(name => !names.includes(name))
       const droppedServices = Object.keys(data.services ?? {}).filter(id => !(id in recommended.services))
+      // Kept for switch-back, before the update is sent. A home reinstalled at the same address is no way back.
+      if (new URL(data.services.atproto_pds.endpoint).origin !== config.dest) saveState(config, state => { state.before = Object.fromEntries(IDENTITY_FIELDS.map(name => [name, data[name]])) })
       if (droppedNames.length || droppedServices.length) log(`replacing: handle(s) ${droppedNames.join(', ') || 'none'}, service(s) ${droppedServices.join(', ') || 'none'} are not carried over`)
       return {
         ...data,
@@ -774,6 +797,39 @@ export async function switchIdentity(config) {
   }
   log(`identity now served by ${config.dest}, ${(after.alsoKnownAs ?? []).join(' ')}`)
   markDone(config, 'switch-identity', {})
+}
+
+const IDENTITY_FIELDS = ['rotationKeys', 'verificationMethods', 'alsoKnownAs', 'services']
+/**
+ * The way back while the old account still exists, for a new home that fails or turns out to be the wrong one: the
+ * identity gets exactly the entry it had before switch-identity, signed with the person's own recovery key.
+ */
+export async function switchBack(config) {
+  const { log } = config
+  const { before } = loadState(config)
+  if (!before) throw new Error(`${config.statePath} does not say what the identity was before this tool moved it, so there is nothing to go back to`)
+  const signer = await signerFromHex(need(config.recoveryKeyHex, 'ODP_MIGRATE_RECOVERY_KEY'), config.recoveryKeyType)
+  const source = await atSource(config)
+  const { verificationMethods } = await source.get('com.atproto.identity.getRecommendedDidCredentials')
+  if (verificationMethods?.atproto !== before.verificationMethods.atproto) throw new Error(`The account at ${config.source} has another signing key than the identity had before the move, so that home could not serve it. The identity was not changed.`)
+  const homeOf = async () => new URL(pdsEndpoint(await plcDocument(config.plcUrl, config.did))).origin
+  const home = await homeOf()
+  if (home !== config.source) {
+    if (home !== config.dest) throw new Error(`The identity points at ${home}, which is neither home of this move. It was not changed.`)
+    await updatePlc(config.plcUrl, config.did, signer, data => ({ ...data, ...before }))
+    if (await homeOf() !== config.source) throw new Error('The identity does not point at the old home after the update')
+  }
+  // The old account is switched off when deactivate-source has run already.
+  await source.post('com.atproto.server.activateAccount')
+  log(`the identity is served by ${config.source} again, as before the move. What was written at ${config.dest} since then stays there`)
+  try {
+    await (await atDestination(config)).post('com.atproto.server.deactivateAccount', {})
+    log(`switched the account at ${config.dest} off. Before another move to that home, its operator has to delete it`)
+  } catch (error) {
+    log(`WARNING: the account at ${config.dest} could not be switched off (${error.message}). Its operator can delete it`)
+  }
+  // The next move starts from the beginning.
+  saveState(config, state => { for (const key of Object.keys(state)) if (!['move', 'export'].includes(key)) delete state[key] })
 }
 
 /** The last moment to stop without a trace: once the identity has moved, the account is live at the new home with what the export holds. */
@@ -909,6 +965,8 @@ async function importSpace(config, manifest, dest, space) {
       if (records.size) log(`${space.uri} already holds everything the export holds`)
     } else if (fs.existsSync(path.join(dir, 'space.star'))) {
       if (theirs.length) throw new Error(`${space.uri} was used at the new home: ${theirs.length} record(s) were written or deleted there. Importing it now would replace the whole Space with the export and destroy that. Nothing was changed. ${destroys(space, config)}`)
+      // The last look before everything there is replaced: a home has no import that stops by itself when somebody wrote meanwhile.
+      if (await revisionOf(dest, space, config.did) !== held.rev) throw new Error(`${space.uri} was written to at the new home while this was running. Nothing was changed. The account must not be used until the move is done; run the same command again then.`)
       // Beta to beta: the source's own archive goes in whole, then the blobs (the destination collects a blob nothing references).
       await dest.send('com.atproto.space.importRepo', fs.readFileSync(path.join(dir, 'space.star')), STAR)
       log(`imported the private records of ${space.uri}`)

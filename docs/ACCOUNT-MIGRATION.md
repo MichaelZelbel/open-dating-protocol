@@ -33,7 +33,8 @@ account holds, and none of them is left behind silently.
 the backup and the intimate tags again, `verify`, `deactivate-source`, delete the export folder. The tool compares
 the old home with the export right before the identity moves and again before the old account is switched off. If the
 member wrote anything there in between, it stops and asks for a new export. It never imports over what the member
-wrote at the new home unless it is told to destroy exactly that (`--overwrite-destination`).
+wrote at the new home unless it is told to destroy exactly that (`--overwrite-destination`). If the new home fails, `switch-back`
+gives the identity the entry it had before the move, signed with the member's recovery key, as long as the old account exists.
 
 ## What has been proven
 
@@ -50,13 +51,15 @@ No synthetic public PLC identifiers were created.
 **What passed on the beta.** On 3 December 2026 `bash demo/migration-run.sh` passed twice in a row on each of two
 Docker hosts (a rootful daemon and a rootless one), in the isolated lab (internal network, private PLC at commit `29f1a70`,
 postgres `sha256:81e77a48...c2e`, fictional accounts, nothing left behind). That lab moved a profile Space only. On 28 December 2026
-it was extended by chats, intimate tags, a backup home and a public picture, and passed all 33 checks on one rootful Docker host. It has two moves:
+it was extended by chats, intimate tags, a backup home, a public picture and the way back, and passed all 34 checks on one rootful Docker
+host. It has two moves:
 
-- **Beta to beta** (steps 1 to 7 of the lab): a fictional member moves with the same DID, her public repository and its picture, her
+- **Beta to beta** (steps 1 to 7b of the lab): a fictional member moves with the same DID, her public repository and its picture, her
   private Spaces (each imported whole with `com.atproto.space.importRepo`), her image and her video from one home to another, and
   the lab verifies every record and blob from the destination. Two dating apps and her backup home then ask the new home for her
   Spaces, each with its own key: the apps read the profile, and none of the three gets the chats or the intimate tags. She writes,
-  changes and deletes messages at the new home, the whole move runs again, and all of that is still there. Both homes run the beta PDS image
+  changes and deletes messages at the new home, the whole move runs again, and all of that is still there. At the end `switch-back` gives
+  her identity the entry it had before, and her old home serves her again. Both homes run the beta PDS image
   `ghcr.io/bluesky-social/pds@sha256:56a265473c54e76aa69902f73a6ec6eb44d90b49a40526a725bcf69ec3e22f93` (PDS 0.4.6000).
 - **Alpha to beta** (steps 8 and 9): a second fictional member, whose backup home is named for the chats again, leaves a home that runs the Spaces alpha image
   `ghcr.io/bluesky-social/atproto@sha256:70073bb96e55cfd967af0a10fcade42f0c85c1c372c81a61ee3f32601d14a741` and moves to a beta home,

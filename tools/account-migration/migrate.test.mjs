@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { activate, alphaToBeta, betaToAlpha, blobCid, buildConfig, convertAlphaContent, createAccount, deactivateSource, destinationPolicy, exportAccount, hostDid, importSpaces, parseSpaceUri, plan, planMove, refuseAlphaAddressesInContent, rotationKeyList, runAll, samePolicy, sameRecords, spaceKey, spaceUri, switchIdentity, verify } from './lib.mjs'
+import { activate, alphaToBeta, betaToAlpha, blobCid, buildConfig, convertAlphaContent, createAccount, deactivateSource, destinationPolicy, exportAccount, hostDid, importSpaces, parseSpaceUri, plan, planMove, refuseAlphaAddressesInContent, rotationKeyList, runAll, samePolicy, sameRecords, spaceKey, spaceUri, switchBack, switchIdentity, verify } from './lib.mjs'
 import { did, PASSWORDS, startWorld } from './stand-in-home.mjs'
 
 const base = { did, source: 'https://pds.old.test', dest: 'https://pds.new.test', exportDir: '/tmp/odp-export-test' }
@@ -285,6 +285,7 @@ test('the policy of the chats and of the intimate tags at the new home', () => {
   assert.deepEqual(destinationPolicy(managed('old'), undefined, tags), { $type: 'com.atproto.personalspace.policy' })
   assert.deepEqual(destinationPolicy(shared(APPS[0]), undefined, tags), { $type: 'com.atproto.personalspace.policy' })
   assert.throws(() => destinationPolicy(managed('old'), [APPS[0]], tags), /no app can be named/)
+  assert.deepEqual(destinationPolicy(managed('old'), undefined, { uri: DIARY, type: 'com.example.fictionalSpace' }), { $type: 'com.atproto.personalspace.policy' }, 'no service of the old home goes on deciding who reads')
   assert.equal(destinationPolicy({ ...shared(), publicRead: true, allowedApps: undefined }, undefined, { type: 'com.opendatingprotocol.datingSpace' }).publicRead, false, 'a dating Space without a list is not left open to every app')
 })
 
@@ -693,6 +694,97 @@ test('a member list stops the move of a Space until its loss is accepted', async
     assert.equal(dest.account, null)
     await runAll(config({ allowedApp: APPS, sourceAlpha: alpha, acceptStateLoss: true }))
   }
+})
+
+test('somebody admitted after the export stops the switch and the deactivation, unless that loss was accepted', async t => {
+  for (const alpha of [false, true]) {
+    const { source, config, homeNow } = await river(t, { source: { alpha } })
+    const move = given => config({ allowedApp: APPS, sourceAlpha: alpha, ...given })
+    const { members } = source.spaces.get(PROFILE_SPACE)
+    await exportAccount(move())
+    await createAccount(move())
+    members.push({ did: 'did:plc:zzzzzzzzzzzzzzzzzzzzzzzz' })
+    await assert.rejects(() => switchIdentity(move()), /--accept-state-loss/)
+    assert.equal(homeNow(), source.origin)
+    members.pop()
+    await runAll(move())
+    members.push({ did: 'did:plc:zzzzzzzzzzzzzzzzzzzzzzzz' })
+    await assert.rejects(() => deactivateSource(move()), /--accept-state-loss/)
+    assert.equal(source.account.active, true)
+    // Accepted once, at the export, it is accepted for the rest of this move.
+    await exportAccount(move({ acceptStateLoss: true }))
+    await deactivateSource(move())
+    assert.equal(source.account.active, false)
+  }
+})
+
+test('a write at the new home right before the import is noticed, and stays', async t => {
+  const { dest, config } = await river(t, { chats: 3 })
+  // The first look finds the new Space empty; the write comes before the second one, right before the import.
+  let looks = 0
+  dest.beforeRequest = nsid => { if (nsid.endsWith('space.getLatestCommit') && dest.spaces.has(CHATS) && (looks += 1) === 2) dest.put(CHATS, ...message(80, 'just now')) }
+  await assert.rejects(() => runAll(config({ allowedApp: APPS })), /was written to at the new home while this was running/)
+  assert.deepEqual(Object.values(dest.values(CHATS)).map(value => value.text), ['just now'])
+  await assert.rejects(() => runAll(config({ allowedApp: APPS })), /was used at the new home: 1 record/)
+  assert.deepEqual(Object.values(dest.values(CHATS)).map(value => value.text), ['just now'])
+})
+
+test('an export that was interrupted while it took the place of an earlier one is finished by the next command', async t => {
+  for (const done of [0, 1, 2]) {
+    const { source, dest, config, exportDir } = await river(t, { chats: 3 })
+    const move = config({ allowedApp: APPS })
+    await exportAccount(move)
+    source.put(CHATS, ...message(90, 'in the newer export'))
+    const newer = `${exportDir}-newer`
+    await exportAccount({ ...move, exportDir: newer, statePath: path.join(newer, 'migration-state.json') })
+    // The machine stopped after `done` of the three parts: the rest of the newer export still lies in `ready`.
+    fs.mkdirSync(path.join(exportDir, 'ready'))
+    for (const [index, name] of ['repo.car', 'spaces', 'manifest.json'].entries()) {
+      const place = path.join(exportDir, index < done ? '' : 'ready', name)
+      fs.rmSync(place, { recursive: true, force: true })
+      fs.cpSync(path.join(newer, name), place, { recursive: true })
+    }
+    await createAccount(move)
+    assert.equal(fs.existsSync(path.join(exportDir, 'ready')), false)
+    await switchIdentity(move)
+    await activate(move)
+    await importSpaces(move)
+    assert.deepEqual(await verify(move), [])
+    assert.deepEqual(dest.values(CHATS), source.values(CHATS))
+  }
+})
+
+test('switch-back gives the identity its old entry, also after the old account was switched off or the new home is gone', async t => {
+  for (const newHome of ['fails before the import', 'gone', 'in use, and the old account is off']) {
+    const { source, dest, config, homeNow, identity } = await river(t, { chats: 3 })
+    const move = config({ allowedApp: APPS, keepRotationKey: [] })
+    identity.rotationKeys.push('did:key:zBackup')
+    const before = structuredClone(identity)
+    await assert.rejects(() => switchBack(move), /nothing to go back to/)
+    await exportAccount(move)
+    await createAccount(move)
+    await switchIdentity(move)
+    assert.notDeepEqual(identity, before)
+    if (newHome.startsWith('in use')) { await runAll(move); await deactivateSource(move); assert.equal(source.account.active, false) }
+    if (newHome === 'gone') await new Promise(resolve => { dest.server.close(resolve); dest.server.closeAllConnections() })
+    await assert.rejects(() => switchBack({ ...move, recoveryKeyHex: undefined }), /ODP_MIGRATE_RECOVERY_KEY/)
+    await switchBack(move)
+    assert.deepEqual(identity, before, 'home, keys, handle and the key of the backup home')
+    assert.deepEqual([homeNow(), source.account.active, dest.account.active], [source.origin, true, newHome === 'gone' ? dest.account.active : false])
+    await assert.rejects(() => switchBack(move), /nothing to go back to/)
+    if (newHome === 'gone') continue
+    // A later move goes through once the operator of that home has deleted the account.
+    dest.account = null
+    dest.spaces.clear()
+    dest.public.records.clear()
+    await runAll(move)
+    assert.deepEqual(dest.values(CHATS), source.values(CHATS))
+  }
+  const { config, identity } = await river(t)
+  const move = config({ allowedApp: APPS })
+  await runAll(move)
+  identity.services.atproto_pds.endpoint = 'https://third.example'
+  await assert.rejects(() => switchBack(move), /neither home of this move/)
 })
 
 test('the command line takes the documented options and prints the plan', async t => {
