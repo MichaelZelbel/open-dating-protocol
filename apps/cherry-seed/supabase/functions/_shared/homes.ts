@@ -8,6 +8,8 @@ export type Home = {
   endpoints: HomeEndpoints;
   /** the app's token at this home's standby service, when the home can keep backup copies. */
   standbyToken?: string;
+  /** Lets this server past the home's limits on sign-in (home-fetch.ts). A secret, like the token above. */
+  rateLimitKey?: string;
 };
 export type HomeConfig = {
   primary: Home;
@@ -65,9 +67,13 @@ function parseHome(value: unknown, brand: Brand): Home {
   const standbyToken = item.standbyToken;
   if (standbyToken !== undefined && (typeof standbyToken !== "string" || standbyToken.length < 16))
     throw new Error(`Home ${item.id} has an invalid standby token`);
+  const rateLimitKey = item.rateLimitKey;
+  if (rateLimitKey !== undefined && (typeof rateLimitKey !== "string" || !/^[\x21-\x7e]{32,}$/.test(rateLimitKey)))
+    throw new Error(`Home ${item.id} needs a rateLimitKey of at least 32 characters, without spaces`);
   return {
     id: item.id, name: item.name.trim(), pdsUrl, handleDomain: item.handleDomain, backup: item.backup === true,
     ...(standbyToken ? { standbyToken } : {}),
+    ...(rateLimitKey ? { rateLimitKey } : {}),
     endpoints: { id: item.id, pdsUrl, accounts, sharedSpace, appId,
       clientId: clientIdAt(accounts, appId), ...(jwk ? { appJwk: jwk } : {}) },
   };
@@ -76,8 +82,10 @@ function parseHome(value: unknown, brand: Brand): Home {
 /**
  * `ODP_HOMES` (a server secret) is JSON: `{ "primary": "<id>", "defaultBackup": "<id>" | null,
  * "homes": [{ "id", "name", "pdsUrl", "handleDomain", "backup": true|false,
- * "accountsUrl", "spaceUri", "appJwk", "standbyToken" }] }`. `standbyToken` is the app's token at the
- * home's standby service (`register-app.mjs`), needed for a home offered as a backup. The public home needs only its first five
+ * "accountsUrl", "spaceUri", "appJwk", "standbyToken", "rateLimitKey" }] }`. `standbyToken` is the app's
+ * token at the home's standby service (`register-app.mjs`), needed for a home offered as a backup.
+ * `rateLimitKey` (optional, at least 32 characters) is the key the home's operator gives this server when
+ * the home limits sign-ins; it goes with every request to that home's `pdsUrl` and nowhere else. The public home needs only its first five
  * fields (or none, when it is not listed at all); any other home must also name its account
  * service, its admission Space and the app's private key registered there.
  * Unset means today's setup: the public home is the only home and the primary, with no backup.

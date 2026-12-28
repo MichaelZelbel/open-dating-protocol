@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ userId: "member-one", operations: [] as string[], pdsUrl: undefined as string | undefined,
   /** what the server answers instead of a session: the account is the member's own */
-  own: null as { code: string; did: string } | null,
+  own: null as { code: string; did: string } | null, status: 409,
   link: null as { did: string; space_uri: string | null } | null, account: null as unknown,
   /** accounts this browser holds a permission for */
   permitted: [] as string[], restored: [] as string[], revoked: [] as string[], load: [] as unknown[] }));
@@ -26,7 +26,7 @@ vi.mock("@/lib/cherishly/client", () => ({
     functions: { invoke: async (_name: string, { body }: { body: { operation: string } }) => {
       mocks.operations.push(body.operation);
       if (mocks.own) return { data: null, error: { context: Response.json(
-        { ...mocks.own, error: "A sentence for the person" }, { status: 409 }) } };
+        { ...mocks.own, error: "A sentence for the person" }, { status: mocks.status }) } };
       const did = `did:plc:${mocks.userId}`;
       return { data: { ok: true, did, accessJwt: token, spaceUri: `at:space/${did}/com.opendatingprotocol.datingSpace/profile`,
         ...(mocks.pdsUrl ? { pdsUrl: mocks.pdsUrl } : {}) }, error: null };
@@ -71,7 +71,7 @@ describe("a dating account of the member's own", () => {
   const OWN_SPACE = `at:space/${DID}/com.opendatingprotocol.datingSpace/profile`;
   beforeEach(() => {
     forgetOpenAccount();
-    Object.assign(mocks, { userId: "member-own", operations: [], own: { code: "own_account", did: DID }, link: null,
+    Object.assign(mocks, { userId: "member-own", operations: [], own: { code: "own_account", did: DID }, status: 409, link: null,
       account: null, permitted: [DID], restored: [], revoked: [] });
   });
 
@@ -124,6 +124,21 @@ describe("a dating account of the member's own", () => {
     expect(await restoreSpace()).toBeNull();
     expect(accountShut("Try again later.")).toBe("A sentence for the person");
     forgetOpenAccount();
+    expect(accountShut("Try again later.")).toBe("Try again later.");
+  });
+
+  it("hears that the home takes no more requests for now, until the account opens again", async () => {
+    Object.assign(mocks, { own: { code: "too_many_requests" }, status: 429 });
+    expect(await restoreSpace()).toBeNull();
+    expect(accountShut("Try again later.")).toBe("A sentence for the person");
+    // the next try finds another reason, or none: the old sentence is gone
+    Object.assign(mocks, { own: { code: "unavailable" }, status: 503 });
+    expect(await restoreSpace()).toBeNull();
+    expect(accountShut("Try again later.")).toBe("Try again later.");
+    Object.assign(mocks, { own: { code: "too_many_requests" }, status: 429 });
+    await restoreSpace();
+    mocks.own = null;
+    expect(await restoreSpace()).toMatchObject({ managed: true });
     expect(accountShut("Try again later.")).toBe("Try again later.");
   });
 

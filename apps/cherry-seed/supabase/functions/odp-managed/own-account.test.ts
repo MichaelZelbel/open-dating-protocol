@@ -353,10 +353,32 @@ Deno.test(
     ];
     for (const [name, setup] of cases) {
       await inWorld({ managed: await keptByCherishly(), ...setup }, async (ask, world) => {
-        assertEquals((await ask("owner-session")).status, 503, name);
+        const status = name === "too many tries" ? 429 : 503;
+        assertEquals((await ask("owner-session")).status, status, name);
         assertEquals(world.managed?.own_password_at, null, name);
       });
     }
+  },
+);
+
+Deno.test(
+  "a home that takes no more sign-ins for now is told as that, to the member and the assistant",
+  async () => {
+    const busy = {
+      status: 429,
+      body: {
+        code: "too_many_requests",
+        error: "Too many requests right now. Try again in a few minutes.",
+      },
+    };
+    await inWorld(
+      { managed: await keptByCherishly(), signIn: () => json({ error: "RateLimitExceeded" }, 429) },
+      async (ask) => {
+        assertEquals(await ask("owner-session"), busy);
+        assertEquals(await ask("assistant-list-media", { key: "assistant-key" }), busy);
+        assertEquals(await ask("assistant-interests", { key: "assistant-key" }), busy);
+      },
+    );
   },
 );
 

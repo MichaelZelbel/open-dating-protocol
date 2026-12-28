@@ -28,6 +28,10 @@ async function mediaRequest(
     ...(signal ? { signal } : {}),
   });
   if (response.status === 404 || response.status === 401 || response.status === 403) return null;
+  if (response.status === 429) {
+    const reply = (await response.json().catch(() => null)) as { error?: unknown } | null;
+    if (typeof reply?.error === "string") throw new Error(reply.error);
+  }
   if (!response.ok) throw new Error("This gallery could not be loaded. Try again in a moment.");
   return response;
 }

@@ -76,7 +76,8 @@ async function managedSession(): Promise<ManagedSession | DatingAccount | null> 
   if (managedFlight?.userId === userId) return managedFlight.promise;
   const promise = (async () => {
     const { data, error } = await db().functions.invoke("odp-managed", { body: { operation: "owner-session" } });
-    if (error) return await ownAccountRefusal(userId, error);
+    const refusal = await ownAccountRefusal(userId, error);
+    if (error) return refusal;
     if (!data?.ok || typeof data.did !== "string" || typeof data.accessJwt !== "string" ||
       data.spaceUri !== ownProfileSpaceUri(data.did)) return null;
     // An older server answers without an address: that is the public home.

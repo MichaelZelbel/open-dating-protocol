@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { chatSpaceUri } from "../_shared/chat-copies.ts";
+import { homeFetch } from "../_shared/home-fetch.ts";
 import { HomeRefusal } from "../_shared/own-account.ts";
 import { canonicalPolicy, currentHome, ownerSpaceUri, pdsJson, setSpacePolicy, SpaceRequestError } from "../_shared/owner-spaces.ts";
 import { isStandbyClient } from "./standby.ts";
@@ -42,7 +43,7 @@ type HomeSession = { token: string; email: string; emailConfirmed: boolean };
 
 /** Another address for the account at its home; a home asks for no proof while the old one is unconfirmed. */
 export async function setHomeEmail(token: string, email: string): Promise<void> {
-  const response = await fetch(`${currentHome().pdsUrl}/xrpc/com.atproto.server.updateEmail`, {
+  const response = await homeFetch(`${currentHome().pdsUrl}/xrpc/com.atproto.server.updateEmail`, {
     method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     body: JSON.stringify({ email }), redirect: "error", signal: AbortSignal.timeout(10_000),
   });
@@ -163,7 +164,7 @@ export async function forgetHomeEmail(did: string, token: string): Promise<void>
 /** Ends this app's sign-in at the home. Its password goes with the login; what is left runs out by itself. */
 export async function endHomeSession(refresh: string): Promise<void> {
   if (!refresh) return;
-  await fetch(`${currentHome().pdsUrl}/xrpc/com.atproto.server.deleteSession`, {
+  await homeFetch(`${currentHome().pdsUrl}/xrpc/com.atproto.server.deleteSession`, {
     method: "POST", headers: { authorization: `Bearer ${refresh}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
   }).then(async (response) => {
     await response.body?.cancel();

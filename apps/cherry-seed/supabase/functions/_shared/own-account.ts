@@ -6,6 +6,7 @@
 // refused sign-in to `ownPasswordChosen`. The row is never deleted: it is marked, so no job tries the
 // password again, and the member's own browser takes over once they allow Cherishly at the home.
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { homeFetch } from "./home-fetch.ts";
 import { appName } from "./settings.ts";
 
 /** A home refused a request. `code` is the home's own word for it ("" when it gave none). */
@@ -98,7 +99,7 @@ export async function ownPasswordChosen(
   refusal: unknown,
 ): Promise<boolean> {
   if (!passwordRefused(refusal)) return false;
-  const response = await fetch(
+  const response = await homeFetch(
     `${pdsUrl}/xrpc/com.atproto.sync.getRepoStatus?${new URLSearchParams({ did: managed.did })}`,
     { redirect: "error", signal: AbortSignal.timeout(8000) },
   ).catch(() => null);

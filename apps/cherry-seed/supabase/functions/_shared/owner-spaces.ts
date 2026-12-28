@@ -2,6 +2,7 @@ import { isValidDid, isValidRecordKey } from "@atproto/syntax";
 import { P256Keypair } from "@atproto/crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { BRAND, type Brand } from "./brand-defaults.ts";
+import { homeFetch } from "./home-fetch.ts";
 import { appId, appJwkSecret } from "./settings.ts";
 
 /**
@@ -151,7 +152,7 @@ export function selectApps(mode: unknown, appIds: unknown, apps: App[]): { shari
 export async function pdsJson(path: string, token: string, params: Record<string,string>, body?: unknown): Promise<Value> {
   const query = new URLSearchParams(params);
   const url = `${currentHome().pdsUrl}/xrpc/${path}${query.size ? `?${query}` : ""}`;
-  const response = await fetch(url, {
+  const response = await homeFetch(url, {
     method: body === undefined ? "GET" : "POST",
     headers: { ...(body === undefined ? {} : { "content-type": "application/json" }),
       authorization: `Bearer ${token}` },
@@ -233,7 +234,7 @@ export async function ownerSpaceGrant(did: string, host = currentHome().pdsUrl, 
   const proof = identity ?? appIdentity();
   const keypair = await P256Keypair.create();
   const space = ownerSpaceUri(did);
-  const response = await fetch(`${host}/xrpc/com.atproto.space.authorizeSpaceSync`, {
+  const response = await homeFetch(`${host}/xrpc/com.atproto.space.authorizeSpaceSync`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ space, credentialKey: keypair.did(),
       clientAttestation: await signAttestation(did, proof.jwk, Date.now(), proof.clientId) }),

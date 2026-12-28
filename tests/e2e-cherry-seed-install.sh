@@ -62,6 +62,16 @@ python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["access_token"]
 echo 'PASS the member signed up and signed in'
 INNER
 
+echo '==> the app holds the key that lifts its home'"'"'s sign-in limits'
+docker exec -i "$tag" bash -s <<'INNER'
+set -Eeuo pipefail
+grep -qx 'PDS_RATE_LIMITS_ENABLED=true' /etc/open-dating-protocol/pds.env
+key="$(sed -n 's/^PDS_RATE_LIMIT_BYPASS_KEY=//p' /etc/open-dating-protocol/pds.env)"
+[[ ${#key} -ge 32 ]] && grep '^CS_HOMES=' /var/lib/cherry-seed/anna-s-e2e/instance.env | grep -qF "\"rateLimitKey\":\"$key\"" \
+  || { echo 'FAIL the app has no key, so its home would refuse a busy member after 30 actions in five minutes' >&2; exit 1; }
+echo 'PASS the app has the key of its home'
+INNER
+
 echo '==> the nightly snapshot exists and its timers are on'
 docker exec -i "$tag" bash -s <<'INNER'
 set -Eeuo pipefail

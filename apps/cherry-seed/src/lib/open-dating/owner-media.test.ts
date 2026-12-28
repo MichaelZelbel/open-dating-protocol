@@ -39,4 +39,13 @@ describe("readOwnerGallery", () => {
       videos: [{ index: 0, alt: "V", state: "shown" }],
     });
   });
+
+  it("says it when a home takes no more requests for now", async () => {
+    const busy = "Too many requests right now. Try again in a few minutes.";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ code: "too_many_requests", error: busy }, { status: 429 })),
+    );
+    await expect(readOwnerGallery("hh_a")).rejects.toThrow(busy);
+  });
 });

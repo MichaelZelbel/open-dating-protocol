@@ -11,6 +11,7 @@ import { matchesListingTarget,
 import { LINK_COLUMNS, migrateManagedLink, moveExistingOwner, ownRecord, removeOwnedProfileSource, type OwnerLink } from "./migrate-owner.ts";
 import { homeById, homeConfig, type Home, type HomeConfig } from "../_shared/homes.ts";
 import { appName, webhookToken } from "../_shared/settings.ts";
+import { HomeBusy, homeFetch } from "../_shared/home-fetch.ts";
 import { HomeRefusal, leaveOwnAccount, OwnAccount, ownAccountOf, ownPasswordChosen } from "../_shared/own-account.ts";
 import {
   backupStatus, dropSealedIntimate, enrollBackup, finishTakeover, sealIntimate, takenOver, withdrawBackup,
@@ -93,7 +94,7 @@ async function decrypt(sealed: string): Promise<Secret> {
 }
 
 async function xrpc(path: string, body: unknown, token?: string): Promise<Record<string, unknown>> {
-  const response = await fetch(`${currentHome().pdsUrl}/xrpc/${path}`, {
+  const response = await homeFetch(`${currentHome().pdsUrl}/xrpc/${path}`, {
     method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(10000),
   });
@@ -160,7 +161,7 @@ async function sharedDelegation(accessJwt: string): Promise<string> {
 }
 
 async function createAccount(account: Record<string, unknown>): Promise<void> {
-  const response = await fetch(`${currentHome().pdsUrl}/xrpc/com.atproto.server.createAccount`, {
+  const response = await homeFetch(`${currentHome().pdsUrl}/xrpc/com.atproto.server.createAccount`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(account),
     redirect: "error", signal: AbortSignal.timeout(10000),
   });
@@ -560,7 +561,7 @@ function intimateResponseError(error: unknown, answer: (status: number, value: u
   if (error instanceof OwnAccount)
     return answer(asking ? 200 : 409, { ...(asking ? { ok: false } : {}), code: error.code, error: INTIMATE_OF_OWN_ACCOUNT });
   if (error instanceof NotYet) return answer(409, { code: error.code, error: error.message });
-  if (error instanceof IntimateRequestError) return answer(error.status, { code: error.code, error: error.message });
+  if (error instanceof IntimateRequestError || error instanceof HomeBusy) return answer(error.status, { code: error.code, error: error.message });
   if (error instanceof HomeChanged) return answer(409, { code: "home_changed", error: "Your profile moved to another home. Try again." });
   if (error instanceof ManagedIdentityBusy || error instanceof AccountBusy)
     return answer(409, { code: "try_again", error: "Your Space is being prepared. Try again in a moment." });
@@ -906,7 +907,7 @@ async function editInterests(admin: SupabaseClient,
   if (!(await getSpacePolicy(plan.did, session.accessJwt)).allowedApps.includes(currentHome().clientId))
     return answer(403, { code: "portable_edit_required", error: `This profile's Space does not allow ${appName()}.` });
   const read = async () => {
-    const response = await fetch(`${currentHome().pdsUrl}/xrpc/com.atproto.space.getRecord?${new URLSearchParams(record)}`, {
+    const response = await homeFetch(`${currentHome().pdsUrl}/xrpc/com.atproto.space.getRecord?${new URLSearchParams(record)}`, {
       headers: { authorization: `Bearer ${session.accessJwt}` },
       redirect: "error", signal: AbortSignal.timeout(10000),
     });
@@ -1058,7 +1059,7 @@ async function uploadBlob(
   token: string,
   media: { mime: string; bytes: Uint8Array },
 ): Promise<Value> {
-  const response = await fetch(`${currentHome().pdsUrl}/xrpc/com.atproto.repo.uploadBlob`, {
+  const response = await homeFetch(`${currentHome().pdsUrl}/xrpc/com.atproto.repo.uploadBlob`, {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": media.mime },
     body: new Blob([media.bytes as BlobPart], { type: media.mime }),
@@ -1529,7 +1530,7 @@ async function profileDownload(admin: SupabaseClient, userId: string): Promise<R
           repo: session.did,
           cid,
         });
-        const response = await fetch(
+        const response = await homeFetch(
           `${currentHome().pdsUrl}/xrpc/com.atproto.space.getBlob?${query}`,
           {
             headers: { authorization: `Bearer ${session.token}` },
@@ -1651,7 +1652,8 @@ async function runAssistantOperation(
     return answer(200, result);
   } catch (caught) {
     const error = caught instanceof OwnAccount
-      ? new AssistantRefusal(409, caught.code, caught.forAssistant) : caught;
+      ? new AssistantRefusal(409, caught.code, caught.forAssistant)
+      : caught instanceof HomeBusy ? new AssistantRefusal(caught.status, caught.code, caught.message) : caught;
     const refusal = error instanceof AssistantRefusal;
     await finishAssistantAudit(admin, actor, operation, refusal ? "refused" : "failed");
     if (refusal) return answer(error.status, { code: error.code, error: error.message });
@@ -1894,6 +1896,7 @@ async function handleOnce(request: Request): Promise<Response> {
     if (error instanceof OwnAccount) return answer(409, error.reply);
     if (error instanceof NotYet) return answer(409, { code: error.code, error: error.message });
     if (error instanceof AddressTaken) return answer(409, { code: "address_taken", error: error.message });
+    if (error instanceof HomeBusy) return answer(error.status, { code: error.code, error: error.message });
     if (error instanceof HomeChanged) return answer(409, { code: "home_changed", error: "Your profile moved to another home. Try again." });
     if (error instanceof ManagedIdentityBusy || error instanceof AccountBusy) return answer(409, { code: "try_again", error: "Your profile is being prepared. Try again." });
     console.error("Managed profile session failed", error);

@@ -49,6 +49,7 @@ import {
   withHome,
   type ProfileReadIdentity,
 } from "../_shared/owner-spaces.ts";
+import { HomeBusy, homeFetch } from "../_shared/home-fetch.ts";
 import { homeById, homeConfig } from "../_shared/homes.ts";
 import {
   accountHomes,
@@ -149,7 +150,7 @@ async function requireAtRecord(
   });
   const base = safeRemoteBase(repoHost);
   await assertPublicDns(base.hostname);
-  const response = await fetch(`${base.origin}/xrpc/com.atproto.space.listRecords?${q}`, {
+  const response = await homeFetch(`${base.origin}/xrpc/com.atproto.space.listRecords?${q}`, {
     headers,
     redirect: "error",
     signal: AbortSignal.timeout(8000),
@@ -573,7 +574,7 @@ async function syncLinks(
       audience: authority as Parameters<typeof createSpaceSigHeaders>[0]["audience"],
       keypair,
     });
-    const response = await fetch(
+    const response = await homeFetch(
       `${sharedSpaceHome().pdsUrl}/xrpc/com.atproto.space.listWriters?${q}`,
       {
         headers,
@@ -1109,7 +1110,7 @@ async function openSampleBlob(
   const base = safeRemoteBase(host);
   await assertPublicDns(base.hostname);
   const q = new URLSearchParams({ space: grant.space, repo: did, cid });
-  const response = await fetch(`${base.origin}/xrpc/com.atproto.space.getBlob?${q}`, {
+  const response = await homeFetch(`${base.origin}/xrpc/com.atproto.space.getBlob?${q}`, {
     headers,
     redirect: "error",
     signal: AbortSignal.timeout(15000),
@@ -1370,7 +1371,7 @@ async function bindOwnedProfile(
     if (did && did !== proven) return answer(403, { error: "AT account could not be verified" });
     did = proven;
     const keypair = await P256Keypair.create();
-    const response = await fetch(
+    const response = await homeFetch(
       `${sharedSpaceHome().pdsUrl}/xrpc/com.atproto.space.authorizeSpaceSync`,
       {
         method: "POST",
@@ -1911,7 +1912,7 @@ async function handleRequest(request: Request): Promise<Response> {
       if (allowed !== true) return answer(200, { ok: true, updated: 0, failed: 0, skipped: true });
       const result = await withMemberSyncLease(admin, async () => {
         const keypair = await P256Keypair.create();
-        const grantResponse = await fetch(
+        const grantResponse = await homeFetch(
           `${sharedSpaceHome().pdsUrl}/xrpc/com.atproto.space.authorizeSpaceSync`,
           {
             method: "POST",
@@ -1949,7 +1950,7 @@ async function handleRequest(request: Request): Promise<Response> {
     )
       return answer(403, { error: NOT_OWNER });
     const keypair = await P256Keypair.create();
-    const grantResponse = await fetch(
+    const grantResponse = await homeFetch(
       `${sharedSpaceHome().pdsUrl}/xrpc/com.atproto.space.authorizeSpaceSync`,
       {
         method: "POST",
@@ -2059,6 +2060,7 @@ async function handleRequest(request: Request): Promise<Response> {
     );
     return answer(200, { ok: true, did });
   } catch (error) {
+    if (error instanceof HomeBusy) return answer(error.status, { code: error.code, error: error.message });
     console.error(error);
     return answer(503, { error: "Could not link the AT account. Try again." });
   }

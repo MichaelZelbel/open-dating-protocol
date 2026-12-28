@@ -1,5 +1,6 @@
 import { P256Keypair } from "@atproto/crypto";
 import { createSpaceSigHeaders } from "@atproto/space";
+import { homeFetch } from "../_shared/home-fetch.ts";
 import {
   appIdentity, currentHome, ownAppId, ownerSpaceUri, pdsJson, signAttestation, SpaceRequestError, withHome,
   type HomeEndpoints, type Value,
@@ -162,7 +163,7 @@ export async function readMatchedIntimateTags(did: string, space: string, expect
     signAttestation(did, identity.jwk, Date.now(), identity.clientId),
   ]);
   if (typeof delegation.token !== "string" || !delegation.token) throw new Error("Intimate reader delegation was not issued");
-  const auth = await fetch(`${ownerHome.pdsUrl}/xrpc/com.atproto.space.authorizeSpaceSync`, {
+  const auth = await homeFetch(`${ownerHome.pdsUrl}/xrpc/com.atproto.space.authorizeSpaceSync`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ space, credentialKey: keypair.did(), delegationToken: delegation.token, clientAttestation }),
     redirect: "error", signal: AbortSignal.timeout(8000),
@@ -176,7 +177,7 @@ export async function readMatchedIntimateTags(did: string, space: string, expect
     audience: did as Parameters<typeof createSpaceSigHeaders>[0]["audience"], keypair,
   });
   const { rkey, ...collection } = args;
-  const response = await fetch(`${ownerHome.pdsUrl}/xrpc/com.atproto.space.listRecords?${new URLSearchParams({ ...collection, limit: "2" })}`, {
+  const response = await homeFetch(`${ownerHome.pdsUrl}/xrpc/com.atproto.space.listRecords?${new URLSearchParams({ ...collection, limit: "2" })}`, {
     headers, redirect: "error", signal: AbortSignal.timeout(8000),
   });
   if (response.status === 401 || response.status === 403 || response.status === 404) return null;
