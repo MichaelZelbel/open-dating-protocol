@@ -2,12 +2,12 @@ import { createPrivateKey, sign } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { HttpError, appIdPattern, checkMemberEmail, didPattern, assertPublicHttps, jfetch, primaryStatus, stable, wrapSecret } from './common.mjs'
+import { HttpError, appIdPattern, checkMemberEmail, didPattern, assertPublicHttps, copyState, jfetch, primaryStatus, stable, wrapSecret } from './common.mjs'
 import { loadConfig } from './config.mjs'
 import { handleOf, newRotationKey, pdsEndpoint, plcData, plcDocument } from './plc.mjs'
 import { checkDeliveryKey } from './seal.mjs'
 import { chatSpace, clientMetadata, clientMetadataUrl, openReader, ownerSpace } from './space-read.mjs'
-import { currentCopyPath, destroyCopy, openStore, readAllSealed, readCopy, removeChats, sealedNames, writeSealedFile } from './store.mjs'
+import { chatsWaiting, currentCopyPath, destroyCopy, openStore, readAllSealed, readCopy, removeChats, sealedNames, writeSealedFile } from './store.mjs'
 import { startPolling, syncEnrollment, withLock } from './sync.mjs'
 
 const PENDING_TTL_MS = 24 * 3600 * 1000
@@ -43,7 +43,7 @@ export function createService(config = loadConfig()) {
       did: e.did, status: e.status, standbyPds: config.publicPds, standbyClientId: clientId,
       rotationKey: e.rotation_did, keyInPlc: await keyInPlc(e),
       enrolledAt: e.activated_at, lastSyncedAt: e.last_synced_at, lastCheckedAt: e.last_checked_at, spaceRev: e.last_rev,
-      copy: { records: e.record_count, blobs: e.blob_count, bytes: e.byte_count, digest: e.digest, collections: manifestOf()?.records?.map(r => `${r.collection}/${r.rkey}`) },
+      copy: { records: e.record_count, blobs: e.blob_count, bytes: e.byte_count, digest: e.digest, collections: manifestOf()?.records?.map(r => `${r.collection}/${r.rkey}`), state: copyState(e), confirmedAt: e.last_ok_at },
       // The member's email is never in a status answer, only whether the takeover will use one. `chat.state`: `ok` the
       // chat Space is copied completely, `none` no chat Space this backup can read, `failed` the last attempt failed
       // (`records` and `digest` then still describe the last complete copy), `null` not tried yet.
@@ -230,6 +230,10 @@ export function createService(config = loadConfig()) {
     if (action === 'takeover' && name === 'ack' && req.method === 'POST') {
       if (e.status !== 'taken-over') throw new HttpError(409, 'No completed takeover for this identity', 'NotTakenOver')
       return [200, await withLock(did, async () => {
+        // An app that does not know `giveUpChats` sends nothing and is refused: the copy here is the last one.
+        if (body?.giveUpChats !== true && chatsWaiting(store.get(did) ?? e, store.dir(did))) {
+          throw new HttpError(409, 'The chats have not been restored yet, so this copy is the only one left. The operator can still restore them. Send {"giveUpChats": true} to delete them for good.', 'ChatsNotRestored')
+        }
         const deleted = destroyCopy(store.dir(did))
         store.remove(did)
         store.recordRemoval(did)

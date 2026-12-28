@@ -264,11 +264,12 @@ async function fakeNewHome({ dropOne = false } = {}) {
     const method = url.pathname.replace('/xrpc/com.atproto.space.', '')
     if (method === 'createSpace') {
       const body = await bodyOf(req)
-      if (state.created.length) return json(res, 409, { error: 'AlreadyExists' })
+      if (state.created.length) return json(res, 400, { error: 'SpaceAlreadyExists', message: 'Space already exists' })
       state.created.push(body)
       return json(res, 200, { space: 'x' })
     }
-    if (method === 'getSpace') return json(res, 200, { policy: state.created[0].policy })
+    // The real home fills in the defaults of a policy when it stores one.
+    if (method === 'getSpace') return json(res, 200, { policy: { ...state.created[0].policy, publishPolicy: false, publishMembers: false } })
     if (method === 'putRecord') {
       const body = await bodyOf(req)
       state.puts += 1

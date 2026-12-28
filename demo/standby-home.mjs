@@ -181,6 +181,9 @@ async function listen(server, port, host) {
 // After home A is destroyed its name answers at once, like a refused connection. Without
 // this the lab's four-thread DNS pool fills with lookups of the vanished container name.
 const deadHosts = new Set()
+// A power cut on the standby's machine: the moment `method` has succeeded on a home's own PDS, `kill` ends the
+// operator command, which therefore never hears that it worked. See `operatorCut`.
+let powerCut = null
 async function forward(request, response, target, port) {
   // A destroyed home does not answer: the connection is dropped, as a real refused or reset connection is. An HTTP
   // answer (a 502 from this proxy) would read as "something is running there" to the standby's outage check.
@@ -199,6 +202,11 @@ async function forward(request, response, target, port) {
       method: request.method, headers, body, redirect: 'manual',
       signal: AbortSignal.timeout(20_000),
     })
+    if (powerCut && upstream.ok && target === powerCut.upstream && request.url === `/xrpc/${powerCut.method}`) {
+      powerCut.kill()
+      powerCut = null
+      return void request.socket.destroy()
+    }
     const outputHeaders = new Headers(upstream.headers)
     for (const name of ['connection', 'transfer-encoding', 'content-length', 'content-encoding'])
       outputHeaders.delete(name)
@@ -361,11 +369,18 @@ async function startStandby(home) {
 // Async on purpose: the lab's own proxy runs in this process and the command needs it.
 const operator = (home, ...args) => new Promise(resolve => {
   const child = spawn('node', [path.join(standbySource, 'takeover-cli.mjs'), ...args], { env: standbyEnv(home, { admin: true }) })
+  if (powerCut) powerCut.kill = () => child.kill('SIGKILL')
   let stdout = '', stderr = ''
   child.stdout.on('data', chunk => { stdout += chunk })
   child.stderr.on('data', chunk => { stderr += chunk })
-  child.on('close', status => resolve({ status, stdout, stderr }))
+  child.on('close', (status, signal) => resolve({ status, signal, stdout, stderr }))
 })
+async function operatorCut(home, method, ...args) {
+  powerCut = { upstream: home.upstream, method }
+  const result = await operator(home, ...args)
+  assert.equal(result.signal, 'SIGKILL', `the command was not cut off after ${method}: ${result.stderr}`)
+  return result
+}
 const copyDir = (home, did) => path.join(home.standbyData, 'copies', createHash('sha256').update(did).digest('hex').slice(0, 32))
 
 async function admissionRequest(member, route, body) {
@@ -709,16 +724,46 @@ try {
   assert.equal(plan.status, 0, plan.stderr)
   console.log(plan.stdout.trim())
   fs.writeFileSync(path.join(copyDir(homeB, river.did), 'space.star'), staleArchive)
+  // The power goes off three times, each time right after home B has done something and before the command knows it:
+  // once when the account is made, and once after each of the two Spaces. Her sharing list changes in between, so the
+  // profile Space of the second run has a policy that is no longer the right one.
+  const listed = async home => (await operator(home, 'list')).stdout.trim()
+  await sdk.setSharedApps(homeB.svc, river.did, [cherishly.id, cityWalks.id])
+  await operatorCut(homeB, 'com.atproto.server.createAccount', 'run', river.did)
+  assert.match(await listed(homeB), new RegExp(`^${river.did} status=takeover-running .* step=temp-key( |$)`))
+  await operatorCut(homeB, 'com.atproto.space.createSpace', 'run', river.did)
+  assert.match(await listed(homeB), new RegExp(`^${river.did} status=takeover-running .* step=activated( |$)`))
+  await sdk.setSharedApps(homeB.svc, river.did, apps.map(app => app.id))
+  const profileRun = await operatorCut(homeB, 'com.atproto.space.createSpace', 'run', river.did)
+  assert.match(profileRun.stdout, /another policy; setting the intended one first/)
+  assert.match(profileRun.stdout, /^Space archive imported$/m)
+  assert.match(profileRun.stdout, /fictionalnote\/extra is not in the standby copy; removing it/)
+  assert.match(await listed(homeB), new RegExp(`^${river.did} status=takeover-running .* step=restored( |$)`))
+  pass('the takeover for River was killed right after home B had made her account, her profile Space and her chat Space, and went on each time with the next run; the Space of the earlier run got the changed sharing list before any record went in')
   const took = await operator(homeB, 'run', river.did)
   console.log(took.stdout.trim().split('\n').slice(0, 6).join('\n'))
   assert.equal(took.status, 0, took.stderr)
-  assert.match(took.stdout, /Space archive imported/)
+  assert.match(took.stdout, /^Chat Space archive imported$/m)
   assert.match(took.stdout, /"imported": true/)
   assert.match(took.stdout, /"removed": 1/)
   assert.match(took.stdout, /"chats": \{\s*"restored": true,\s*"records": 232,\s*"imported": true/)
   assert.match(took.stdout, /"memberEmail": "used"/)
   assert(!took.stdout.includes('river-a@example.test') && !took.stdout.includes('Fictional chat line'), 'the operator output names neither the email nor chat text')
-  assert.match(took.stdout, /fictionalnote\/extra is not in the standby copy; removing it/)
+  // Ash's takeover stops right after her account was made, and is undone. Then it starts again from nothing.
+  const signingKey = async did => (await json(`http://plc:3000/${did}/data`)).data.verificationMethods.atproto
+  const adminOf = home => ({ authorization: `Basic ${Buffer.from(`admin:${home.admin}`).toString('base64')}` })
+  const ashSigningKey = await signingKey(ash.did)
+  await operatorCut(homeC, 'com.atproto.server.createAccount', 'run', ash.did)
+  assert.notEqual(await signingKey(ash.did), ashSigningKey)
+  assert.equal((await rpc(homeC, 'com.atproto.admin.getAccountInfo', { headers: adminOf(homeC) }, { did: ash.did })).did, ash.did)
+  const aborted = await operator(homeC, 'abort', ash.did)
+  assert.equal(aborted.status, 0, aborted.stderr)
+  const undone = JSON.parse(aborted.stdout)
+  assert.deepEqual([undone.aborted, undone.signingKeyRestored, undone.account], [true, true, 'deleted'])
+  assert.equal(await signingKey(ash.did), ashSigningKey)
+  await assert.rejects(() => rpc(homeC, 'com.atproto.admin.getAccountInfo', { headers: adminOf(homeC) }, { did: ash.did }), /NotFound/)
+  assert.equal((await enrollmentStatus(homeC.svc, ash.did)).status, 'active')
+  pass('an unfinished takeover for Ash on home C was undone: her identity has its old signing key again, the half-made account is gone, and the enrolment is active')
   // Ash's standby has no archive (as if the host had refused to give one): her takeover must still restore every record.
   fs.rmSync(path.join(copyDir(homeC, ash.did), 'space.star'), { force: true })
   const planAsh = await operator(homeC, 'run', ash.did)

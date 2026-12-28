@@ -57,7 +57,10 @@ export async function fetchTakeover(svc, did, deliveryPrivateJwk, sealedOpenKeys
   }
   return { ...result, sealedCredentials: undefined, credentials, sealed }
 }
-export const acknowledgeTakeover = (svc, did) => standbyCall(svc, 'POST', `/enrollments/${did}/takeover/ack`, {})
+// The standby then deletes its copy. While the operator has skipped the chats (`chats.skipped` in the takeover) it
+// refuses with ChatsNotRestored, because its copy is the last one. `giveUpChats` deletes them for good.
+export const acknowledgeTakeover = (svc, did, { giveUpChats = false } = {}) =>
+  standbyCall(svc, 'POST', `/enrollments/${did}/takeover/ack`, giveUpChats ? { giveUpChats: true } : {})
 
 // Check the deletion receipt. `standbyClientId` is the client ID the app already trusts for
 // this standby (from `begin` or `/config`), never a value taken from the receipt itself;

@@ -20,6 +20,8 @@ export function loadConfig(env = process.env, { admin = false } = {}) {
     accountsOrigin: need('ODP_STANDBY_ACCOUNTS_ORIGIN'),
     plcUrl: env.ODP_STANDBY_PLC_URL || 'https://plc.directory',
     adminPassword: admin ? need('PDS_ADMIN_PASSWORD') : undefined,
+    // Optional: lets a takeover write to this home's own PDS without the PDS's rate limits. Sent to no other host.
+    pdsRateLimitBypassKey: (admin && env.ODP_PDS_RATE_LIMIT_BYPASS_KEY) || undefined,
     homeName: env.ODP_HOME_NAME || 'Open Dating Protocol home',
     keySecret: env.ODP_STANDBY_KEY_SECRET || '',
     pollSeconds: Number(env.ODP_STANDBY_POLL_SECONDS || 60),
@@ -36,6 +38,8 @@ export function loadConfig(env = process.env, { admin = false } = {}) {
   for (const [name, value] of [['ODP_STANDBY_MIN_PRIMARY_DOWN_MINUTES', config.minPrimaryDownMinutes], ['ODP_STANDBY_MAX_COPY_GAP_MINUTES', config.maxCopyGapMinutes], ['ODP_STANDBY_PROBE_GAP_SECONDS', config.probeGapSeconds]]) {
     if (!Number.isFinite(value) || value < 0) throw new Error(`${name} must be a number, 0 or more`)
   }
+  // Checked here because a header with such a value fails later with an error that repeats it.
+  if (config.pdsRateLimitBypassKey && !/^[\x21-\x7e]+$/.test(config.pdsRateLimitBypassKey)) throw new Error('ODP_PDS_RATE_LIMIT_BYPASS_KEY has a space or a character that a header cannot carry')
   if (config.keySecret.length < 16) throw new Error('Set ODP_STANDBY_KEY_SECRET to a random value of at least 16 characters; it wraps the standby keys on disk')
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(config.pds)) throw new Error('The PDS admin endpoint must be loopback')
   if (new URL(config.accountsOrigin).protocol !== 'https:') throw new Error('ODP_STANDBY_ACCOUNTS_ORIGIN must be https')

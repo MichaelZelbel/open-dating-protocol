@@ -44,3 +44,13 @@ test('only the service creates the attestation key and both service starts use t
   assert.equal(typeof first.privateJwk.d, 'string')
   assert.deepEqual(loadConfig(env).attestationKey, first)
 })
+
+test('the rate limit key of the own PDS is optional, only for the operator command, and never repeated in an error', t => {
+  const { env } = configFixture(t)
+  assert.equal(loadConfig(env, { admin: true }).pdsRateLimitBypassKey, undefined)
+  assert.equal(loadConfig({ ...env, ODP_PDS_RATE_LIMIT_BYPASS_KEY: '' }, { admin: true }).pdsRateLimitBypassKey, undefined)
+  const withKey = { ...env, ODP_PDS_RATE_LIMIT_BYPASS_KEY: 'example-key' }
+  assert.equal(loadConfig(withKey, { admin: true }).pdsRateLimitBypassKey, 'example-key')
+  assert.equal(loadConfig(withKey).pdsRateLimitBypassKey, undefined)
+  assert.throws(() => loadConfig({ ...env, ODP_PDS_RATE_LIMIT_BYPASS_KEY: 'two words' }, { admin: true }), error => /ODP_PDS_RATE_LIMIT_BYPASS_KEY/.test(error.message) && !error.message.includes('two words'))
+})
