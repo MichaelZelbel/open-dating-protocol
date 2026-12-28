@@ -178,6 +178,13 @@ if systemctl cat godspeed-https.service >/dev/null 2>&1; then
   # The same command the drop-in runs, so what is validated is what a restart serves.
   python3 "$PDS/integrations/godspeed-caddy-ask.py"
   "$caddy_bin" validate --config "$caddy_file" --adapter caddyfile >/dev/null
+  # The operator installed the drop-in by hand, so refresh it under the name it has here.
+  for drop_in in /etc/systemd/system/godspeed-https.service.d/*.conf; do
+    if grep -qsF godspeed-caddy-ask.py "$drop_in"; then
+      install -m 0644 "$SOURCE/deploy/self-host/integrations/godspeed-https-odp.conf" "$drop_in"
+    fi
+  done
+  systemctl daemon-reload
   systemctl restart godspeed-https.service
 fi
 curl --silent --show-error --fail http://127.0.0.1:31342/health >/dev/null
