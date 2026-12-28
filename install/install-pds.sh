@@ -66,7 +66,7 @@ check_platform() {
 
 download_verified() {
   local checksum="$1" name="$2"
-  curl --disable --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --location --silent --show-error \
+  curl --disable --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --location --silent --show-error --retry 5 --retry-connrefused --connect-timeout 20 \
     --max-time 60 "$UPSTREAM_URL/$name" --output "$download/$name"
   if ! printf '%s  %s\n' "$checksum" "$download/$name" | sha256sum --check --status; then
     printf 'The upstream checksum for %s does not match. Nothing was run.\n' "$name" >&2
