@@ -5,6 +5,8 @@ source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 self_host="$source_dir/deploy/self-host"
 # shellcheck source=deploy/self-host/read-secret-file.sh
 source "$self_host/read-secret-file.sh"
+# shellcheck source=deploy/self-host/pds-rate-limits.sh
+source "$self_host/pds-rate-limits.sh"
 cherry="$source_dir/deploy/cherry-seed"
 home_config=/etc/open-dating-protocol
 home_data=/var/lib/open-dating-protocol
@@ -578,7 +580,7 @@ if $dry_run; then
 else
   space_uri="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["spaceUri"])' "$home_config/space.json")"
   # The app signs in for its members from this server, so it needs the key that lifts the home's sign-in limits.
-  rate_limit_key="$(sed -n 's/^PDS_RATE_LIMIT_BYPASS_KEY=//p' "$home_config/pds.env")"
+  rate_limit_key="$(pds_rate_limit_key "$home_config/pds.env")"
   ODP_SMTP_URL="$CHERRY_SEED_SMTP_URL" ODP_HOME_RATE_LIMIT_KEY="$rate_limit_key" \
     "${lib[@]}" production "$state" "${production_args[@]}" "${home_settings_args[@]}" --space-uri "$space_uri"
 fi

@@ -229,7 +229,12 @@ async function activateInHome(admin: SupabaseClient, user: ManagedUser, bearer: 
   let session: Record<string, unknown> | null = null;
   if (!managed.did) {
     // Prove possession when account creation succeeded before the database update completed.
-    session = await xrpc("com.atproto.server.createSession", { identifier: managed.did ?? managed.handle, password: credentials.password }).catch(() => null);
+    session = await xrpc("com.atproto.server.createSession", { identifier: managed.did ?? managed.handle, password: credentials.password })
+      .catch((error: unknown) => {
+        // A busy home says nothing about the account: the next attempt finds it.
+        if (error instanceof HomeBusy) throw error;
+        return null;
+      });
     if (!session) {
       const invite = await accountRequest("/v1/invites", bearer, {});
       if (invite.pdsUrl !== home.pdsUrl || typeof invite.inviteCode !== "string") throw new Error("Unexpected account host");

@@ -287,6 +287,22 @@ Deno.test("an account connected while the first one was being made wins", async 
   });
 });
 
+Deno.test("a busy home is not taken for a home without the account", async () => {
+  // the account was made there, and the answer was lost before its DID was saved
+  const managed = { ...(await keptByCherishly()), did: null, handle: `c-${ID.replaceAll("-", "").slice(0, 16)}.${HOME}` };
+  const signIn = () => json({ error: "RateLimitExceeded" }, 429);
+  await inWorld({ managed, signIn }, async (ask, world) => {
+    assertEquals(await ask("owner-session"), {
+      status: 429,
+      body: {
+        code: "too_many_requests",
+        error: "Too many requests right now. Try again in a few minutes.",
+      },
+    });
+    assertEquals(world.seen, ["createSession"], "no invite is asked for and no second account made");
+  });
+});
+
 const refusedPassword = () =>
   json({ error: "AuthenticationRequired", message: "Invalid identifier or password" }, 401);
 

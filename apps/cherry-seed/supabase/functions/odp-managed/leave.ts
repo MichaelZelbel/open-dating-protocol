@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { chatSpaceUri } from "../_shared/chat-copies.ts";
-import { homeFetch } from "../_shared/home-fetch.ts";
+import { HomeBusy, homeFetch } from "../_shared/home-fetch.ts";
 import { HomeRefusal } from "../_shared/own-account.ts";
 import { canonicalPolicy, currentHome, ownerSpaceUri, pdsJson, setSpacePolicy, SpaceRequestError } from "../_shared/owner-spaces.ts";
 import { isStandbyClient } from "./standby.ts";
@@ -152,13 +152,16 @@ export async function passOnHomeEmail(did: string, token: string, email: string)
   }
 }
 
+/** What the log says about a home that did not do what it was asked. */
+const reason = (error: unknown) => error instanceof HomeRefusal || error instanceof HomeBusy ? error.status : "no answer";
+
 /**
  * The home forgets the member's address when nothing is left in the account, so that it can be used for
  * a new one. Best effort: the account is empty.
  */
 export async function forgetHomeEmail(did: string, token: string): Promise<void> {
   await setHomeEmail(token, nobodysAddress(did))
-    .catch((error: unknown) => console.warn(`The home kept the address of an emptied account (${error instanceof HomeRefusal ? error.status : "no answer"})`));
+    .catch((error: unknown) => console.warn(`The home kept the address of an emptied account (${reason(error)})`));
 }
 
 /** Ends this app's sign-in at the home. Its password goes with the login; what is left runs out by itself. */
@@ -169,5 +172,5 @@ export async function endHomeSession(refresh: string): Promise<void> {
   }).then(async (response) => {
     await response.body?.cancel();
     if (!response.ok) console.warn(`The home did not end the sign-in (${response.status})`);
-  }, () => console.warn("The home did not end the sign-in (no answer)"));
+  }, (error: unknown) => console.warn(`The home did not end the sign-in (${reason(error)})`));
 }

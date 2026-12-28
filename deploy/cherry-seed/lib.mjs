@@ -226,6 +226,10 @@ export function productionSettings(values, { domain, smtpUrl, emailFrom, home, n
     CS_CHAT_COPIES_KEY: values.CS_CHAT_COPIES_KEY || token(),
   }
   if (home) {
+    // The app stops at a key it cannot use, for every member: such a key is never written.
+    if (home.rateLimitKey && !/^[\x21-\x7e]{32,}$/.test(home.rateLimitKey)) {
+      throw new Error('ODP_HOME_RATE_LIMIT_KEY must have at least 32 characters and no spaces')
+    }
     settings.CS_HOMES = JSON.stringify({
       primary: 'home',
       defaultBackup: null,

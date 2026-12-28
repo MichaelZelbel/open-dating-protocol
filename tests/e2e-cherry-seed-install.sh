@@ -67,7 +67,10 @@ docker exec -i "$tag" bash -s <<'INNER'
 set -Eeuo pipefail
 grep -qx 'PDS_RATE_LIMITS_ENABLED=true' /etc/open-dating-protocol/pds.env
 key="$(sed -n 's/^PDS_RATE_LIMIT_BYPASS_KEY=//p' /etc/open-dating-protocol/pds.env)"
-[[ ${#key} -ge 32 ]] && grep '^CS_HOMES=' /var/lib/cherry-seed/anna-s-e2e/instance.env | grep -qF "\"rateLimitKey\":\"$key\"" \
+functions="$(docker ps --quiet --filter label=com.docker.compose.project=cherry-seed-anna-s-e2e --filter label=com.docker.compose.service=functions)"
+# What the running server of the app reads, not what a file says.
+[[ ${#key} -ge 32 ]] && docker exec "$functions" printenv ODP_HOMES |
+  KEY="$key" python3 -c 'import json,os,sys; sys.exit(json.load(sys.stdin)["homes"][0].get("rateLimitKey") != os.environ["KEY"])' \
   || { echo 'FAIL the app has no key, so its home would refuse a busy member after 30 actions in five minutes' >&2; exit 1; }
 echo 'PASS the app has the key of its home'
 INNER

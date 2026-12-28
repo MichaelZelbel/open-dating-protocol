@@ -204,6 +204,13 @@ test('the app gets the key that lifts its home\'s sign-in limits, from the envir
     // A home that has no key gets none, so the app's own check of its settings does not stop it.
     assert.equal(cli(args, { ...mail, ODP_HOME_RATE_LIMIT_KEY: '' }).status, 0)
     assert.equal('rateLimitKey' in home(), false)
+    for (const unusable of ['mine', `${key} `, `${key}\r`, `${key}\n${key}`]) {
+      const refused = cli(args, { ...mail, ODP_HOME_RATE_LIMIT_KEY: unusable })
+      assert.equal(refused.status, 1)
+      assert.match(refused.stderr, /at least 32 characters/)
+      assert.equal(refused.stderr.includes(key), false)
+      assert.equal('rateLimitKey' in home(), false)
+    }
     assert.match(cli([...args, '--home-rate-limit-key', key], mail).stderr, /ODP_HOME_RATE_LIMIT_KEY/)
   })
 })
