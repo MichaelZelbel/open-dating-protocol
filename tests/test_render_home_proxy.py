@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,24 @@ class HomeProxyTests(unittest.TestCase):
             self.assertIn(f'import {directory}/sites/*.caddy', caddy)
             self.assertTrue((Path(directory) / 'sites').is_dir())
             self.assertIn('ExecStart=/usr/bin/caddy run', service)
+
+    def test_a_restart_does_not_wait_for_visitors_that_never_finish(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ,
+                       ODP_PDS_HOST='pds.example.org',
+                       ODP_ACCOUNTS_HOST='accounts.example.org',
+                       ODP_CONTACT_EMAIL='admin@example.org',
+                       ODP_PDS_PORT='31338',
+                       ODP_CADDY_BIN='/usr/bin/caddy')
+            subprocess.run([sys.executable, str(RENDER), directory], env=env, check=True)
+            options = (Path(directory) / 'Caddyfile').read_text().split('\n}\n', 1)[0]
+            service = (Path(directory) / 'odp-caddy.service').read_text()
+        # Without a limit Caddy refuses new visitors until the last open request ends, or systemd kills it after 90 s.
+        grace = int(re.search(r'^  grace_period (\d+)s$', options, re.M).group(1))
+        stop = int(re.search(r'^TimeoutStopSec=(\d+)s$', service, re.M).group(1))
+        self.assertLessEqual(grace, 5)
+        self.assertLess(grace, stop)
+        self.assertLessEqual(stop, 15)
 
     def test_home_publishes_prepared_example_did_documents_and_proxies_the_rest(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -16,8 +16,11 @@ data = Path('/var/lib/open-dating-protocol/caddy')
 # documents itself. Any other request on these names still goes to the PDS.
 EXAMPLE_DOCS = '/var/lib/open-dating-protocol/examples/did'
 
+# A restart ends requests that are still open after five seconds. Without a limit Caddy waits for the last one and
+# answers nobody meanwhile, so one unfinished upload would keep the home offline until systemd kills Caddy after 90 seconds.
 (config / 'Caddyfile').write_text(f'''{{
   admin off
+  grace_period 5s
   email {contact}
   on_demand_tls {{
     ask http://127.0.0.1:31340/
@@ -82,6 +85,7 @@ Environment=XDG_CONFIG_HOME={data}
 ExecStart={caddy} run --config {config / 'Caddyfile'} --adapter caddyfile
 Restart=on-failure
 RestartSec=3s
+TimeoutStopSec=10s
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes

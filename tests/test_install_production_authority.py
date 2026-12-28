@@ -7,6 +7,7 @@ previous snippet, which is how the example did:web document route was lost.
 """
 
 import importlib.util
+import os
 import re
 import subprocess
 import tempfile
@@ -74,6 +75,25 @@ class ProductionAuthorityInstallerTests(unittest.TestCase):
                            ADAPTER.read_text(encoding='utf-8'))
         self.assertIsNotNone(source)
         self.assertEqual(source.group(1), SNIPPET.name)
+
+    def test_the_drop_in_limits_how_long_a_restart_waits(self):
+        # Godspeed's own Caddyfile sets no grace period, so an open request would hold the restart for 90 s.
+        self.assertRegex(DROP_IN.read_text(encoding='utf-8'), r'(?m)^TimeoutStopSec=(?:[5-9]|1[0-5])s$')
+
+    def test_refreshes_the_drop_in_under_the_name_the_operator_gave_it(self):
+        text = installer_text()
+        start = position(text, "for drop_in in ")
+        block = text[start:text.index('\n  done\n', start) + len('\n  done\n')]
+        self.assertLess(start, position(text, 'systemctl restart godspeed-https.service'))
+        with tempfile.TemporaryDirectory() as directory:
+            own, other = Path(directory) / 'any-name.conf', Path(directory) / 'other.conf'
+            own.write_text(f'[Service]\nExecStartPre=/usr/bin/python3 {PERSISTENT}/{ADAPTER.name}\n', encoding='utf-8')
+            other.write_text('[Service]\nNice=5\n', encoding='utf-8')
+            script = block.replace('/etc/systemd/system/godspeed-https.service.d', Path(directory).as_posix())
+            subprocess.run(['bash', '-euc', script], env=dict(os.environ, SOURCE=ROOT.as_posix()), check=True)
+            self.assertEqual(own.read_text(encoding='utf-8'), DROP_IN.read_text(encoding='utf-8'))
+            self.assertEqual(other.read_text(encoding='utf-8'), '[Service]\nNice=5\n')
+            self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), ['any-name.conf', 'other.conf'])
 
     def test_applying_this_checkout_restores_the_example_document_route(self):
         stale = ('pds.opendatingprotocol.com, *.pds.opendatingprotocol.com {\n'
