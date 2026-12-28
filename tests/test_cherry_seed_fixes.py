@@ -439,6 +439,7 @@ class EveryHomeAnswersTheStandbyRoute(unittest.TestCase):
 def fake_docker(bin_dir, log, storage_mount, fail_dump=False):
     """A docker that answers like the app's containers and records every call."""
     stub = bin_dir / 'docker'
+    dump = 'exit 1' if fail_dump else 'printf "PGDMP\\001\\012 dump of $*"'  # outside the f-string: Python 3.11 takes no backslash there
     stub.write_text(textwrap.dedent(f'''\
         #!/bin/bash
         echo "docker $*" >>{log}
@@ -453,7 +454,7 @@ def fake_docker(bin_dir, log, storage_mount, fail_dump=False):
             shift; [[ "$1" == -i ]] && shift; shift
             case "$1" in
               psql) printf 'auth\\ninformation_schema\\nvault\\nprivate\\npublic\\nstorage\\nextensions\\n' ;;
-              pg_dump) {'exit 1' if fail_dump else 'printf "PGDMP\\\\001\\\\012 dump of $*"'} ;;
+              pg_dump) {dump} ;;
               pg_restore) cat >/dev/null ;;
               pg_dumpall) echo 'CREATE ROLE anon;' ;;
               cat) echo pgsodium-key ;;
