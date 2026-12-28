@@ -108,7 +108,8 @@ def installer_tree(root, existing_home=None):
     """A copy of install-cherry-seed.sh whose absolute paths point into `root`, so a dry run reads a pretend server."""
     folder = root / 'checkout' / 'deploy' / 'self-host'
     folder.mkdir(parents=True)
-    shutil.copy(SELF_HOST / 'read-secret-file.sh', folder)
+    for helper in ('read-secret-file.sh', 'pds-rate-limits.sh'):
+        shutil.copy(SELF_HOST / helper, folder)
     text = CHERRY.read_text(encoding='utf-8')
     for old, new in (('home_config=/etc/open-dating-protocol', f'home_config={root}/etc-odp'),
                      ('home_data=/var/lib/open-dating-protocol', f'home_data={root}/var-odp'),
