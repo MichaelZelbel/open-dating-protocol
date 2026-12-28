@@ -1,5 +1,13 @@
 # Protocol changes
 
+## 29 December 2026
+
+- `massage-tantra` is now a shared `openTo` value: giving and receiving massage or tantra between equals, never for
+  money, donations or gifts. Cherishly and Cherry Seed have written it since November 2026, but the list of shared
+  values did not have it. The vocabulary is open, so no Lexicon, JSON Schema or existing record changes, and a client
+  that does not know the word keeps treating it as an unfamiliar one. A test now compares the shared values of
+  `where`, `openTo` and `coupleMix` with the words the sample app writes.
+
 ## 28 December 2026
 
 - Wording only; no record, field, Space type or rule about records changed. Three sentences spoke of the time before

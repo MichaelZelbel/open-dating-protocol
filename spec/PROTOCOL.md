@@ -73,9 +73,11 @@ The fields above have shared meanings. Term arrays contain objects with a `value
 | Field | Current shared values |
 | --- | --- |
 | `where` | `in-person`, `vrchat`, `resonite`, `chilloutvr`, `second-life`, `other-vr`, `game`, `call` |
-| `openTo` | `friendship`, `talk-flirt`, `dating`, `casual`, `serious`, `meet-couple`, `group-fun`, `social`, `flirting`, `soft-swap`, `full-swap`, `same-room`, `invite-single` |
+| `openTo` | `friendship`, `talk-flirt`, `dating`, `casual`, `serious`, `meet-couple`, `group-fun`, `social`, `flirting`, `soft-swap`, `full-swap`, `same-room`, `invite-single`, `massage-tantra` |
 | `coupleMix` | `woman-man`, `two-women`, `two-men` |
 | `meet` | `couples`, `groups`, `Another word`, or a person's exact chosen gender word. This draft does not impose a gender hierarchy or equivalence rule. |
+
+`massage-tantra` means giving and receiving massage or tantra between equals. It is never an offer of or a request for a paid service: money, donations and gifts are excluded. A client that offers the word says so where a person chooses it. The word stands for itself only; a client must not read `casual` or any other wish into it.
 
 `boundaries` and `interests` are the writer's own words, not matching codes. `meet`, `openTo`, and `where` describe a person's wishes; the draft does not require two apps to use the same matching algorithm. More shared term meanings need agreement and examples before an interoperability claim.
 
