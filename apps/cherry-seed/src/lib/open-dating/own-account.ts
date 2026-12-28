@@ -14,8 +14,9 @@ const REMEMBERED_MS = 10 * 60_000;
 let remembered: (OwnAccount & { userId: string; until: number }) | null = null;
 /** the last try to open an own account in this browser failed */
 let shut = false;
-/** why the server could not make an account for this member, in its words */
+/** why the server could not open an account for this member at the last try, in its words */
 let refused = "";
+const IN_ITS_WORDS: readonly unknown[] = ["address_taken", "too_many_requests"];
 
 /** The dating account behind the signed-in member's own profile, or null when there is none yet. */
 export async function myDatingAccount(): Promise<DatingAccount | null> {
@@ -36,14 +37,16 @@ export function rememberedOwnAccount(userId: string): OwnAccount | null {
   return remembered?.userId === userId && remembered.until > Date.now() ? remembered : null;
 }
 
-/** Reads the server's refusal to open an account that is the member's own; null for any other. */
+/** Reads the server's refusal to open an account that is the member's own; null for any other, and for none. */
 export async function ownAccountRefusal(
   userId: string,
   error: { context?: unknown } | null,
 ): Promise<OwnAccount | null> {
-  if (!(error?.context instanceof Response) || error.context.status !== 409) return null;
+  refused = "";
+  if (!(error?.context instanceof Response) || ![409, 429].includes(error.context.status))
+    return null;
   const reply = (await error.context.json().catch(() => null)) as Record<string, unknown> | null;
-  if (reply?.["code"] === "address_taken" && typeof reply["error"] === "string")
+  if (IN_ITS_WORDS.includes(reply?.["code"]) && typeof reply?.["error"] === "string")
     refused = reply["error"];
   const state =
     reply?.["code"] === "own_account"

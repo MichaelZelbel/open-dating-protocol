@@ -226,12 +226,18 @@ export function productionSettings(values, { domain, smtpUrl, emailFrom, home, n
     CS_CHAT_COPIES_KEY: values.CS_CHAT_COPIES_KEY || token(),
   }
   if (home) {
+    // The app stops at a key it cannot use, for every member: such a key is never written.
+    if (home.rateLimitKey && !/^[\x21-\x7e]{32,}$/.test(home.rateLimitKey)) {
+      throw new Error('ODP_HOME_RATE_LIMIT_KEY must have at least 32 characters and no spaces')
+    }
     settings.CS_HOMES = JSON.stringify({
       primary: 'home',
       defaultBackup: null,
       homes: [{
         id: 'home', name: home.name, pdsUrl: `https://${home.pdsHost}`, handleDomain: home.pdsHost, backup: false,
         accountsUrl: `https://${home.accountsHost}`, spaceUri: home.spaceUri, appJwk: JSON.parse(values.CS_APP_JWK),
+        // This server signs in for every member, so without the key its home would soon count them as one guesser.
+        ...(home.rateLimitKey ? { rateLimitKey: home.rateLimitKey } : {}),
       }],
     })
   }
@@ -298,7 +304,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       process.exit(0)
     }
     if (process.argv[2] === 'production') {
-      // `ODP_SMTP_URL=smtps://… node lib.mjs production <state dir> --domain D --email-from E [--no-email-confirm] [--name N]
+      // `ODP_SMTP_URL=smtps://… [ODP_HOME_RATE_LIMIT_KEY=…] node lib.mjs production <state dir> --domain D --email-from E [--no-email-confirm] [--name N]
       // [--app-id ID] [--app-port P] [--api-port P] [--look ID] [--home-name N --home-pds-host H --home-accounts-host H --space-uri U]`
       // rewrites the addresses, mail, ports, look and home settings of an instance. A changed --app-id is refused.
       const [, , , dir, ...rest] = process.argv
@@ -310,8 +316,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       }
       // The mail password stays out of the command line, where any local user could read it.
       if (given['smtp-url'] !== undefined) throw new Error('--smtp-url is not accepted here; set ODP_SMTP_URL')
+      if (given['home-rate-limit-key'] !== undefined) throw new Error('--home-rate-limit-key is not accepted here; set ODP_HOME_RATE_LIMIT_KEY')
       const values = readInstance(dir)
-      const home = given['space-uri'] ? { name: given['home-name'], pdsHost: given['home-pds-host'], accountsHost: given['home-accounts-host'], spaceUri: given['space-uri'] } : undefined
+      const home = given['space-uri']
+        ? { name: given['home-name'], pdsHost: given['home-pds-host'], accountsHost: given['home-accounts-host'], spaceUri: given['space-uri'], rateLimitKey: process.env.ODP_HOME_RATE_LIMIT_KEY }
+        : undefined
       const next = {
         ...values,
         ...productionSettings(values, {

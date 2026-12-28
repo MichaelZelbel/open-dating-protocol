@@ -5,6 +5,8 @@ source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 self_host="$source_dir/deploy/self-host"
 # shellcheck source=deploy/self-host/read-secret-file.sh
 source "$self_host/read-secret-file.sh"
+# shellcheck source=deploy/self-host/pds-rate-limits.sh
+source "$self_host/pds-rate-limits.sh"
 cherry="$source_dir/deploy/cherry-seed"
 home_config=/etc/open-dating-protocol
 home_data=/var/lib/open-dating-protocol
@@ -568,16 +570,19 @@ fi
 # The home has moved to its own partners file; the app's older copy of it is no longer read by anything.
 $dry_run || rm -f "$old_partners_file"
 
-step "Give the app the home's address and admission Space ($home_config/space.json)."
+step "Give the app the home's address, its admission Space ($home_config/space.json) and the key that lifts its sign-in limits."
 home_settings_args=(--home-name "$CHERRY_SEED_HOME_NAME" --home-pds-host "$CHERRY_SEED_HOME_PDS_HOST"
   --home-accounts-host "$CHERRY_SEED_HOME_ACCOUNTS_HOST")
 if $dry_run; then
-  printf '    $ ODP_SMTP_URL=%q node %q production %q' "$redacted_smtp" "$cherry/lib.mjs" "$state"
+  printf "    $ ODP_SMTP_URL=%q ODP_HOME_RATE_LIMIT_KEY='<from pds.env>' node %q production %q" "$redacted_smtp" "$cherry/lib.mjs" "$state"
   printf ' %q' "${production_args[@]}" "${home_settings_args[@]}" --space-uri '<Space URI from space.json>'
   printf '\n'
 else
   space_uri="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["spaceUri"])' "$home_config/space.json")"
-  ODP_SMTP_URL="$CHERRY_SEED_SMTP_URL" "${lib[@]}" production "$state" "${production_args[@]}" "${home_settings_args[@]}" --space-uri "$space_uri"
+  # The app signs in for its members from this server, so it needs the key that lifts the home's sign-in limits.
+  rate_limit_key="$(pds_rate_limit_key "$home_config/pds.env")"
+  ODP_SMTP_URL="$CHERRY_SEED_SMTP_URL" ODP_HOME_RATE_LIMIT_KEY="$rate_limit_key" \
+    "${lib[@]}" production "$state" "${production_args[@]}" "${home_settings_args[@]}" --space-uri "$space_uri"
 fi
 
 # ---- the service ------------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 import { zipSync, strToU8 } from "fflate";
+import { accountShut } from "./own-account";
 import { LISTING_COLLECTION, PROFILE_COLLECTION, type DatingSpace, type RecordValue } from "./space";
 
 type BlobEntry = { cid: string; mimeType: string; paths: string[]; file: string };
@@ -42,7 +43,7 @@ export async function buildSpaceBackup(space: DatingSpace, did: string): Promise
 export async function downloadSpaceBackup(): Promise<void> {
   const { restoreSpace } = await import("./auth");
   const connection = await restoreSpace();
-  if (!connection) throw new Error("Your profile is unavailable right now. Try again.");
+  if (!connection) throw new Error(accountShut("Your profile is unavailable right now. Try again."));
   const archive = new Blob([await buildSpaceBackup(connection.space, connection.did) as BlobPart], { type: "application/zip" });
   const url = URL.createObjectURL(archive);
   const link = document.createElement("a");

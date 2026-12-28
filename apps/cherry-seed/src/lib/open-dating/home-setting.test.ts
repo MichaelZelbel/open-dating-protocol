@@ -53,6 +53,7 @@ const HOMES = JSON.stringify({
       spaceUri: SPACE,
       appJwk: { kty: "EC", crv: "P-256", d: "private-part", kid: "k" },
       standbyToken: "secret-standby-token",
+      rateLimitKey: "secret-rate-limit-key-0123456789-abcdef",
     },
     { id: "other", name: "Other", pdsUrl: "https://pds.other.example", spaceUri: SPACE },
   ],
@@ -82,7 +83,7 @@ describe("the home setting reaches the browser", () => {
   it("hands the page no secret of ODP_HOMES", () => {
     withSettings({ ODP_HOMES: HOMES, SUPABASE_SERVICE_ROLE_KEY: "service-secret" });
     const page = JSON.stringify(window.__APP_SETTINGS__);
-    for (const secret of ["private-part", "secret-standby-token", "service-secret"])
+    for (const secret of ["private-part", "secret-standby-token", "secret-rate-limit-key", "service-secret"])
       expect(page).not.toContain(secret);
   });
 

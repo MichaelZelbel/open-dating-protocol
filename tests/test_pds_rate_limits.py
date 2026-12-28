@@ -57,6 +57,23 @@ class RateLimitSettings(unittest.TestCase):
         path = self.file('A=b\n')
         self.assertEqual(self.run_helper(path).stdout, '')
 
+    def test_an_app_gets_only_a_key_it_can_use(self):
+        def key_of(content):
+            path = self.file(content)
+            return subprocess.run(['bash', '-c', f'set -Eeuo pipefail; source "{HELPER}"; key="$(pds_rate_limit_key "{path}")"; echo "<$key>"'],
+                                  capture_output=True, text=True)
+        good, other = 'a' * 64, 'b' * 32
+        for content, key in ((f'A=b\nPDS_RATE_LIMIT_BYPASS_KEY={good}\n', good),
+                             (f'PDS_RATE_LIMIT_BYPASS_KEY={good}\nPDS_RATE_LIMIT_BYPASS_KEY={other}\n', other)):
+            done = key_of(content)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, f'<{key}>\n', ''))
+        for value in ('mine', '', f'{good} ', f'{good}\r', f'{good} {other}'):
+            done = key_of(f'PDS_RATE_LIMIT_BYPASS_KEY={value}\n')
+            self.assertEqual((done.returncode, done.stdout), (0, '<>\n'), value)
+            self.assertIn('WARNING', done.stderr)
+            self.assertNotIn(good, done.stderr)
+        self.assertEqual(key_of('A=b\n').stdout, '<>\n')
+
     def test_the_installers_use_it_and_say_so_only_on_a_rerun(self):
         install = (SELF_HOST / 'install.sh').read_text(encoding='utf-8')
         production = (SELF_HOST / 'install-production-authority.sh').read_text(encoding='utf-8')

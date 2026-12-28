@@ -192,6 +192,29 @@ test('production takes the mail account from ODP_SMTP_URL and refuses it on the 
   })
 })
 
+test('the app gets the key that lifts its home\'s sign-in limits, from the environment only', () => {
+  withState((dir) => {
+    const args = ['production', dir, '--domain', 'd.example.org', '--email-from', 'a@example.org', '--home-name', 'Home',
+      '--home-pds-host', 'pds.example.org', '--home-accounts-host', 'accounts.example.org', '--space-uri', 'at:space/did:plc:x/y/main']
+    const mail = { ODP_SMTP_URL: 'smtps://u:p@mail.example.org:465/' }
+    const home = () => JSON.parse(readInstance(dir).CS_HOMES).homes[0]
+    const key = 'a'.repeat(64)
+    assert.equal(cli(args, { ...mail, ODP_HOME_RATE_LIMIT_KEY: key }).status, 0)
+    assert.equal(home().rateLimitKey, key)
+    // A home that has no key gets none, so the app's own check of its settings does not stop it.
+    assert.equal(cli(args, { ...mail, ODP_HOME_RATE_LIMIT_KEY: '' }).status, 0)
+    assert.equal('rateLimitKey' in home(), false)
+    for (const unusable of ['mine', `${key} `, `${key}\r`, `${key}\n${key}`]) {
+      const refused = cli(args, { ...mail, ODP_HOME_RATE_LIMIT_KEY: unusable })
+      assert.equal(refused.status, 1)
+      assert.match(refused.stderr, /at least 32 characters/)
+      assert.equal(refused.stderr.includes(key), false)
+      assert.equal('rateLimitKey' in home(), false)
+    }
+    assert.match(cli([...args, '--home-rate-limit-key', key], mail).stderr, /ODP_HOME_RATE_LIMIT_KEY/)
+  })
+})
+
 test('endpoint projections use the instance env codec without exposing other settings', () => {
   withState((dir) => {
     const settings = readInstance(dir)

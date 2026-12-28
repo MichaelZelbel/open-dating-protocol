@@ -1,5 +1,6 @@
 import { type SupabaseClient } from "@supabase/supabase-js";
 import { createSpaceSigHeaders } from "@atproto/space";
+import { homeFetch } from "../_shared/home-fetch.ts";
 import { matchesListingTarget,
   currentHome, ensureOwnerSpace, LISTING_COLLECTION, ownerSpaceGrant, ownerSpaceUri, pdsJson,
   PROFILE_COLLECTION, SpaceRequestError, type Value,
@@ -114,7 +115,7 @@ async function verifyMedia(did: string, space: string, record: Value) {
   });
   for (const { cid, size } of declaredMedia(record)) {
     const query = new URLSearchParams({ space, repo: did, cid });
-    const response = await fetch(`${currentHome().pdsUrl}/xrpc/com.atproto.space.getBlob?${query}`, {
+    const response = await homeFetch(`${currentHome().pdsUrl}/xrpc/com.atproto.space.getBlob?${query}`, {
       headers, redirect: "error", signal: AbortSignal.timeout(20000),
     });
     if (!response.ok || !response.body) throw new Error("Could not confirm a migrated profile media item");

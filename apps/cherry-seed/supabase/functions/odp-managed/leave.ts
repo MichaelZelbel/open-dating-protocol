@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { chatSpaceUri } from "../_shared/chat-copies.ts";
+import { HomeBusy, homeFetch } from "../_shared/home-fetch.ts";
 import { HomeRefusal } from "../_shared/own-account.ts";
 import { canonicalPolicy, currentHome, ownerSpaceUri, pdsJson, setSpacePolicy, SpaceRequestError } from "../_shared/owner-spaces.ts";
 import { isStandbyClient } from "./standby.ts";
@@ -42,7 +43,7 @@ type HomeSession = { token: string; email: string; emailConfirmed: boolean };
 
 /** Another address for the account at its home; a home asks for no proof while the old one is unconfirmed. */
 export async function setHomeEmail(token: string, email: string): Promise<void> {
-  const response = await fetch(`${currentHome().pdsUrl}/xrpc/com.atproto.server.updateEmail`, {
+  const response = await homeFetch(`${currentHome().pdsUrl}/xrpc/com.atproto.server.updateEmail`, {
     method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     body: JSON.stringify({ email }), redirect: "error", signal: AbortSignal.timeout(10_000),
   });
@@ -151,22 +152,25 @@ export async function passOnHomeEmail(did: string, token: string, email: string)
   }
 }
 
+/** What the log says about a home that did not do what it was asked. */
+const reason = (error: unknown) => error instanceof HomeRefusal || error instanceof HomeBusy ? error.status : "no answer";
+
 /**
  * The home forgets the member's address when nothing is left in the account, so that it can be used for
  * a new one. Best effort: the account is empty.
  */
 export async function forgetHomeEmail(did: string, token: string): Promise<void> {
   await setHomeEmail(token, nobodysAddress(did))
-    .catch((error: unknown) => console.warn(`The home kept the address of an emptied account (${error instanceof HomeRefusal ? error.status : "no answer"})`));
+    .catch((error: unknown) => console.warn(`The home kept the address of an emptied account (${reason(error)})`));
 }
 
 /** Ends this app's sign-in at the home. Its password goes with the login; what is left runs out by itself. */
 export async function endHomeSession(refresh: string): Promise<void> {
   if (!refresh) return;
-  await fetch(`${currentHome().pdsUrl}/xrpc/com.atproto.server.deleteSession`, {
+  await homeFetch(`${currentHome().pdsUrl}/xrpc/com.atproto.server.deleteSession`, {
     method: "POST", headers: { authorization: `Bearer ${refresh}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
   }).then(async (response) => {
     await response.body?.cancel();
     if (!response.ok) console.warn(`The home did not end the sign-in (${response.status})`);
-  }, () => console.warn("The home did not end the sign-in (no answer)"));
+  }, (error: unknown) => console.warn(`The home did not end the sign-in (${reason(error)})`));
 }
