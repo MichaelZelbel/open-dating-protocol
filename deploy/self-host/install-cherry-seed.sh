@@ -213,9 +213,10 @@ ask CHERRY_SEED_EMAIL_FROM 'Sender address for sign-up mail' "$email_from_defaul
 ask_smtp() {
   local host='' port='' user=''
   if [[ -n "${1:-}" ]]; then
-    { read -r host; read -r port; read -r user; } < <(python3 - "$1" <<'PY'
-import sys, urllib.parse
-parts = urllib.parse.urlparse(sys.argv[1])
+    # In the environment, not on the command line: every user of this server can list command lines.
+    { read -r host; read -r port; read -r user; } < <(FAILED_SMTP_URL="$1" python3 - <<'PY'
+import os, urllib.parse
+parts = urllib.parse.urlparse(os.environ['FAILED_SMTP_URL'])
 print(parts.hostname or ''); print(parts.port or ''); print(urllib.parse.unquote(parts.username or ''))
 PY
 )
@@ -314,6 +315,9 @@ fi
 
 state="$state_root/$slug"
 instance_env="$state/instance.env"
+if [[ -e "$instance_env.restoring" && ! -e "$instance_env" ]]; then
+  die "A restore of this app's data did not finish. Run restore-cherry-seed.sh again first (it starts over by itself), then this installer."
+fi
 unit="cherry-seed-$slug.service"
 # The home's partners file is the home's own (it saves the path in its settings and reads it on every update). Homes
 # an older installer made may point at /etc/cherry-seed/<name>.partners.json: the next run moves them over.
@@ -391,18 +395,19 @@ fi
 
 # ---- saved answers ---------------------------------------------------------------------------
 step "Save the answers to $answers (readable by root only)."
-# save_answers with_mail: the mail account is written only once it has passed its check (or is the one an earlier
-# run saved), so a mistyped one is never kept to be reused silently by the next run.
+# save_answers with_mail: a new mail account is written only once it has passed its check; until then the one an
+# earlier run saved stays. So a mistyped one is never reused silently by the next run, and never replaces one that works.
 save_answers() {
-  local saved_text
+  local saved_text var value
   saved_text="$(
     printf '# Written by install-cherry-seed.sh. Root only. Rerun the installer to reuse these answers.\n'
     for key in NAME LOOK PURPOSE DOMAIN CONTACT_EMAIL EMAIL_FROM SMTP_URL HOME HOME_PDS_HOST HOME_ACCOUNTS_HOST HOME_NAME \
       AUTHORITY_EMAIL RECOVERY_DID APP_ID APP_PORT API_PORT SERVER_IP HOME_SETTINGS_FILE; do
       var="CHERRY_SEED_$key"
-      [[ -z "${!var:-}" ]] && continue
-      if [[ "$key" == SMTP_URL && "$1" != yes && "${!var}" != "$saved_smtp" ]]; then continue; fi
-      if $dry_run && [[ "$key" == SMTP_URL ]]; then printf '%s=%s\n' "$var" "$redacted_smtp"; else printf '%s=%q\n' "$var" "${!var}"; fi
+      value="${!var:-}"
+      if [[ "$key" == SMTP_URL && "$1" != yes ]]; then value="$saved_smtp"; fi
+      [[ -n "$value" ]] || continue
+      if $dry_run && [[ "$key" == SMTP_URL ]]; then printf '%s=%s\n' "$var" "$redacted_smtp"; else printf '%s=%q\n' "$var" "$value"; fi
     done
   )"
   put_file "$answers" 0600 root:root "$saved_text"

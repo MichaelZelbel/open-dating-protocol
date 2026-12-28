@@ -1,7 +1,7 @@
 """Fixes of the Cherry Seed and home installers: the app's backup, ports, an existing home, retries, the standby route.
 
 The scripts are run as text with their commands stubbed in a temporary directory; nothing here needs Docker,
-a network or root.
+a network or root (the tests of the restore do need root and are skipped without it).
 """
 import hashlib
 import json
@@ -22,6 +22,7 @@ SELF_HOST = ROOT / 'deploy' / 'self-host'
 CHERRY = SELF_HOST / 'install-cherry-seed.sh'
 HOME = SELF_HOST / 'install-home.sh'
 linux = unittest.skipUnless(sys.platform.startswith('linux'), 'needs Linux')
+root = unittest.skipUnless(sys.platform.startswith('linux') and os.geteuid() == 0, 'writes root-owned files')
 
 
 def function_source(path, name):
@@ -260,6 +261,8 @@ class MistypedAnswersAreAskedAgain(unittest.TestCase):
         out = bash(script).stdout
         before, after = out.split('---tried')
         self.assertNotIn('typo', before)
+        self.assertIn('old@h', before)  # the one that works is not lost to one that was never tried
+        self.assertNotIn('old@h', after)
         self.assertIn('CHERRY_SEED_DOMAIN=d.example.org', before)
         self.assertIn('typo', after)
 
@@ -271,6 +274,37 @@ class MistypedAnswersAreAskedAgain(unittest.TestCase):
             save_answers no
         ''')
         self.assertIn('good', bash(script).stdout)
+
+    def test_the_home_keeps_the_mail_account_that_works_until_the_new_one_has_passed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = textwrap.dedent(f'''
+                save_target={tmp}/home.env; file_smtp='smtps://old@h/'; skip_smtp=false; ODP_SMTP_URL='smtps://u:typo@h/'; ODP_PDS_HOST=pds.example.org
+                {function_source(HOME, 'save_settings')}
+                save_settings; cat "$save_target"; echo ---tried; save_settings yes; cat "$save_target"
+            ''')
+            before, after = bash(script).stdout.split('---tried')
+        self.assertIn('ODP_PDS_HOST=pds.example.org', before)
+        self.assertIn('ODP_SMTP_URL=smtps://old@h/', before)
+        self.assertNotIn('typo', before)
+        self.assertIn('typo', after)
+
+    def test_a_password_is_never_on_a_command_line_when_the_mail_account_is_asked_for_again(self):
+        for path, var in ((HOME, 'ODP_SMTP_URL'), (CHERRY, 'CHERRY_SEED_SMTP_URL')):
+            with self.subTest(path.name), tempfile.TemporaryDirectory() as tmp:
+                stub = Path(tmp) / 'python3'
+                stub.write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >>{tmp}/commands\nexec {sys.executable} "$@"\n')
+                stub.chmod(0o755)
+                result = bash(textwrap.dedent(f'''
+                    PATH={tmp}:$PATH; interactive=true; missing=()
+                    {function_source(path, 'ask')}
+                    {function_source(path, 'ask_smtp')}
+                    ask_smtp 'smtps://me%40example.org:first-secret@smtp.example.org:465/'
+                    echo "BUILT ${var}"
+                '''), input='\n\n\nsecond-secret\n')
+                self.assertIn('BUILT smtps://me%40example.org:second-secret@smtp.example.org:465/', result.stdout, result.stderr)
+                commands = (Path(tmp) / 'commands').read_text()
+                self.assertTrue(commands)
+                self.assertNotIn('secret', commands)
 
 
 @linux
@@ -514,6 +548,16 @@ class TheAppsSnapshot(unittest.TestCase):
         self.assertNotEqual(self.run_script('demo').returncode, 0)
         self.assertTrue((self.apps / 'demo' / 'snapshot.json').is_file())
 
+    def test_a_run_that_fails_between_its_two_renames_puts_yesterdays_snapshot_back_itself(self):
+        self.run_script('demo')
+        before = (self.apps / 'demo' / 'snapshot.json').read_text()
+        # The new snapshot cannot be moved into place; every other rename works.
+        (self.bin / 'mv').write_text(f'#!/bin/bash\ncase "$*" in *.apps-demo.new.*) exit 1 ;; esac\nexec {shutil.which("mv")} "$@"\n')
+        (self.bin / 'mv').chmod(0o755)
+        self.assertNotEqual(self.run_script('demo').returncode, 0)
+        self.assertEqual((self.apps / 'demo' / 'snapshot.json').read_text(), before)
+        self.assertEqual([p.name for p in (self.root / 'odp').iterdir()], ['apps'])
+
     def test_the_check_fails_for_no_snapshot_and_for_an_old_one_and_passes_for_a_fresh_one(self):
         missing = self.run_script('--check', 'demo')
         self.assertEqual(missing.returncode, 1)
@@ -654,6 +698,82 @@ class TheRestoreRefusesWhatItCannotTrust(unittest.TestCase):
             (snapshot / 'database.dump').write_text('x')
             self.assertIn('not of the app other', self.run_restore('other', snapshot, tmp).stderr)
             self.assertFalse((Path(tmp) / 'state').exists())
+
+
+@root
+class AnUnfinishedRestoreCanBeRunAgain(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.tmp = Path(self.temp.name)
+        self.state = self.tmp / 'state' / 'demo'
+        self.volumes = self.tmp / 'volumes'  # there while Docker has volumes of the app
+        self.fail = self.tmp / 'fail'        # there while the database refuses the dump
+        self.mount = self.tmp / 'mount'
+        self.mount.mkdir()
+        self.snapshot = self.tmp / 'apps' / 'demo'
+        (self.snapshot / 'etc').mkdir(parents=True)
+        for name in ('snapshot.json', 'database.dump', 'vault.dump', 'pgsodium_root.key'):
+            (self.snapshot / name).write_text('x')
+        (self.snapshot / 'instance.env').write_text("CS_SLUG='demo'\n")
+        (self.snapshot / 'etc' / 'demo.env').write_text('CHERRY_SEED_NAME=Demo\n')
+        with tarfile.open(self.snapshot / 'storage.tar', 'w') as package:
+            package.add(self.snapshot / 'snapshot.json', arcname='./a')
+        (self.snapshot / 'SHA256SUMS').write_text(''.join(
+            f'{hashlib.sha256(p.read_bytes()).hexdigest()}  ./{p.relative_to(self.snapshot)}\n' for p in sorted(self.snapshot.rglob('*')) if p.is_file() and p.name != 'SHA256SUMS'))
+        stub = self.tmp / 'bin' / 'docker'
+        stub.parent.mkdir()
+        stub.write_text(textwrap.dedent(f'''\
+            #!/bin/bash
+            case "$1 $2" in
+              'volume ls') [[ ! -e {self.volumes} ]] || echo demo_storage-data ;;
+              'volume rm') rm {self.volumes} ;;
+              'volume inspect') echo {self.mount} ;;
+              'compose '*) case "$*" in *' up '*) touch {self.volumes} ;; *' ps '*) echo dbcontainer ;; esac ;;
+              'exec '*) [[ "$2" != -i ]] || cat >/dev/null; case "$*" in *pg_restore*) [[ ! -e {self.fail} ]] ;; esac ;;
+            esac
+        '''))
+        stub.chmod(0o755)
+
+    def restore(self):
+        env = {**os.environ, 'PATH': f'{self.tmp}/bin:{os.environ["PATH"]}', 'CHERRY_SEED_STATE_ROOT': f'{self.tmp}/state', 'CHERRY_SEED_ANSWERS_DIR': f'{self.tmp}/etc'}
+        return subprocess.run(['bash', str(SELF_HOST / 'restore-cherry-seed.sh'), 'demo', str(self.snapshot)], capture_output=True, text=True, env=env, timeout=60)
+
+    def test_a_restore_that_fails_removes_what_it_created_and_the_same_command_then_works(self):
+        self.fail.touch()
+        failed = self.restore()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn('you can run it again', failed.stderr)
+        self.assertEqual([self.volumes.exists(), self.state.exists(), (self.tmp / 'etc').exists()], [False, False, False])
+        self.fail.unlink()
+        again = self.restore()
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual([p.name for p in self.state.iterdir()], ['instance.env'])
+        self.assertEqual((self.tmp / 'etc' / 'demo.env').read_text(), 'CHERRY_SEED_NAME=Demo\n')
+        self.assertTrue((self.mount / 'a').is_file())
+
+    def test_a_restore_that_was_killed_is_cleared_first_but_an_app_with_data_is_never_touched(self):
+        self.state.mkdir(parents=True)
+        (self.state / 'instance.env.restoring').write_text('half')
+        self.volumes.touch()
+        again = self.restore()
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn('start over', again.stdout)
+        for leftover in (False, True):  # also when a leftover of a restore lies beside an app that runs
+            if leftover:
+                (self.state / 'instance.env.restoring').write_text('half')
+            refused = self.restore()
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn('already has data', refused.stderr)
+            self.assertTrue(self.volumes.exists())
+            self.assertTrue((self.state / 'instance.env').is_file())
+
+    def test_saved_answers_that_differ_are_kept_beside_the_restored_ones(self):
+        (self.tmp / 'etc').mkdir()
+        (self.tmp / 'etc' / 'demo.env').write_text('CHERRY_SEED_NAME=Other\n')
+        self.assertEqual(self.restore().returncode, 0)
+        self.assertEqual((self.tmp / 'etc' / 'demo.env').read_text(), 'CHERRY_SEED_NAME=Demo\n')
+        self.assertEqual((self.tmp / 'etc' / 'demo.env.before-restore').read_text(), 'CHERRY_SEED_NAME=Other\n')
 
 
 class TheDocumentsMatchTheInstallers(unittest.TestCase):

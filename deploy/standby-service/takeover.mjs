@@ -271,8 +271,8 @@ async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, 
     save({ step: 'public', ...(skipPublicRepo ? { publicRepo: false, publicRepoSkipped: true } : { publicRepo: await restorePublicRepo(ctx, { auth, dir, log }) }) })
   }
 
+  const recommended = await homeFetch(xrpc(config.pds, 'com.atproto.identity.getRecommendedDidCredentials'), { headers: auth, log })
   if (!done('identity')) {
-    const recommended = await homeFetch(xrpc(config.pds, 'com.atproto.identity.getRecommendedDidCredentials'), { headers: auth, log })
     const current = await plcDocument(config.plcUrl, did)
     // The operation may already have been accepted by a run that stopped before saving.
     if (new URL(pdsEndpoint(current)).origin !== new URL(config.publicPds).origin) {
@@ -288,6 +288,11 @@ async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, 
       }))
     }
     save({ step: 'identity' })
+  }
+  // Also for a run that goes on later: this home can sign for the member only while the identity carries its key.
+  const homeKey = recommended.verificationMethods.atproto
+  if (entryOf(await plcData(config.plcUrl, did)).signingKey !== homeKey) {
+    throw new HttpError(409, `The identity points at this home but does not carry its signing key any more: somebody changed it with a recovery key. This home cannot sign for the member like that, so the takeover stops here. Set the signing key (verificationMethods.atproto) to ${homeKey} with the member's recovery key, then run again; or the member moves the identity elsewhere with that key, then use abort.`, 'SigningKeyChanged')
   }
   if (!done('activated')) {
     await homeFetch(xrpc(config.pds, 'com.atproto.server.activateAccount'), { headers: auth, method: 'POST', log })
@@ -306,7 +311,7 @@ async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, 
   const waiting = !done('chats') && skipChats && hasChatCopy(dir)
   if (!done('chats') && !waiting) {
     const active = await signIn()
-    save({ chats: await restoreChats(ctx, { did, auth: memberHeaders(config, active), dir, log, chatState: e.chat_state, merge: chatsOnly || Boolean(state.passwordReset), keepPolicy: chatsOnly }), step: 'chats' })
+    save({ chats: await restoreChats(ctx, { did, auth: memberHeaders(config, active), dir, log, chatState: e.chat_state, merge: chatsOnly || Boolean(state.passwordReset) }), step: 'chats' })
   }
   const chats = waiting ? { restored: false, skipped: true, records: 0, waiting: e.chat_records } : state.chats
 
@@ -493,14 +498,14 @@ const same = (a, b) => contentDigest([a]) === contentDigest([b])
 // enrolling app, which reaches the Space as the owner's session. A backup chosen later is added by the owner's app.
 // Nothing here logs a record or its content: only counts.
 // `merge`: the member has been in the account since. Then only the records that are missing go in; nothing that is
-// there is changed or removed, because it is newer than the copy.
-export async function restoreChats(ctx, { did, auth, dir, log, chatState = null, merge = false, keepPolicy = false }) {
+// there is changed or removed, and a Space that is there keeps its policy, because both are newer than the copy.
+export async function restoreChats(ctx, { did, auth, dir, log, chatState = null, merge = false }) {
   const { config } = ctx
   const copy = readChats(dir)
   // No chat copy means the member had no chat Space this backup could read: nothing to restore, no empty Space made.
   if (!copy) return { restored: false, records: 0 }
   const space = chatSpace(did)
-  const existed = await ensureRestoreSpace(config.pds, { space, spaceType: CHAT_SPACE, skey: 'chats', policy: spacePolicy([]), headers: auth, redactError: true, keepPolicy, log })
+  const existed = await ensureRestoreSpace(config.pds, { space, spaceType: CHAT_SPACE, skey: 'chats', policy: spacePolicy([]), headers: auth, redactError: true, keepPolicy: merge, log })
   const list = () => heldRecords(config, { space, did, headers: auth, redactError: true, log })
   let imported = false
   // An archive replaces everything in the Space, so it is only for one that nobody has used yet.
@@ -557,7 +562,7 @@ async function restore(ctx, { did, auth, dir, records, manifest, allowedApps, me
   const { config } = ctx
   const out = { records: 0, blobs: 0 }
   const space = ownerSpace(did)
-  const existed = await ensureRestoreSpace(config.pds, { space, spaceType: DATING_SPACE, skey: 'profile', policy: spacePolicy(allowedApps), headers: auth, log })
+  const existed = await ensureRestoreSpace(config.pds, { space, spaceType: DATING_SPACE, skey: 'profile', policy: spacePolicy(allowedApps), headers: auth, keepPolicy: merge, log })
   // The beta can take a Space in whole (importRepo) for a same-identity move, so the archive the standby kept goes in
   // first. The records below are then only checked, and written one by one where one differs or is missing: that
   // path is also the whole restore when there is no archive or the import is refused.

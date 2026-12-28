@@ -48,14 +48,14 @@ export function authoritySessions({ signIn, refresh, now = Date.now }) {
     if (session && now() < session.renewAt) return Promise.resolve(session)
     return pending ??= renew().finally(() => { pending = null })
   }
-  // Runs call(accessJwt). If the PDS refuses that token, the session is dropped, a new one is made and the
-  // call is made exactly once more.
+  // Runs call(accessJwt). If the PDS refuses that token, it is not used again: the session is renewed (its refresh
+  // token may still be good, so that comes before the password) and the call is made exactly once more.
   async function use(call) {
     const first = await current()
     try { return await call(first.accessJwt) }
     catch (error) {
       if (!isAuthRefusal(error)) throw error
-      if (session === first) session = null
+      if (session === first) Object.assign(first, { renewAt: 0, hardExp: 0 })
       return call((await current()).accessJwt)
     }
   }

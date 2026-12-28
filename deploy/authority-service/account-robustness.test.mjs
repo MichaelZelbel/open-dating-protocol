@@ -140,6 +140,7 @@ const seedMember = (ws, did, status = 'active') => {
   db.close()
 }
 const memberStatus = (ws, did) => { const db = open(ws); const row = db.prepare('SELECT status FROM memberships WHERE did=?').get(did); db.close(); return row?.status }
+const checks = (ws) => { const db = open(ws); const rows = db.prepare('SELECT did FROM membership_checks').all(); db.close(); return rows.map((row) => row.did) }
 const pendingRows = (ws) => { const db = open(ws); const n = db.prepare('SELECT COUNT(*) AS n FROM pending_admissions').get().n; db.close(); return n }
 
 test('the authority signs in once, however many operations and parallel requests follow', async (t) => {
@@ -174,7 +175,7 @@ test('an access token that is about to end is renewed with the refresh token, an
   assert.equal(pds.count('com.atproto.server.createSession'), 2)
 })
 
-test('a token the PDS refuses is replaced and the call made once more, no more than once', async (t) => {
+test('a token the PDS refuses is renewed and the call made once more, no more than once', async (t) => {
   const ws = workspace(t)
   const pds = await fakePds()
   const service = await start(ws, pds.url)
@@ -183,7 +184,8 @@ test('a token the PDS refuses is replaced and the call made once more, no more t
   pds.on['com.atproto.space.getDelegationToken'] = (c, res) => refuse-- > 0 ? json(res, { error: 'ExpiredToken' }, 400) : json(res, { token: 't' })
   assert.equal((await credential(service)).status, 200)
   assert.equal(pds.count('com.atproto.space.getDelegationToken'), 2)
-  assert.equal(pds.count('com.atproto.server.createSession'), 2)
+  assert.equal(pds.count('com.atproto.server.refreshSession'), 1)
+  assert.equal(pds.count('com.atproto.server.createSession'), 1)
   // always refused: two tries, then an error that is not a 401 for the member
   refuse = 1000
   const before = pds.count('com.atproto.space.getDelegationToken')
@@ -275,7 +277,7 @@ test('a failed admission of a DID that is an active member here leaves that memb
   const service = await start(ws, pds.url)
   seedMember(ws, DID1)
   pds.on['com.atproto.memberspace.putMembers'] = (c, res) => {
-    const db = open(ws); db.prepare('INSERT INTO used_tokens (jti_hash,used_at) VALUES (?,?)').run(newKey(DID1, 'j1'), Date.now()); db.close()
+    const db = open(ws); db.prepare('INSERT OR IGNORE INTO used_tokens (jti_hash,used_at) VALUES (?,?)').run(newKey(DID1, 'j1'), Date.now()); db.close()
     json(res, {})
   }
   assert.equal((await admitAs(service, 'u2', DID1, 'j1')).status, 500)
@@ -284,12 +286,42 @@ test('a failed admission of a DID that is an active member here leaves that memb
   // a clean-up that fails is logged and does not change what the caller gets
   seedMember(ws, DID2, 'withdrawn')
   pds.on['com.atproto.memberspace.putMembers'] = (c, res) => {
-    const db = open(ws); db.prepare('INSERT INTO used_tokens (jti_hash,used_at) VALUES (?,?)').run(newKey(DID2, 'j2'), Date.now()); db.close()
+    const db = open(ws); db.prepare('INSERT OR IGNORE INTO used_tokens (jti_hash,used_at) VALUES (?,?)').run(newKey(DID2, 'j2'), Date.now()); db.close()
     json(res, {})
   }
   pds.on['com.atproto.memberspace.removeMembers'] = (c, res) => json(res, { error: 'Boom' }, 500)
   assert.equal((await admitAs(service, 'u3', DID2, 'j2')).status, 500)
-  assert.match(service.stderr, /Could not undo the Space membership/)
+  assert.match(service.stderr, /Could not settle a Space membership yet/)
+})
+
+test('a membership the PDS and the database disagree on is settled later, also after a restart', async (t) => {
+  const ws = workspace(t)
+  const pds = await fakePds()
+  const inSpace = new Set()
+  let down = false
+  const change = (apply) => (c, res) => { if (!down) apply(c.body); json(res, down ? { error: 'Boom' } : {}, down ? 500 : 200) }
+  // The first admission is carried out, but its answer is lost, and from then on the PDS is down.
+  pds.on['com.atproto.memberspace.putMembers'] = (c, res) => { change((body) => inSpace.add(body.members[0].did))({ ...c }, { writeHead() {}, end() {} }); down = true; res.socket.destroy() }
+  pds.on['com.atproto.memberspace.removeMembers'] = change((body) => body.dids.forEach((did) => inSpace.delete(did)))
+  let service = await start(ws, pds.url)
+  assert.equal((await admitAs(service, 'u1', DID1, 'j1')).status, 502)
+  assert.deepEqual([[...inSpace], memberStatus(ws, DID1), checks(ws), pendingRows(ws)], [[DID1], undefined, [DID1], 0])
+  await stop(service)
+
+  // A machine that stopped in the middle of a withdrawal: the PDS has let the member go, the database has not.
+  seedMember(ws, DID2)
+  const db = open(ws)
+  db.prepare('INSERT INTO membership_checks (did,since) VALUES (?,?)').run(DID2, 1)
+  db.prepare('INSERT INTO pending_admissions (sub,did,jti_hash,started_at) VALUES (?,?,?,?)').run(`@withdraw:${DID2}`, DID2, 'old', Date.now() - 600000)
+  db.close()
+  down = false
+  pds.on['com.atproto.memberspace.putMembers'] = change((body) => inSpace.add(body.members[0].did))
+  service = await start(ws, pds.url)
+  for (let i = 0; i < 50 && checks(ws).length; i += 1) await sleep(100)
+  assert.deepEqual([[...inSpace], checks(ws), pendingRows(ws)], [[DID2], [], 0])
+  // Nothing stands in the way of the person who was turned away: a new try is admitted.
+  assert.equal((await admitAs(service, 'u1', DID1, 'j2')).status, 200)
+  assert.deepEqual([[...inSpace].sort(), memberStatus(ws, DID1), checks(ws)], [[DID1, DID2], 'active', []])
 })
 
 test('a failed withdrawal puts back only a member who is still active', async (t) => {
@@ -309,7 +341,7 @@ test('a failed withdrawal puts back only a member who is still active', async (t
   const service = await start(ws, pds.url, labEnv(plc, writer, 8000))
   seedMember(ws, DID1)
   assert.equal((await post(service, '/v1/withdraw', { delegationToken: delegation(DID1, 'j1') })).status, 409)
-  assert.equal(pds.count('com.atproto.memberspace.removeMembers'), 1)
+  assert.ok(pds.count('com.atproto.memberspace.removeMembers') >= 1)
   assert.equal(pds.count('com.atproto.memberspace.putMembers'), 0)
   assert.equal(memberStatus(ws, DID1), 'suspended')
   // control: the member stays active, so the removal is undone

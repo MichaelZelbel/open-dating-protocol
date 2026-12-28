@@ -74,7 +74,9 @@ def check_apps(restored: Path) -> int:
             target = snapshot / name
             if not name or '..' in Path(name).parts or not target.is_file():
                 raise ValueError(f'The snapshot of the app {snapshot.name} lists a file it does not hold')
-            if hashlib.file_digest(target.open('rb'), 'sha256').hexdigest() != digest:
+            with target.open('rb') as handle:
+                actual = hashlib.file_digest(handle, 'sha256').hexdigest()
+            if actual != digest:
                 raise ValueError(f'The snapshot of the app {snapshot.name} does not match its checksums ({name})')
         for dump in ('database.dump', 'vault.dump'):
             with (snapshot / dump).open('rb') as stream:

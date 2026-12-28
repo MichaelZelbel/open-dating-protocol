@@ -220,9 +220,10 @@ ask ODP_EMAIL_FROM 'Sender address for password-reset and invite mail' "no-reply
 ask_smtp() {
   local host='' port='' user=''
   if [[ -n "${1:-}" ]]; then
-    { read -r host; read -r port; read -r user; } < <(python3 - "$1" <<'PY'
-import sys, urllib.parse
-parts = urllib.parse.urlparse(sys.argv[1])
+    # In the environment, not on the command line: every user of this server can list command lines.
+    { read -r host; read -r port; read -r user; } < <(FAILED_SMTP_URL="$1" python3 - <<'PY'
+import os, urllib.parse
+parts = urllib.parse.urlparse(os.environ['FAILED_SMTP_URL'])
 print(parts.hostname or ''); print(parts.port or ''); print(urllib.parse.unquote(parts.username or ''))
 PY
 )
@@ -416,17 +417,17 @@ save_target="${settings_file:-$default_settings}"
 if [[ -n "$settings_file" && "$settings_file" != "$default_settings" && ! -e "$settings_file.before-installer" ]]; then
   cp -p "$settings_file" "$settings_file.before-installer"  # the operator's own file, kept as written
 fi
-# save_settings [yes]: the mail account is written only once it has passed its check (or is the one an earlier run
-# saved), so a mistyped one is never kept to be reused silently by the next run.
+# save_settings [yes]: a new mail account is written only once it has passed its check; until then the one an earlier
+# run saved stays. So a mistyped one is never reused silently by the next run, and never replaces one that works.
 save_settings() {
-  local old_umask; old_umask="$(umask)"; umask 077
+  local old_umask value; old_umask="$(umask)"; umask 077
   {
     echo '# Written by install-home.sh. Root only. Rerun the installer to reuse these answers.'
     for name in ODP_PDS_HOST ODP_ACCOUNTS_HOST ODP_HOME_NAME ODP_CONTACT_EMAIL ODP_EMAIL_FROM ODP_SMTP_URL \
       ODP_AUTHORITY_EMAIL ODP_AUTHORITY_PASSWORD ODP_PARTNERS_FILE ODP_PDS_PORT ODP_HOME_APP_ID ODP_SERVER_IP; do
-      [[ -z "${!name:-}" ]] && continue
-      if [[ "$name" == ODP_SMTP_URL && "${1:-}" != yes && "${!name}" != "$file_smtp" ]] && ! $skip_smtp; then continue; fi
-      printf '%s=%q\n' "$name" "${!name}"
+      value="${!name:-}"
+      if [[ "$name" == ODP_SMTP_URL && "${1:-}" != yes ]] && ! $skip_smtp; then value="$file_smtp"; fi
+      [[ -z "$value" ]] || printf '%s=%q\n' "$name" "$value"
     done
     [[ -z "${ODP_AUTHORITY_RECOVERY_DID:-}" ]] || printf 'ODP_AUTHORITY_RECOVERY_DID=%q\n' "$ODP_AUTHORITY_RECOVERY_DID"
     for name in ODP_LAB_PLC_NETWORK ODP_LAB_PLC_HOST_URL; do

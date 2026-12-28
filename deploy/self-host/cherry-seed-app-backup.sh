@@ -53,13 +53,15 @@ flock -n 9 || die "A snapshot of the app $slug is already running."
 # Built beside the apps directory, on the same file system but outside what the nightly backup archives.
 parent="$(dirname -- "$APPS")"
 old="$parent/.apps-$slug.old"
-# A run that died between its two renames left yesterday's snapshot under the old name: put it back.
+# A run that was killed between its two renames left yesterday's snapshot under the old name: put it back.
 [[ -d "$dest" || ! -d "$old" ]] || mv -T "$old" "$dest"
 work="$(mktemp -d "$parent/.apps-$slug.new.XXXXXX")"
 project="cherry-seed-$slug"
 paused=''
 cleanup() {
   [[ -z "$paused" ]] || docker unpause "$paused" >/dev/null 2>&1 || true
+  # Stopped between the two renames below: yesterday's snapshot goes back, or tonight's backup would have none.
+  [[ -d "$dest" || ! -d "$old" ]] || mv -T -- "$old" "$dest" || true
   rm -rf -- "$work"
 }
 trap cleanup EXIT

@@ -16,7 +16,8 @@ const operator = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-o
 function operate(standby, { command = 'run', kill, options = {} } = {}) {
   const input = JSON.stringify({ command, did: standby.did, config: standby.ctx.config, oldHome: `${standby.ctx.config.accountsOrigin}/old-home`, kill, options })
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [operator, input], { stdio: ['ignore', 'pipe', 'pipe'] })
+    // Some Node 24 versions announce that SQLite is experimental; that is no error of the operator command.
+    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', operator, input], { stdio: ['ignore', 'pipe', 'pipe'] })
     let out = '', err = ''
     child.stdout.on('data', data => { out += data })
     child.stderr.on('data', data => { err += data })

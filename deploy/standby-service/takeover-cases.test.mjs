@@ -74,6 +74,24 @@ test('a chat Space that is open to any app is closed before a chat goes in, and 
   })
 })
 
+test('a member who has been in the account keeps the policy they set for the profile and for the chats', async () => {
+  await withStandby({}, async standby => {
+    const { world, did } = standby
+    await standby.stopAt(asks('com.atproto.space.importRepo'))
+    // The member resets the password, takes the shared app off the profile and allows a backup of the chats.
+    const backup = 'https://backup.example/client.json'
+    const account = world.account()
+    account.password = 'chosen by the member'
+    account.spaces[ownerSpace(did)].policy = homePolicy([APP_CLIENT])
+    account.spaces[chatSpace(did)] = { policy: homePolicy([backup]), records: {} }
+    const result = await standby.run()
+    assert.equal(result.passwordReset, true)
+    assert.deepEqual(account.spaces[ownerSpace(did)].policy, homePolicy([APP_CLIENT]), 'the app the member took off stays off')
+    assert.deepEqual(account.spaces[chatSpace(did)].policy, homePolicy([backup]))
+    assert.deepEqual([heldRecords(standby, ownerSpace(did)).length, heldRecords(standby, chatSpace(did)).length], [profileRecords.length, chatRecords.length])
+  })
+})
+
 // ---- chats that were skipped
 
 const APP_TOKEN = 'app-token-for-tests'
@@ -197,6 +215,23 @@ test('a member who moved away with the recovery key is left alone: run refuses, 
       const row = store.get(did)
       assert.deepEqual([row.status, row.takeover_state, row.primary_down_since], ['active', null, null])
       assert.equal(copyOnDisk(standby), 1, 'the app can now remove the enrolment and with it the copy')
+    })
+  }
+})
+
+test('a run that goes on here hands nothing over while the identity carries another signing key', async () => {
+  for (const step of ['identity', 'activated', 'restored']) {
+    await withStandby({}, async standby => {
+      const { world, store, did } = standby
+      await standby.stopAt(STOPS[step]())
+      const setKey = key => world.recover(data => ({ ...data, verificationMethods: { ...data.verificationMethods, atproto: key } }))
+      await setKey('did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme')
+      await assert.rejects(standby.run(), error => error.code === 'SigningKeyChanged' && error.message.includes(world.account().signing), step)
+      assert.deepEqual([store.get(did).status, store.get(did).takeover_result], ['takeover-running', null], step)
+      // What the message says to do is enough to finish.
+      await setKey(world.account().signing)
+      await standby.run()
+      assertTakenOver(assert, standby)
     })
   }
 })

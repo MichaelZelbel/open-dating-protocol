@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import dns from 'node:dns/promises'
 import net from 'node:net'
 import { DatabaseSync } from 'node:sqlite'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { P256Keypair } from '@atproto/crypto'
 import { createSpaceSigHeaders, isP256DidKey, parseSpaceToken, verifySpaceToken, spaceHostAud } from '@atproto/space'
 import { appSettingsReader, feedTokenPolicy, notifyWebhooks, originPolicy } from './apps-config.mjs'
@@ -61,6 +61,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS issuances (sub TEXT NOT NULL, issued_at INTE
 CREATE TABLE IF NOT EXISTS admissions (sub TEXT PRIMARY KEY, did TEXT UNIQUE NOT NULL, admitted_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active');
 CREATE TABLE IF NOT EXISTS used_tokens (jti_hash TEXT PRIMARY KEY, used_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS pending_admissions (sub TEXT PRIMARY KEY, did TEXT UNIQUE NOT NULL, jti_hash TEXT UNIQUE NOT NULL, started_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS membership_checks (did TEXT PRIMARY KEY, since INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS issuances_by_sub ON issuances(sub, issued_at);
 CREATE INDEX IF NOT EXISTS used_tokens_by_time ON used_tokens(used_at);`)
 const memberships=membershipStore(db)
@@ -82,6 +83,12 @@ const pruneIssues = db.prepare('DELETE FROM issuances WHERE issued_at<?')
 const saveToken = db.prepare('INSERT INTO used_tokens (jti_hash,used_at) VALUES (?,?)')
 const pendingAdmission = db.prepare('INSERT INTO pending_admissions (sub,did,jti_hash,started_at) VALUES (?,?,?,?)')
 const removePending = db.prepare('DELETE FROM pending_admissions WHERE sub=? AND did=? AND jti_hash=?')
+const dropStalePending = db.prepare('DELETE FROM pending_admissions WHERE started_at<?')
+// DIDs whose Space membership at the PDS may differ from this database: noted before the PDS is asked to change it,
+// cleared once both agree. What a crash or a failed clean-up leaves here is put right by settleMemberships().
+const noteCheck = db.prepare('INSERT OR IGNORE INTO membership_checks (did,since) VALUES (?,?)')
+const clearCheck = db.prepare('DELETE FROM membership_checks WHERE did=?')
+const openChecks = db.prepare('SELECT did FROM membership_checks ORDER BY since')
 const feedClient = db.prepare('SELECT id FROM feed_clients WHERE token_hash=?')
 const readWriters = db.prepare('SELECT did,repo_rev,space_rev,active FROM writer_state')
 const writeWriter = db.prepare('INSERT OR REPLACE INTO writer_state (did,repo_rev,space_rev,active) VALUES (?,?,?,?)')
@@ -341,12 +348,31 @@ async function invite(sub) {
   catch (error) { deleteIssue.run(reserved); throw error }
   return {inviteCode:result.code, pdsUrl:config.publicPds}
 }
-// The PDS has the member but this database does not: take the DID out again, unless it is an active member here.
-async function removeUnlessMember(did) {
+const removeMember=(did)=>asAuthority(token=>atCall('com.atproto.memberspace.removeMembers',{space:config.space,dids:[did]},`Bearer ${token}`))
+// Makes the Space at the PDS agree with this database about one DID: an active member here is in it, nobody else is.
+// The caller holds the pending row of this DID. False: not done, so the check stays open and is tried again later.
+async function settleMember(did) {
   try {
-    if (memberships.getMember(did)?.status === 'active') return
-    await asAuthority(token=>atCall('com.atproto.memberspace.removeMembers',{space:config.space,dids:[did]},`Bearer ${token}`))
-  } catch (error) { console.error('Could not undo the Space membership after a failed admission', error.message) }
+    if (memberships.getMember(did)?.status === 'active') await addMember(did)
+    else await removeMember(did)
+    clearCheck.run(did)
+    return true
+  } catch (error) {
+    console.error('Could not settle a Space membership yet; it is tried again every few minutes', error.message)
+    return false
+  }
+}
+let settling = null
+function settleMemberships() {
+  return settling ??= (async () => {
+    dropStalePending.run(Date.now()-300000)
+    for (const { did } of openChecks.all()) {
+      const lock = [`@settle:${did}`,did,randomUUID()]
+      try { pendingAdmission.run(...lock,Date.now()) } catch { continue } // an admission or withdrawal is under way
+      try { if (await settleMember(did)) console.log('Settled a Space membership that an earlier change had left open') }
+      finally { removePending.run(...lock) }
+    }
+  })().catch(error => console.error('Settling Space memberships failed', error.message)).finally(() => { settling = null })
 }
 async function admit(sub, token) {
   const proof = await validateDelegation(token)
@@ -354,7 +380,7 @@ async function admit(sub, token) {
   const jtiHash = tokenHash(proof)
   db.exec('BEGIN IMMEDIATE')
   try {
-    db.prepare('DELETE FROM pending_admissions WHERE started_at<?').run(Date.now()-300000)
+    dropStalePending.run(Date.now()-300000)
     const existing = memberships.getGrant(sub)
     if (existing && existing.did !== did) throw new ApiError(409, 'This account is linked to another AT identity')
     const member = memberships.getMember(did)
@@ -364,20 +390,20 @@ async function admit(sub, token) {
     catch { throw new ApiError(409, 'Admission is already in progress') }
     db.exec('COMMIT')
   } catch (error) { db.exec('ROLLBACK'); throw error }
-  let added = false
   try {
-    added = true // from here on the PDS may have the member, even if its answer never came
+    noteCheck.run(did,Date.now()) // from here on the PDS may have the member, even if its answer never comes
     await addMember(did)
     db.exec('BEGIN IMMEDIATE')
     try {
       memberships.admit(sub,did,Date.now())
+      clearCheck.run(did)
       saveToken.run(jtiHash,Date.now())
       removePending.run(sub,did,jtiHash)
       db.exec('COMMIT')
     } catch(error) { db.exec('ROLLBACK'); throw error }
   } catch(error) {
-    // Undo first, while the pending row still keeps every other admission or withdrawal of this DID out.
-    if (added) await removeUnlessMember(did)
+    // Settle first, while the pending row still keeps every other admission or withdrawal of this DID out.
+    await settleMember(did)
     try { removePending.run(sub,did,jtiHash) } catch (cleanup) { console.error('Could not clear the pending admission', cleanup.message) }
     throw error
   }
@@ -400,24 +426,22 @@ async function withdraw(token) {
   try {
     const checkEmpty=await emptySpaceCheck(did,token)
     await checkEmpty()
-    removed=true // set first: a removal whose answer never came may still have happened
-    await asAuthority(token=>atCall('com.atproto.memberspace.removeMembers',{space:config.space,dids:[did]},`Bearer ${token}`))
+    noteCheck.run(did,Date.now()) // set first: a removal whose answer never came may still have happened
+    removed=true
+    await removeMember(did)
     await checkEmpty()
     db.exec('BEGIN IMMEDIATE')
     try {
       memberships.withdraw(did)
+      clearCheck.run(did)
       directory.update(did,[])
       saveToken.run(jtiHash,Date.now())
       removePending.run(`@withdraw:${did}`,did,jtiHash)
       db.exec('COMMIT')
     }catch(error){db.exec('ROLLBACK');throw error}
   }catch(error){
-    if(removed){
-      try{
-        // Only someone who is still an active member here is put back, not one suspended or withdrawn meanwhile.
-        if(memberships.getMember(did)?.status==='active')await addMember(did)
-      }catch(restoreError){console.error('Membership restoration after failed withdrawal also failed',restoreError.message)}
-    }
+    // Only someone who is still an active member here is put back, not one suspended or withdrawn meanwhile.
+    if(removed)await settleMember(did)
     try{removePending.run(`@withdraw:${did}`,did,jtiHash)}catch(cleanup){console.error('Could not clear the pending withdrawal',cleanup.message)}
     throw error
   }
@@ -631,8 +655,10 @@ const server=http.createServer(async(req,res)=>{
 server.listen(config.port,'127.0.0.1',()=>console.log(`ODP authority service listening on loopback ${config.port}`))
 async function scheduledSync(){
   pruneOld()
+  await settleMemberships()
   try { await refreshWriters(); await notifyWebhooks(currentAppSettings().webhooks) }
   catch(error){console.error('Scheduled Space sync failed',error.message)}
 }
 setInterval(scheduledSync,300000).unref()
 setTimeout(scheduledSync,15000).unref()
+settleMemberships() // what the last run of this service left open

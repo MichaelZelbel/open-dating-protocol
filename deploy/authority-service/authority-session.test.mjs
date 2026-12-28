@@ -108,8 +108,8 @@ test('a failed sign-in is not kept', async () => {
   assert.equal(calls.signIn, 3)
 })
 
-test('a token the PDS refuses is dropped and the call is made exactly once more with a new session', async () => {
-  const { calls, sessions } = setup()
+test('a token the PDS refuses is renewed with the refresh token and the call is made exactly once more', async () => {
+  const { calls, sessions, state } = setup()
   const used = []
   let n = 0
   const result = await sessions.use(async (token) => {
@@ -119,14 +119,28 @@ test('a token the PDS refuses is dropped and the call is made exactly once more 
     return 'ok'
   })
   assert.equal(result, 'ok')
-  assert.equal(calls.signIn, 2)
-  assert.equal(calls.refresh, 0)
+  assert.equal(calls.signIn, 1)
+  assert.equal(calls.refresh, 1)
   // the same token string can repeat when the clock is fake, so count the calls instead
   assert.equal(used.length, 2)
 
   let attempts = 0
   await assert.rejects(sessions.use(async () => { attempts += 1; throw refusal(401, 'AuthenticationRequired') }), (e) => isAuthRefusal(e))
   assert.equal(attempts, 2)
+
+  // Only when the PDS refuses the refresh token as well is the password used.
+  const refusedOnce = () => { let first = true; return async () => { if (first) { first = false; throw refusal(401) } return 'ok' } }
+  state.refresh = async () => { throw refusal(400, 'ExpiredToken') }
+  assert.equal(await sessions.use(refusedOnce()), 'ok')
+  assert.equal(calls.signIn, 2)
+  // A PDS that cannot be reached for the refresh: an error, no password, and the refused token is not used again.
+  state.refresh = async () => { throw new Error('connection refused') }
+  await assert.rejects(sessions.use(refusedOnce()), /connection refused/)
+  await assert.rejects(seen(sessions), /connection refused/)
+  assert.equal(calls.signIn, 2)
+  state.refresh = null
+  await seen(sessions)
+  assert.equal(calls.signIn, 2)
 })
 
 test('an error that is not a refusal of the token is not retried', async () => {
@@ -138,10 +152,10 @@ test('an error that is not a refusal of the token is not retried', async () => {
   assert.equal(calls.signIn, 1)
 })
 
-test('parallel calls that all hit a refused token make one new sign-in', async () => {
+test('parallel calls that all hit a refused token share one renewal', async () => {
   const { calls, sessions, state } = setup()
   await seen(sessions)
-  state.signIn = () => new Promise((r) => setTimeout(r, 30))
+  state.refresh = () => new Promise((r) => setTimeout(r, 30))
   // every caller starts with the old session and is refused once
   const flags = new Map()
   const results = await Promise.all(Array.from({ length: 6 }, (_, i) => sessions.use(async (token) => {
@@ -149,7 +163,8 @@ test('parallel calls that all hit a refused token make one new sign-in', async (
     return token
   })))
   assert.equal(results.length, 6)
-  assert.equal(calls.signIn, 2)
+  assert.equal(calls.refresh, 1)
+  assert.equal(calls.signIn, 1)
 })
 
 test('an access token without a readable exp is trusted only a short time', async () => {
