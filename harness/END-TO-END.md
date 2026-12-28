@@ -3,20 +3,10 @@
 What a person does with this repository today, and what the app check does with it. How to start things is
 in `harness/RUNTIME.md`.
 
-**Cherry Seed does not exist yet.** It arrives under `apps/cherry-seed/` as an export from the owner, and its
-start script will be `deploy/cherry-seed/dev.sh <port>`. Until that script exists, the first section applies
-and the check says so. Once it exists, the sections after it apply; they describe what a developer or a
-person sees, never the code. Each journey asserts "at least one", never an exact count of profiles.
-
-## Until Cherry Seed exists: there is no app to check
-
-1. Look for `deploy/cherry-seed/dev.sh`. If it is not there, stop.
-2. Report **INCOMPLETE**, with the reason "Cherry Seed is not in this checkout yet", and list what was
-   checked instead: `python harness/ci.py` and, where Docker is available, `bash demo/run.sh`.
-3. Do not start the authority service or a demo page and call it the app. Do not write a user interface to
-   have something to check.
-
-**What would make this fail:** a report of PASS for an app that was not started, or a stand-in page.
+Cherry Seed is in `apps/cherry-seed/`, an export from the owner; `deploy/cherry-seed/up.sh` starts it. The
+sections below describe what a developer or a person sees, never the code. Each journey asserts "at least
+one", never an exact count of profiles. A report of PASS for an app that was not started, or for a stand-in
+page, is always wrong: if the app cannot be started, report **INCOMPLETE** and say why.
 
 ## A developer starts the two-homes demo
 
@@ -26,9 +16,9 @@ person sees, never the code. Each journey asserts "at least one", never an exact
 
 **What would make this fail:** a non-zero exit, a scenario error, or anything left running afterwards.
 
-## A developer starts Cherry Seed (once `deploy/cherry-seed/dev.sh` exists)
+## A developer starts Cherry Seed
 
-1. Run `bash deploy/cherry-seed/dev.sh $PORT` with a free port.
+1. Run `bash deploy/cherry-seed/up.sh --name "Cherry Seed $PORT" --port $PORT` with a free port.
 2. Within the boot time, `GET /` answers 200 and the page shows the instance's name.
 3. The page offers a way to look at profiles and a way to create one; look at them, do not fill in a
    form with anything that looks like a real person.
@@ -36,7 +26,7 @@ person sees, never the code. Each journey asserts "at least one", never an exact
 **What would make this fail:** an error page, a page without the instance's name, or a start script that
 needs a secret or a real server.
 
-## A visitor sees only what the owner allowed (once Cherry Seed exists)
+## A visitor sees only what the owner allowed
 
 1. Open the app as a signed-out visitor.
 2. Only the fictional demo profiles are shown, each marked as made up; no private or intimate profile and

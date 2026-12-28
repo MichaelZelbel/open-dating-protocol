@@ -9,8 +9,8 @@ See [factory workflow policy](factory/WORKFLOW_POLICY.md) for factory-specific s
   `.github/workflows/check.yml`: syntax of every installer and script, the JSON files, the Lexicon
   build, the node tests and the Python tests). A change comes with the tests that prove it, next to the
   code (`*.test.mjs`) or in `tests/`.
-- **There is no GitHub check for the factory.** The repository is private on a free plan, so GitHub
-  offers no branch rules. The factory's own checks are the gate. Never change `.github/`.
+- **The factory's own checks are its gate.** GitHub runs the same checks on every pull request and
+  requires them before a merge into main. The factory never changes `.github/`.
 - **Nothing live.** Never contact `pds.opendatingprotocol.com`, `accounts.opendatingprotocol.com` or any
   other real server, never register an account, client or domain, never publish. Tests and demos run on
   loopback or on the demo's internal Docker network (`harness/RUNTIME.md`).

@@ -17,7 +17,7 @@ Example DNS, replacing `pds.example.org` and the address with your own:
 
 ## Install
 
-Copy or clone this private repository onto the Linux server, then run:
+Clone this repository onto the Linux server, then run:
 
 ```sh
 bash install/install-pds.sh --check
@@ -40,7 +40,7 @@ There is no separate Open Dating Protocol network to register with. A publicly r
 3. Create an account on the PDS, or migrate an existing account using the [official migration guide](https://atproto.com/guides/account-migration). Never wipe a live PDS and recreate its accounts as an update.
 4. Keep the PDS current with the [official update path](https://github.com/bluesky-social/pds#updating-your-pds) and back up `/pds`.
 
-This gives a user a choice of AT Protocol host. It does **not** yet let Cherishly or another dating client read a private Open Dating Protocol profile. That requires a completed record format and a client that uses Spaces. A PDS can handle a basic space's access and raw writer list; richer search is up to each app.
+This gives a user a choice of AT Protocol host. It does **not** make a home that dating apps can use: for that, follow the [complete home guide](../deploy/self-host/FULL-HOME.md), which adds the dating Space and the account service apps talk to.
 
 ## Two-host pilot
 

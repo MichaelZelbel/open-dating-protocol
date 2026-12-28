@@ -29,12 +29,19 @@ loopback traffic and that test times out). Save the whole output in `$ARTIFACTS_
 
 ## Start the app
 
-**Cherry Seed does not exist yet.** It will arrive under `apps/cherry-seed/` as an export Mission Control
-carries over, with its start script `deploy/cherry-seed/dev.sh`. Until that script exists, **there is no
-app to start, and the app check reports INCOMPLETE** with that reason. It never invents a user interface,
-never calls a made-up page a pass, and never builds a stand-in app to have something to click.
+The app is Cherry Seed (`apps/cherry-seed/`, an export the owner carries over):
 
-Until then, the only things that actually run are the two parts the repository ships:
+```bash
+bash deploy/cherry-seed/up.sh --name "Cherry Seed $PORT" --port "$PORT"
+```
+
+Pick a free port and a name of your own (never a fixed one: several checkouts may run at once). The app is
+ready when `http://127.0.0.1:$PORT/` answers 200 and the page shows the instance's name. Stop it, and nothing
+else, with `bash deploy/cherry-seed/down.sh --name "Cherry Seed $PORT"`; that also deletes its data. If it cannot
+be started, the app check reports INCOMPLETE with the reason. It never invents a user interface and never
+calls a made-up page a pass.
+
+Two more parts run without the app:
 
 - **The authority service** (`deploy/authority-service/server.mjs`), checked by its node tests (the
   `unit` rung) and by `deploy/authority-service/health.sh` where a script needs it.
@@ -44,18 +51,6 @@ Until then, the only things that actually run are the two parts the repository s
   pulled and one is built), and ends with the scenario's own result. `demo/migration-run.sh` and
   `demo/standby-run.sh` do the same for account migration and standby homes. They need Docker with
   `docker compose`, `openssl` and network access to pull the images the first time.
-
-**Once `deploy/cherry-seed/dev.sh` exists**, start the app as:
-
-```bash
-bash deploy/cherry-seed/dev.sh "$PORT"
-```
-
-Pick a free port (never a fixed one: several checkouts may run at once). The app is ready when
-`http://127.0.0.1:$PORT/` answers 200 and the page shows the instance's name ("Cherry Seed" unless the
-instance is configured with its own). It runs against its own demo homes on an internal Docker network, as
-`demo/run.sh` does. Stop what you started (the process or the Compose project you started, nothing else)
-when you are done.
 
 ## Docker on this machine
 

@@ -44,6 +44,7 @@ body:
         - The account service
         - The standby service
         - The account migration tool
+        - Cherry Seed, the sample app
         - An installer or deploy script
         - Something else
 

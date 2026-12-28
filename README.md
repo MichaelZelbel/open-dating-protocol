@@ -15,8 +15,8 @@ Since 16 November 2026 this host has held real Cherishly profiles, and on 3 Dece
 | Part | Job |
 | --- | --- |
 | Personal Data Server (PDS) | Hosts an AT Protocol account and its records. With Spaces, it can also host a space and its access rules. |
-| Spaces | Expected to hold dating data with permissioned access. Spaces has been in public beta since 1 December 2026. |
-| Dating client | Shows and edits profiles, follows the shared rules, and applies its own matching and safety rules. Cherishly would be one client; other apps could join. |
+| Spaces | Holds dating data and controls who may read it. Spaces has been in public beta since 1 December 2026. |
+| Dating client | Shows and edits profiles, follows the shared rules, and applies its own matching and safety rules. Cherishly is the first client; other apps can join. |
 
 Two independently operated PDS hosts would give people a choice of where to keep their accounts. They would not, by themselves, make two independent dating services or guarantee that every client deletes its copies of data.
 
@@ -26,10 +26,11 @@ Two independently operated PDS hosts would give people a choice of where to keep
 - [Protocol changes](spec/CHANGES.md): corrections to Space URI validation and optional client/member identifiers.
 - [Media design](spec/MEDIA.md): ordered profile images and short video blobs on the account's PDS, with the limits and client playback work.
 - [Profile Lexicon](lexicons/com/opendatingprotocol/profile.json), [listing Lexicon](lexicons/com/opendatingprotocol/listing.json), and [dating Space type](lexicons/com/opendatingprotocol/datingSpace.json): published under the neutral authority DID. [Single](spec/examples/single-profile.json), [couple](spec/examples/profile.json), [video](spec/examples/video-profile.json), and [listing](spec/examples/listing.json) examples have matching JSON Schemas for design checks.
+- Chats: [chat Space type](lexicons/com/opendatingprotocol/chatSpace.json), [chat](lexicons/com/opendatingprotocol/chat.json) and [chat message](lexicons/com/opendatingprotocol/chatMessage.json) Lexicons. Each person keeps their own copy of a chat in a Space of their own. Intimate tags: [intimate Space type](lexicons/com/opendatingprotocol/intimateSpace.json) and [intimate profile](lexicons/com/opendatingprotocol/intimateProfile.json). These have no JSON Schemas yet.
 - [Complete home installer](deploy/self-host/FULL-HOME.md): fresh server to running home with one command, for people who want to run their own node.
 - [Cherry Seed on one machine](deploy/cherry-seed/README.md): one command starts a runnable Cherry Seed (Supabase backend, app, optional local home) in Docker for a trial, and one command removes it.
 - [Durable self-host setup](deploy/self-host/README.md): the PDS installer and production authority/account-service overlay, with health recovery, backups, neutral mail, a separate reverse proxy, and an optional loader for ten clearly fictional example identities.
-- [Cherishly connection contract](docs/CHERISHLY-SPACES.md): account invitations, membership, Space access and change feed.
+- [App contract](docs/CHERISHLY-SPACES.md): what any dating app, not only Cherishly, calls on a home: account invitations, membership, Space access and change feed.
 - [Standby homes](docs/STANDBY-HOME.md): a live copy of a member's profile on a second home, and takeover if the primary home is lost.
 - [Account migration](docs/ACCOUNT-MIGRATION.md): tested private Space export/import, media and user-held recovery key sequence.
 - [Upstream PDS guide](docs/HOSTING.md) and [wrapper](install/install-pds.sh): the official standard PDS installer for a fresh Linux server with free ports 80/443.
@@ -44,6 +45,8 @@ A complete independent home (account server, private dating Space, invite and ad
 1. Get a fresh server and point three DNS records at it: `pds.example.org`, `*.pds.example.org` and `accounts.example.org`.
 2. Run `sudo bash deploy/self-host/install-home.sh` from a copy of this repository.
 3. Answer the questions (names, contact and mail account, the dating app to trust). It creates every secret it can, checks DNS, mail and the app's age-check endpoint, and tells you exactly what is missing.
+
+A home needs at least one dating app that checks that its members are adults. If you have no app, install the sample app Cherry Seed together with a home instead, in one command: see [Cherry Seed on a server](deploy/self-host/README.md#cherry-seed).
 
 The [complete home guide](deploy/self-host/FULL-HOME.md) covers the questions, unattended installs, the recovery key and what is trusted. The lower-level [self-host guide](deploy/self-host/README.md) describes the base PDS installer (`deploy/self-host/install.sh`) and the production overlay it is built from.
 
