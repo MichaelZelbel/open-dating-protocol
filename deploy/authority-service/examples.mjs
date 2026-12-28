@@ -218,8 +218,6 @@ export function loadState(home){
   const state=JSON.parse(fs.readFileSync(home.statePath,'utf8'))
   if(state.version!==1||state.host!==home.host||state.spaceUri!==home.space||
      state.accounts?.length!==10)fail('Existing example state does not match this home')
-  if(state.fixtureDigest!==home.fixtureDigest)
-    fail('The fictional fixture pack changed; remove the examples before loading the new revision')
   for(const [index,item] of state.accounts.entries()){
     const expected=identity(home,EXAMPLE_IDS[index])
     if(item.id!==expected.id||item.did!==expected.did||item.handle!==expected.handle)
@@ -409,6 +407,9 @@ async function uploadBlob(client,token,bytes,mime){
 /** Mint ten identities and publish their first did:web documents. No PLC write. */
 export async function prepareIdentities(home,accounts){
   let state=loadState(home)
+  // Only loading writes the fixtures. Status and remove have to work after an update changed them.
+  if(state&&state.fixtureDigest!==home.fixtureDigest)
+    fail('The fictional fixture pack changed; remove the examples before loading the new revision')
   if(!state){
     for(const id of EXAMPLE_IDS){
       const item=identity(home,id)

@@ -482,7 +482,7 @@ test('an existing account on an example handle stops the load before any write',
 })
 
 test('a changed fixture pack stops a rerun instead of rewriting live records', async t=>{
-  const {home,dir}=await makeHome(t)
+  const {home,pds,dir}=await makeHome(t)
   await examples.load(home)
   const file=path.join(dir,'fixtures','demo-profiles.json')
   const fixture=JSON.parse(fs.readFileSync(file,'utf8'))
@@ -492,6 +492,13 @@ test('a changed fixture pack stops a rerun instead of rewriting live records', a
   changed.docRetry={attempts:1,wait:0}
   changed.publicFetch=home.publicFetch
   await assert.rejects(examples.load(changed),/fixture pack changed/)
+
+  // The way out that the message names has to work, and so does looking first.
+  assert.equal((await examples.status(changed)).accounts.length,10)
+  assert.equal((await examples.remove(changed)).removed.length,10)
+  assert.equal(pds.state.accounts.size,0)
+  assert.deepEqual([...pds.state.members.keys()],[REAL_MEMBER])
+  assert.equal((await examples.load(changed)).created.length,10)
 })
 
 test('a home that does not publish a document says so instead of creating accounts', async t=>{
