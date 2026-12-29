@@ -75,8 +75,8 @@ Deno.test("pictureItems names every image and poster, never a video", () => {
 Deno.test(
   "others do not get a hidden picture, or a video whose poster is hidden, and keep the other indices",
   () => {
-    const manifest = pictureManifest(profile, gates([CID_A, CID_P]), false);
-    assertEquals(manifest, { images: [{ index: 1, alt: "Second" }], videos: [] });
+    const manifest = pictureManifest(profile, gates([CID_A, CID_P]), false, "Anna");
+    assertEquals(manifest, { images: [{ index: 1, alt: "Picture 1 of Anna" }], videos: [] });
     assertEquals(mayServe(profile, gates([CID_A, CID_P]), "image", 0, false), false);
     assertEquals(mayServe(profile, gates([CID_A, CID_P]), "image", 1, false), true);
     assertEquals(mayServe(profile, gates([CID_A, CID_P]), "poster", 0, false), false);
@@ -95,11 +95,33 @@ Deno.test("the owner keeps every picture and is told which is not shown, and eac
 });
 
 Deno.test("others are never told a state", () => {
-  const manifest = pictureManifest(profile, gates([CID_A]), false);
+  const manifest = pictureManifest(profile, gates([CID_A]), false, "Anna");
   assertEquals(manifest, {
-    images: [{ index: 1, alt: "Second" }],
-    videos: [{ index: 0, alt: "Clip" }],
+    images: [{ index: 1, alt: "Picture 1 of Anna" }],
+    videos: [{ index: 0, alt: "Video 1 of Anna" }],
   });
+});
+
+Deno.test("others never read the description in the record, which nobody checked", () => {
+  const told = {
+    ...profile,
+    images: profile.images.map((item) => ({ ...item, alt: "Write to me at anna@test.invalid" })),
+    videos: profile.videos.map((item) => ({ ...item, alt: "My number is 0123" })),
+  };
+  assertEquals(pictureManifest(told, gates([]), false, "Anna and Ben"), {
+    images: [
+      { index: 0, alt: "Picture 1 of Anna and Ben" },
+      { index: 1, alt: "Picture 2 of Anna and Ben" },
+    ],
+    videos: [{ index: 0, alt: "Video 1 of Anna and Ben" }],
+  });
+  // a name that could not be read leaves the text without one
+  assertEquals(pictureManifest(told, gates([]), false, "").images[1], {
+    index: 1,
+    alt: "Picture 2",
+  });
+  // the owner reads their own words
+  assertEquals(pictureManifest(told, gates([]), true, "").images[0]!.alt, told.images[0]!.alt);
 });
 
 Deno.test("mediaItems also asks about every video itself, under its own kind", () => {
@@ -113,12 +135,12 @@ Deno.test("mediaItems also asks about every video itself, under its own kind", (
 
 Deno.test("a harmless poster never lets an unchecked video through to others", () => {
   const unchecked = gates([], false);
-  assertEquals(pictureManifest(profile, unchecked, false).videos, []);
+  assertEquals(pictureManifest(profile, unchecked, false, "Anna").videos, []);
   assertEquals(mayServe(profile, unchecked, "video", 0, false), false);
   assertEquals(mayServe(profile, unchecked, "poster", 0, false), false);
   // the pictures still show
   assertEquals(mayServe(profile, unchecked, "image", 0, false), true);
-  assertEquals(pictureManifest(profile, unchecked, false).images.length, 2);
+  assertEquals(pictureManifest(profile, unchecked, false, "Anna").images.length, 2);
 });
 
 Deno.test(
@@ -179,7 +201,9 @@ Deno.test("the gate's state is read only when it is one it knows", async () => {
 });
 
 Deno.test("a video the gate passes, with its poster, reaches others (an example profile)", () => {
-  assertEquals(pictureManifest(profile, gates([]), false).videos, [{ index: 0, alt: "Clip" }]);
+  assertEquals(pictureManifest(profile, gates([]), false, "Anna").videos, [
+    { index: 0, alt: "Video 1 of Anna" },
+  ]);
   assertEquals(mayServe(profile, gates([]), "video", 0, false), true);
 });
 
@@ -352,8 +376,8 @@ Deno.test(
     assertEquals(mayServe(odd, result, "image", 0, false), false);
     assertEquals(mayServe(odd, result, "image", 1, false), true);
     assertEquals(mayServe(odd, result, "video", 0, false), false);
-    assertEquals(pictureManifest(odd, result, false), {
-      images: [{ index: 1, alt: "Second" }],
+    assertEquals(pictureManifest(odd, result, false, "Anna"), {
+      images: [{ index: 1, alt: "Picture 1 of Anna" }],
       videos: [],
     });
   },

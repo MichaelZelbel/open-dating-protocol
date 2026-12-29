@@ -125,7 +125,11 @@ async function handle({ request }: { request: Request }): Promise<Response> {
             { operation: `assistant-${operation}`, args },
             `${appName()} could not complete that profile-home action. Try again.`,
           );
-          if (operation === "create-profile") profileWritten = true;
+          if (
+            operation === "create-profile" ||
+            (operation === "change" && queuesCheck(String(args["action"])))
+          )
+            profileWritten = true;
           return result;
         },
       },

@@ -1,4 +1,4 @@
-# Sourced by install.sh and install-production-authority.sh; not run on its own.
+# Sourced by install.sh, install-home.sh, install-cherry-seed.sh and install-production-authority.sh; not run on its own.
 #
 # The account server runs as its own locked system account, never as a login account. On most Linux
 # servers number 1000 is the first ordinary login account, and any process of the same number can read
@@ -11,14 +11,36 @@ PDS_USER='odp-pds'
 # Nothing the installers call while they hold it takes it again (health.sh and the account service check
 # only wait for it, and give up quietly).
 pds_take_lock() {
+  local seconds="${ODP_PDS_LOCK_WAIT:-600}"
   exec 9>"${ODP_PDS_LOCK:-/run/odp-pds.lock}"
-  flock -w "${ODP_PDS_LOCK_WAIT:-120}" 9 || {
-    echo 'The PDS is busy (a backup is probably running). Run this again in a few minutes.' >&2
+  flock -n 9 && return 0
+  echo "The PDS is busy (a backup is probably running). Waiting for it to finish, at most $seconds seconds." >&2
+  flock -w "$seconds" 9 || {
+    echo 'The PDS is still busy (a backup is probably running). No data is lost. Run this again in a few minutes.' >&2
     return 1
   }
 }
 pds_release_lock() {
   exec 9>&-
+}
+
+# pds_refuse_alpha_data DATA_DIR
+# A home that ran the Spaces alpha is not updated in place: the beta server starts on its data but never becomes
+# healthy, and the home would be down. Called before anything is changed. The table named here was made by the alpha
+# only. A database that is missing or cannot be read is not alpha data; the installer's own checks deal with it.
+pds_refuse_alpha_data() {
+  python3 - "$1/account.sqlite" <<'PY' || return 0
+import sqlite3, sys
+try:
+    db = sqlite3.connect(f'file:{sys.argv[1]}?mode=ro', uri=True, timeout=10)
+    found = db.execute("select 1 from sqlite_master where type = 'table' and name = 'kem_key_backfill_lease'").fetchone()
+except sqlite3.Error:
+    found = None
+raise SystemExit(0 if found else 1)
+PY
+  echo 'This home still holds data of the Spaces alpha. The Spaces beta cannot run on it, so this home cannot be updated in place.' >&2
+  echo 'Nothing was changed. Set up a new home and move the accounts to it: docs/ACCOUNT-MIGRATION.md.' >&2
+  return 1
 }
 
 # Rewrites one KEY=value line of an env file, or appends it. The new file replaces the old one in one step,

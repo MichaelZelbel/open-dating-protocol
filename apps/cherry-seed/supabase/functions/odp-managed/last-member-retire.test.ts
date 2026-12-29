@@ -137,6 +137,7 @@ async function retireAs(setup: Setup) {
         return json(null);
       if (url.pathname === "/rest/v1/rpc/claim_odp_owner_migration") return json("claim-1");
       if (url.pathname === "/rest/v1/rpc/hold_chat_copies") return json(true);
+      if (url.pathname === "/rest/v1/rpc/begin_solo_account_deletion") return json(true);
       if (url.pathname === "/rest/v1/rpc/finish_odp_owner_migration") return json(null);
       if (url.pathname === "/rest/v1/rpc/inactivate_odp_profile") {
         seen.inactivated++;

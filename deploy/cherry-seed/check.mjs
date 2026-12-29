@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { accountCallHeaders, OPEN_ACCOUNT, signUpData } from './app-page.mjs'
 import { collectorDiagnosticsEnv } from './managed-check-diagnostics.mjs'
 import { forEveryone, removeAll } from './check-steps.mjs'
 import { homeProfileCheck, openOwnerSession } from './managed-check.mjs'
@@ -105,7 +106,7 @@ const [first, second] = people
 const toDelete = []
 
 async function signUpAndIn(person) {
-  const user = await api('/auth/v1/signup', { body: { email: person.email, password: person.password, data: { name: person.name, age: person.age, adult: true, consent: true } } })
+  const user = await api('/auth/v1/signup', { body: { email: person.email, password: person.password, data: signUpData(person) } })
   toDelete.push(user.user?.id ?? user.id)
   const session = await api('/auth/v1/token?grant_type=password', { body: { email: person.email, password: person.password } })
   person.token = session.access_token
@@ -121,20 +122,21 @@ async function makeProfile(person) {
   person.lightId = light?.id
   return light?.headline === person.headline ? undefined : 'the profile was not read back'
 }
-// With a home, the profile lands there: the app's functions open the member's account on the home (the same
-// session the browser gets), the profile is written into the member's own space on the home's PDS, and read back from it.
+// With a home, the profile lands there: the app's functions open the member's account on the home and, as they do for
+// the browser, write the profile into the member's own space on the home's PDS and read it back from there.
 async function profileOnHome(person) {
   const { session, failure, collectorStatus } = await openOwnerSession((id) => request('/functions/v1/odp-managed', {
-    token: person.token, body: { operation: 'owner-session' }, headers: { 'x-cherry-seed-check-id': id },
+    token: person.token, body: OPEN_ACCOUNT, headers: { 'x-cherry-seed-check-id': id },
   }), project)
   if (failure) {
     if (process.env[collectorDiagnosticsEnv] === '1') console.error(collectorStatus)
     return failure
   }
-  const home = projectContainers().find((id) => docker('inspect', '--format', '{{index .Config.Labels "com.docker.compose.service"}}', id) === 'home')
-  const input = JSON.stringify({ did: session.did, accessJwt: session.accessJwt, spaceUri: session.spaceUri, displayName: person.headline })
-  const out = execFileSync('docker', ['exec', '-i', home, 'node', '/code/home.mjs', 'member'], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] })
-  return JSON.parse(out).displayName === person.headline ? undefined : 'the profile read back from the home is not the one written'
+  const profile = { space: session.spaceUri, repo: session.did, collection: 'com.opendatingprotocol.profile', rkey: 'self' }
+  const inAccount = (method, { query, body } = {}) => api('/functions/v1/odp-managed', { token: person.token, body, headers: accountCallHeaders(session, method, query) })
+  await inAccount('com.atproto.space.putRecord', { body: { ...profile, validate: false, record: { $type: profile.collection, displayName: person.headline } } })
+  const stored = await inAccount('com.atproto.space.getRecord', { query: profile })
+  return stored.value?.displayName === person.headline ? undefined : 'the profile read back from the home is not the one written'
 }
 async function browseLikeMatchChat() {
   const found = await api(`/rest/v1/listings?select=id&headline=eq.${encodeURIComponent(first.headline)}`, { token: second.token, method: 'GET' })
@@ -204,4 +206,7 @@ if (instance.CS_WITH_HOME === 'true') {
 }
 
 for (const { label, ok, why } of results) console.log(`${ok ? 'PASS' : 'FAIL'} ${label}${ok ? '' : ` (${why})`}`)
+if (instance.CS_WITH_HOME !== 'true') {
+  console.log('NOTE this instance has no home, so a member cannot save a profile in the app. Start one with up.sh --with-home for that.')
+}
 process.exit(results.every((result) => result.ok) ? 0 : 1)

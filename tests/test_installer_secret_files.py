@@ -52,7 +52,7 @@ class InstallerSecretFiles(unittest.TestCase):
     def test_home_checks_both_files_before_installing_base_tools(self):
         checkout = self.root / 'deploy' / 'self-host'
         checkout.mkdir(parents=True)
-        for name in ('install-home.sh', 'read-secret-file.sh'):
+        for name in ('install-home.sh', 'read-secret-file.sh', 'pds-user.sh', 'service-packages.sh'):
             shutil.copyfile(SELF_HOST / name, checkout / name)
         (checkout / 'install-prerequisites.sh').write_text('printf "BASE TOOLS\n"; exit 99\n')
         partner = self.root / 'partner'

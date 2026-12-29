@@ -361,6 +361,13 @@ select option {
   cursor: pointer;
   min-height: 24px;
 }
+.pl-linkbtn.pl-wrong-address {
+  min-width: 44px;
+  min-height: 44px;
+}
+.pl-sent-to strong {
+  overflow-wrap: anywhere;
+}
 .pl-textlink {
   font-weight: 700;
   text-decoration: underline;
@@ -1125,7 +1132,38 @@ textarea:focus-visible {
   z-index: 95;
   display: grid;
   justify-items: center;
+  gap: var(--space-2);
   pointer-events: none;
+}
+/* an error, or something to do: it stays until it is closed */
+.pl-toast.pl-toast-stays {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: 4px;
+  border-radius: 26px;
+  pointer-events: auto;
+}
+.pl-toast-stays p {
+  flex: 1;
+  margin: 0;
+  padding-block: 8px;
+}
+.pl-toast-stays button {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+.pl-toast-stays button:focus-visible {
+  outline-color: var(--canvas);
 }
 .pl-toast {
   padding: 12px 20px;
@@ -1507,10 +1545,12 @@ video.pl-media-item {
 }
 
 /* likes */
+/* The line is drawn inside the row, so the chosen tab's mark covers it without standing out of the row: a tab one
+   pixel lower than the row gave it a scroll bar of its own wherever scroll bars are always shown (Windows). */
 .pl-tabs-row {
   display: flex;
   gap: var(--space-2);
-  border-bottom: 1px solid var(--line);
+  box-shadow: inset 0 -1px 0 var(--line);
   margin-bottom: var(--space-5);
   overflow-x: auto;
 }
@@ -1527,7 +1567,6 @@ video.pl-media-item {
   font: 700 1rem/1 var(--font-sans);
   cursor: pointer;
   white-space: nowrap;
-  margin-bottom: -1px;
 }
 .pl-tabs-row button[aria-selected="true"] {
   color: var(--ink);
@@ -2218,6 +2257,10 @@ video.pl-media-item {
     box-shadow: none;
     text-align: center;
   }
+  .pl-toast.pl-toast-stays {
+    border-radius: 0;
+    text-align: left;
+  }
   html:has(.pl-toast) {
     overflow-anchor: none;
   }
@@ -2780,7 +2823,8 @@ video.pl-media-item {
 
 .pl-tag-example {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
+  /* the accent alone reads 4.1:1 on its own tint; small text needs 4.5 */
+  color: color-mix(in srgb, var(--accent) 86%, black);
 }
 .pl-tags {
   display: flex;
@@ -2880,6 +2924,10 @@ video.pl-media-item {
 .pl-signin-aside li + li {
   margin-top: var(--space-2);
 }
+/* a link inside a sentence: more room for a finger, the same line height */
+.pl-signin-aside li a {
+  padding-block: 10px;
+}
 .pl-tabs-row a {
   display: inline-flex;
   align-items: center;
@@ -2890,7 +2938,6 @@ video.pl-media-item {
   font: 700 1rem/1 var(--font-sans);
   text-decoration: none;
   white-space: nowrap;
-  margin-bottom: -1px;
 }
 .pl-tabs-row a[aria-selected="true"] {
   color: var(--ink);
@@ -3712,6 +3759,15 @@ video.pl-media-item {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: var(--space-5);
+}
+.pl-faces-more {
+  margin-top: var(--space-6);
+  text-align: center;
+}
+.pl-faces-more a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
 }
 .pl-face {
   margin: 0;
@@ -5121,7 +5177,7 @@ video.pl-media-item {
   column-gap: 0.5em;
 }
 .pl-ktt-date {
-  white-space: nowrap;
+  text-align: center;
 }
 .pl-ktt-metaline .pl-linkbtn {
   white-space: nowrap;
@@ -5498,6 +5554,50 @@ video.pl-media-item {
   background: var(--accent);
   border-color: var(--accent);
 }
+/* "Curious": one more answer on its own line under the five, the same tile in every way (shape,
+   size and colours come from the rules above), so it reads as one more choice. Only the small heart
+   is its own: beside the word, above it where the tile is narrow (a phone). */
+.pl-ktt-scale .pl-ktt-curious {
+  grid-column: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 1px 5px;
+}
+.pl-ktt-scale .pl-ktt-curious svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.pl-ktt-scale .pl-ktt-curious svg.is-on {
+  color: inherit;
+  fill: currentColor;
+}
+.pl-ktt-scale .pl-ktt-curious:disabled {
+  cursor: default;
+}
+/* a role the person is Curious about: the word and a small heart where the percentage and hearts go */
+.pl-ktt-curmark {
+  grid-column: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: color-mix(in srgb, var(--accent) 80%, var(--ink));
+}
+.pl-ktt-curmark svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+}
 .pl-ktt-nav {
   display: flex;
   gap: var(--space-3);
@@ -5732,6 +5832,13 @@ video.pl-media-item {
 .pl-ktt-keepcard.is-kept {
   gap: var(--space-2);
 }
+.pl-ktt-remind {
+  margin-top: var(--space-3);
+  text-align: left;
+}
+.pl-ktt-remind .pl-ktt-small {
+  margin: 0;
+}
 .pl-ktt-keepcard .pl-ktt-actions {
   justify-content: start;
 }
@@ -5836,6 +5943,29 @@ video.pl-media-item {
 .pl-ktt-cres li.is-miss > span:first-child {
   color: var(--no);
 }
+/* an area with only Curious lines to talk about: neither a tick nor a cross */
+.pl-ktt-cres .pl-ktt-talk {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.84rem;
+  color: var(--ink-soft);
+}
+.pl-ktt-cres .pl-ktt-talk strong {
+  display: block;
+  font-weight: 700;
+  color: color-mix(in srgb, var(--accent) 80%, var(--ink));
+}
+.pl-ktt-cres .pl-ktt-talk ul {
+  display: grid;
+  gap: 2px;
+  margin: 2px 0 0;
+  padding-left: 1.1em;
+  list-style: disc;
+}
+.pl-ktt-cres .pl-ktt-talk li {
+  display: list-item;
+  font-size: inherit;
+}
 .pl-ktt-cres small {
   display: block;
   font-size: 0.84rem;
@@ -5888,7 +6018,8 @@ video.pl-media-item {
   .pl-ktt-pct {
     grid-area: pct;
   }
-  .pl-ktt-hearts {
+  .pl-ktt-hearts,
+  .pl-ktt-curmark {
     grid-area: hearts;
   }
   .pl-ktt-name {

@@ -47,7 +47,7 @@ describe("OwnerSpaceMedia", () => {
       ],
     });
     render(<OwnerSpaceMedia householdId="hh_a" />);
-    expect(await screen.findByText("Checked. Others see it.")).toBeTruthy();
+    expect(await screen.findByText("Checked. Others see it with your profile.")).toBeTruthy();
     expect(
       screen.getAllByText("Being checked. Others will see it once the check has passed it."),
     ).toHaveLength(2);

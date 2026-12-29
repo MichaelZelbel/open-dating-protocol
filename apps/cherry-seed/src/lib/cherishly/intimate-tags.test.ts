@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { State } from "@/protocol/types";
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -22,9 +22,86 @@ const state = {
 } as unknown as State;
 
 beforeEach(async () => {
+  vi.useFakeTimers();
   vi.resetModules();
   invoke.mockReset();
   tags = await import("./intimate-tags");
+});
+
+afterEach(() => vi.useRealTimers());
+
+describe("an open page, which reads the board every five seconds", () => {
+  const SHOWN = {
+    ...SETTINGS,
+    settings: { tags: ["dominant"], show: true, visibility: "matches", appIds: ["cherishly"] },
+  };
+  const askedAbout = () =>
+    invoke.mock.calls
+      .filter(([, o]) => o.body.operation === "intimate-view")
+      .map(([, o]) => o.body.personIds as string[]);
+  const board = (people: string[], likes: { id: string; status: string }[] = []) =>
+    ({
+      households: people.map((id) => ({ id: `hh_${id}`, people: [{ id, name: id }] })),
+      likes: likes.map((like) => ({
+        ...like,
+        from_household_id: "hh_p_sam",
+        to_household_id: "hh_p_alex",
+      })),
+    }) as unknown as State;
+  const answers = (views: unknown) =>
+    invoke.mockImplementation((_name, o) =>
+      Promise.resolve({
+        data: o.body.operation === "intimate-view" ? views : SHOWN,
+        error: null,
+      }),
+    );
+
+  it("asks once in five minutes, and about somebody new alone", async () => {
+    answers({ ok: true, tagsByPerson: {} });
+    for (let i = 0; i < 12; i++) {
+      await tags.withIntimateTags(board(["p_sam", "p_alex"]), "p_sam");
+      vi.advanceTimersByTime(5_000);
+    }
+    expect([asked().length, askedAbout()]).toEqual([1, [["p_alex"]]]);
+    await tags.withIntimateTags(board(["p_sam", "p_alex", "p_kim"]), "p_sam");
+    expect([asked().length, askedAbout()]).toEqual([1, [["p_alex"], ["p_kim"]]]);
+    vi.advanceTimersByTime(5 * 60_000);
+    await tags.withIntimateTags(board(["p_sam", "p_alex"]), "p_sam");
+    expect([asked().length, askedAbout().length]).toEqual([2, 3]);
+  });
+
+  it("asks at once after a new match and after a save", async () => {
+    answers({ ok: true, tagsByPerson: {} });
+    await tags.withIntimateTags(
+      board(["p_sam", "p_alex"], [{ id: "k", status: "waiting" }]),
+      "p_sam",
+    );
+    const matched = board(["p_sam", "p_alex"], [{ id: "k", status: "matched" }]);
+    await tags.withIntimateTags(matched, "p_sam");
+    expect(askedAbout()).toHaveLength(2);
+    await tags.saveIntimateTags({ tags: [], show: false, visibility: "nobody", appIds: [] });
+    await tags.withIntimateTags(matched, "p_sam");
+    expect(askedAbout()).toHaveLength(3);
+  });
+
+  it("asks anew after signing out", async () => {
+    answers({ ok: true, tagsByPerson: {} });
+    await tags.withIntimateTags(board(["p_sam", "p_alex"]), "p_sam");
+    tags.forgetIntimateTags();
+    await tags.withIntimateTags(board(["p_sam", "p_alex"]), "p_sam");
+    expect([asked().length, askedAbout().length]).toEqual([2, 2]);
+  });
+
+  it("asks again half a minute after nobody answered", async () => {
+    answers({ ok: false });
+    await tags.withIntimateTags(board(["p_sam", "p_alex"]), "p_sam");
+    vi.advanceTimersByTime(20_000);
+    await tags.withIntimateTags(board(["p_sam", "p_alex"]), "p_sam");
+    expect(askedAbout()).toHaveLength(1);
+    vi.advanceTimersByTime(11_000);
+    await tags.withIntimateTags(board(["p_sam", "p_alex"]), "p_sam");
+    expect(askedAbout()).toHaveLength(2);
+  });
 });
 
 describe("the intimate tags of a member with a dating account of their own", () => {
@@ -45,12 +122,15 @@ describe("the intimate tags of a member with a dating account of their own", () 
     expect((await tags.myIntimateTags()).ok).toBe(true);
     await tags.withIntimateTags(state, "p_sam");
     await tags.withIntimateTags(state, "p_sam");
-    expect(asked()).toHaveLength(5);
+    expect(asked()).toHaveLength(4);
   });
 
-  it("are asked for again after any other failure", async () => {
+  it("are asked for again after any other failure, but not at once", async () => {
     invoke.mockResolvedValue({ data: null, error: new Error("offline") });
     await tags.withIntimateTags(state, "p_sam");
+    await tags.withIntimateTags(state, "p_sam");
+    expect(asked()).toHaveLength(1);
+    vi.advanceTimersByTime(31_000);
     await tags.withIntimateTags(state, "p_sam");
     expect(asked()).toHaveLength(2);
   });

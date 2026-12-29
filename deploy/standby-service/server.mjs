@@ -4,7 +4,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { HttpError, appIdPattern, checkMemberEmail, didPattern, assertPublicHttps, copyState, jfetch, primaryStatus, stable, wrapSecret } from './common.mjs'
 import { loadConfig } from './config.mjs'
-import { handleOf, newRotationKey, pdsEndpoint, plcData, plcDocument } from './plc.mjs'
+import { handleOf, keyOnIdentity, newRotationKey, pdsEndpoint, plcData, plcDocument } from './plc.mjs'
 import { checkDeliveryKey } from './seal.mjs'
 import { chatSpace, clientMetadata, clientMetadataUrl, openReader, ownerSpace } from './space-read.mjs'
 import { chatsWaiting, currentCopyPath, destroyCopy, openStore, readAllSealed, readCopy, removeChats, sealedNames, writeSealedFile } from './store.mjs'
@@ -34,14 +34,18 @@ export function createService(config = loadConfig()) {
     if (!e || e.app_id !== appId) throw new HttpError(404, 'No enrollment for this identity', 'NotEnrolled')
     return e
   }
-  const keyInPlc = async e => {
-    try { return (await plcData(config.plcUrl, e.did)).rotationKeys.includes(e.rotation_did) } catch { return null }
+  // An enrolment goes only after its copy is gone, so when the disk refuses, the app can send the same call again.
+  const deleteCopy = did => {
+    try { return destroyCopy(store.dir(did)) } catch (error) {
+      console.error(`standby could not delete a copy: ${error.message}`)
+      throw new HttpError(503, 'The copy could not be deleted. The enrollment and the copy are still there. The operator has to check who owns the files in the data folder of the standby; then send the same call again.', 'DeleteFailed')
+    }
   }
   async function statusOf(e) {
     const manifestOf = () => { try { return readCopy(store.dir(e.did)).manifest } catch { return null } }
     return {
       did: e.did, status: e.status, standbyPds: config.publicPds, standbyClientId: clientId,
-      rotationKey: e.rotation_did, keyInPlc: await keyInPlc(e),
+      rotationKey: e.rotation_did, keyInPlc: await keyOnIdentity(config.plcUrl, e).catch(() => null),
       enrolledAt: e.activated_at, lastSyncedAt: e.last_synced_at, lastCheckedAt: e.last_checked_at, spaceRev: e.last_rev,
       copy: { records: e.record_count, blobs: e.blob_count, bytes: e.byte_count, digest: e.digest, collections: manifestOf()?.records?.map(r => `${r.collection}/${r.rkey}`), state: copyState(e), confirmedAt: e.last_ok_at },
       // The member's email is never in a status answer, only whether the takeover will use one. `chat.state`: `ok` the
@@ -80,7 +84,7 @@ export function createService(config = loadConfig()) {
     // The authoritative test: another call may have changed this row while the checks above ran.
     const current = store.get(did)
     if (current && !(current.status === 'pending' && current.app_id === appId)) throw new HttpError(409, 'This identity already has a standby enrollment here', 'AlreadyEnrolled')
-    if (current) { destroyCopy(store.dir(did)); store.remove(did) }
+    if (current) { deleteCopy(did); store.remove(did) }
     store.insert({
       did, app_id: appId, status: 'pending', rotation_key: wrapSecret(config.keySecret, rotation.hex), rotation_did: rotation.did,
       recovery_key: recoveryKey, delivery_jwk: JSON.stringify(delivery), shared_apps: JSON.stringify(sharedAppIds),
@@ -117,9 +121,7 @@ export function createService(config = loadConfig()) {
 
   async function remove(e) {
     if (e.status === 'taken-over' || e.status === 'takeover-running') throw new HttpError(409, 'A takeover is in progress or complete', 'BadState')
-    const inPlc = await keyInPlc(e)
-    if (inPlc === null) throw new HttpError(502, 'The PLC directory did not answer; try again', 'PlcUnavailable')
-    if (inPlc) throw new HttpError(409, 'Remove the standby rotation key from the PLC entry first', 'KeyStillInPlc')
+    if (await keyOnIdentity(config.plcUrl, e)) throw new HttpError(409, 'Remove the standby rotation key from the PLC entry first', 'KeyStillInPlc')
     // The chat Space too: a backup that is deleted must not stay named in its policy.
     try {
       const doc = await plcDocument(config.plcUrl, e.did)
@@ -138,7 +140,7 @@ export function createService(config = loadConfig()) {
       if (error instanceof HttpError && error.code === 'StillAllowedReader') throw error
       if (error.code !== 'NotAllowedReader') readerAccess = 'unverified-primary-unreachable'
     }
-    const deleted = destroyCopy(store.dir(e.did))
+    const deleted = deleteCopy(e.did)
     store.remove(e.did)
     store.recordRemoval(e.did)
     return signReceipt({ did: e.did, removedAt: new Date().toISOString(), standby: config.publicPds, deleted, keyRemovedFromPlc: true, readerAccess })
@@ -169,7 +171,13 @@ export function createService(config = loadConfig()) {
     const url = new URL(req.url, 'http://127.0.0.1')
     const p = url.pathname
     if (req.method === 'GET' && p === '/v1/standby/client-metadata.json') return [200, clientMetadata(config.accountsOrigin, `${config.homeName} standby`, config.attestationKey.publicJwk)]
-    if (req.method === 'GET' && p === '/v1/standby/health') { store.db.prepare('SELECT 1').get(); return [200, { ok: true }] }
+    if (req.method === 'GET' && p === '/v1/standby/health') {
+      try { store.checkWritable() } catch (error) {
+        console.error(`standby cannot write to its data folder: ${error.message}`)
+        throw new HttpError(503, 'The standby cannot write to its data folder, so it takes no enrollments and saves no copies. The operator has to give the folder and everything in it to the user the service runs as, then restart the service.', 'NotWritable')
+      }
+      return [200, { ok: true }]
+    }
     if (req.method === 'GET' && p === '/v1/standby/config') {
       return [200, { protocol: 1, homeName: config.homeName, standbyPds: config.publicPds, clientId, pollSeconds: config.pollSeconds }]
     }
@@ -234,7 +242,7 @@ export function createService(config = loadConfig()) {
         if (body?.giveUpChats !== true && chatsWaiting(store.get(did) ?? e, store.dir(did))) {
           throw new HttpError(409, 'The chats have not been restored yet, so this copy is the only one left. The operator can still restore them. Send {"giveUpChats": true} to delete them for good.', 'ChatsNotRestored')
         }
-        const deleted = destroyCopy(store.dir(did))
+        const deleted = deleteCopy(did)
         store.remove(did)
         store.recordRemoval(did)
         return { acknowledged: true, deleted }

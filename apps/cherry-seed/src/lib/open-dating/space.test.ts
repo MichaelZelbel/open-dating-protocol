@@ -16,6 +16,13 @@ const listing: Listing = {
 };
 
 describe("Open Dating Protocol Space records", () => {
+  it("says in plain words that a home takes no more requests for now", async () => {
+    const client = new DatingSpace({ pdsUrl: "http://localhost", spaceUri }, async () =>
+      Response.json({ error: "RateLimitExceeded", message: "Rate Limit Exceeded" }, { status: 429 }));
+    await expect(client.getProfile(did)).rejects.toMatchObject({ status: 429, code: "RateLimitExceeded",
+      message: "Too many requests right now. Try again in a few minutes." });
+  });
+
   it("sends a raw image blob, then writes its reference through the private Space endpoint", async () => {
     const calls: { path: string; init: RequestInit }[] = [];
     const image = new Blob(["image"], { type: "image/webp" });

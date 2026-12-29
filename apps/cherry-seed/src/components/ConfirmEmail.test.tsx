@@ -21,22 +21,23 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/state/demo", () => ({ useDemo: () => ({ me: state.me, ready: true }) }));
 // how this page load arrived, and the exchange of the link's one-time code for the session
 const link = vi.hoisted(() => ({
-  via: "signup" as string | null,
-  checked: Promise.resolve(),
+  checked: Promise.resolve({
+    type: "signup",
+    accountId: "login-new",
+  } as import("@/lib/cherishly/client").EmailLinkResult),
   // the link came while someone was signed in: it waits for their choice
   held: false,
   accept: vi.fn(),
   decline: vi.fn(),
 }));
 vi.mock("@/lib/cherishly/client", () => ({
-  arrivedVia: () => link.via,
   emailLinkChecked: () => link.checked,
   emailLinkHeld: () => link.held,
   acceptEmailLink: link.accept,
   declineEmailLink: link.decline,
 }));
 // the login this browser holds: undefined until read, null for nobody
-const login = vi.hoisted(() => ({ id: null as string | null | undefined }));
+const login = vi.hoisted(() => ({ id: "login-new" as string | null | undefined }));
 vi.mock("@/lib/cherishly/use-login-id", () => ({ useLoginId: () => login.id }));
 
 import { ConfirmEmail } from "./ConfirmEmail";
@@ -46,12 +47,11 @@ const KEEP = "/together/c/2a1b#2a1b&keep";
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
-  link.via = "signup";
-  link.checked = Promise.resolve();
+  link.checked = Promise.resolve({ type: "signup", accountId: "login-new" });
   link.held = false;
   link.accept.mockReset();
   link.decline.mockReset();
-  login.id = null;
+  login.id = "login-new";
   state.me = null;
   state.navigate.mockReset();
   window.history.replaceState(null, "", "/");
@@ -72,6 +72,14 @@ describe("the page a confirmation link lands on", () => {
     expect(screen.getByText(/Confirming your email/)).toBeVisible();
   });
 
+  it("does not take an unrelated signed-in account on to the next page", async () => {
+    login.id = "login-old";
+    state.me = { name: "Old", household_id: null };
+    render(<ConfirmEmail next={KEEP} />);
+    await act(async () => {});
+    expect(state.navigate).not.toHaveBeenCalled();
+  });
+
   it("waits for the link's own code to be checked: until then an older session may be the one signed in", async () => {
     link.checked = new Promise(() => {});
     state.me = { name: "Old", household_id: null };
@@ -83,7 +91,7 @@ describe("the page a confirmation link lands on", () => {
 
   it("does not go on when the page did not come by a confirmation link", async () => {
     vi.useFakeTimers();
-    link.via = null;
+    link.checked = Promise.resolve(null);
     state.me = { name: "Kira", household_id: null };
     render(<ConfirmEmail next={KEEP} />);
     await act(async () => {
@@ -135,7 +143,6 @@ describe("the page a confirmation link lands on", () => {
 describe("a confirmation link that comes while someone is signed in already", () => {
   it("asks before it signs this browser into the account in the link", async () => {
     link.held = true;
-    link.via = null;
     link.checked = new Promise(() => {});
     login.id = "login-old";
     state.me = { name: "Old", household_id: null };
@@ -151,7 +158,7 @@ describe("a confirmation link that comes while someone is signed in already", ()
 
   it("stays signed in as before when the person says so, and the link is not used", async () => {
     link.held = true;
-    link.via = null;
+    link.checked = Promise.resolve(null);
     login.id = "login-old";
     state.me = { name: "Old", household_id: null };
     render(<ConfirmEmail next={KEEP} />);
@@ -164,6 +171,7 @@ describe("a confirmation link that comes while someone is signed in already", ()
 
   it("goes on at once when the stored login turned out to be gone", async () => {
     link.held = true;
+    link.checked = Promise.resolve(null);
     login.id = null;
     render(<ConfirmEmail />);
     await waitFor(() => expect(link.accept).toHaveBeenCalledTimes(1));

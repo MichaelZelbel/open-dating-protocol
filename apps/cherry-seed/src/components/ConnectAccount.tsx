@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { AllowButton, allowSentence } from "@/components/OwnAccount";
 import { OldProfileRepair } from "@/components/OldProfileRepair";
 import { appName } from "@/config/settings";
-import { profileGates } from "@/extensions/registry";
+import { connectChoices, profileGates } from "@/extensions/registry";
 import type { Me } from "@/lib/cherishly/api";
 import { db } from "@/lib/cherishly/client";
 import { useLoginId } from "@/lib/cherishly/use-login-id";
@@ -323,6 +323,9 @@ function WhereIsIt({
       <ForgotHint />
       <h2>Where is your account?</h2>
       <div className="pl-homes">
+        {connectChoices().map((Choice, i) => (
+          <Choice key={`choice-${i}`} go={(to) => void go(to)} busy={busy} />
+        ))}
         {homes.map((home) => (
           <button
             key={home.id}
@@ -434,7 +437,7 @@ function IsThisYou({
         return onProblem(result.error);
       // something this app asks is not in the profile: only that is left to answer
       draftFromFound(record, listing, key, loginId);
-      notify("We filled in what your profile says. Please answer the rest.");
+      notify("We filled in what your profile says. Please answer the rest.", "stays");
       void navigate({ to: "/profile/new", replace: true });
     } catch (cause) {
       console.error(cause);

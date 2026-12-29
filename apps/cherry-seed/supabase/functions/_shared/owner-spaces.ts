@@ -230,11 +230,16 @@ export async function signAttestation(did: string, jwk: JsonWebKey & { kid?: str
   return `${header}.${body}.${base64url(new Uint8Array(signature))}`;
 }
 
-export async function ownerSpaceGrant(did: string, host = currentHome().pdsUrl, identity?: ProfileReadIdentity): Promise<SpaceGrant> {
+export async function ownerSpaceGrant(
+  did: string,
+  host = currentHome().pdsUrl,
+  identity?: ProfileReadIdentity,
+  request: (url: string, init: RequestInit & { body: string }) => Promise<Response> = homeFetch,
+): Promise<SpaceGrant> {
   const proof = identity ?? appIdentity();
   const keypair = await P256Keypair.create();
   const space = ownerSpaceUri(did);
-  const response = await homeFetch(`${host}/xrpc/com.atproto.space.authorizeSpaceSync`, {
+  const response = await request(`${host}/xrpc/com.atproto.space.authorizeSpaceSync`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ space, credentialKey: keypair.did(),
       clientAttestation: await signAttestation(did, proof.jwk, Date.now(), proof.clientId) }),

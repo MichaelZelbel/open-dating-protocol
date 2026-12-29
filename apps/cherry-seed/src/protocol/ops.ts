@@ -926,10 +926,9 @@ export function turnBackOn(ctx: Ctx, door: Door, listingId: string): Listing {
 }
 
 function ownListing(state: State, h: Household, listingId: string): Listing {
-  const listing = state.listings.find((l) => l.id === listingId);
-  if (!listing) throw new ProtocolError("not_found", `There is no listing ${listingId}.`);
-  if (listing.household_id !== h.id)
-    throw new ProtocolError("not_yours", "That listing belongs to someone else.");
+  const listing = state.listings.find((l) => l.id === listingId && l.household_id === h.id);
+  if (!listing)
+    throw new ProtocolError("not_found", `There is no listing ${listingId} on your account.`);
   if (listing.retired) {
     throw new ProtocolError(
       "retired",
@@ -965,8 +964,9 @@ export function sendLike(
   const { person, household: from } = mine(state, ctx);
   const listing = state.listings.find((l) => l.id === input.listing_id);
   const to = listing ? state.households.find((h) => h.id === listing.household_id) : undefined;
+  // gone or turned off, the answer is the same: a member never learns why a listing is not there for them
   if (!listing || !to)
-    throw new ProtocolError("not_found", `There is no listing ${input.listing_id}.`);
+    throw new ProtocolError("listing_not_live", "That listing is not on the browse.");
   if (to.id === from.id)
     throw new ProtocolError("own_listing", "You cannot like on your own listing.");
   // The same rule the database enforces: nobody is behind a made-up profile (a fictional sample,

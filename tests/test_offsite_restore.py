@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import tarfile
 import tempfile
@@ -120,6 +121,20 @@ class OffsiteRestoreTests(unittest.TestCase):
         (self.restored / 'admission' / 'state.sqlite').unlink()
         self.write_database(self.restored / 'pds' / 'another.sqlite')
         with self.assertRaisesRegex(ValueError, 'PDS or admission SQLite state'):
+            verifier.check_restore(self.restored)
+
+    def test_a_home_with_only_the_pds_is_complete_and_half_an_account_service_is_not(self):
+        config = self.restored / 'open-dating-protocol'
+        self.assertTrue(verifier.check_restore(self.restored).account_service)
+        shutil.rmtree(self.restored / 'admission')
+        with self.assertRaisesRegex(ValueError, r'it has no admission/$'):
+            verifier.check_restore(self.restored)
+        (config / 'admission.env').unlink()
+        (config / 'authority.env').unlink()
+        checked = verifier.check_restore(self.restored)
+        self.assertEqual((checked, checked.account_service), ((1, 0), False))
+        (config / 'admission.env').write_text('ODP_ACCOUNTS_ORIGIN=x\n', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'it has no open-dating-protocol/authority.env, admission/'):
             verifier.check_restore(self.restored)
 
     def test_empty_sqlite_file_is_refused(self):

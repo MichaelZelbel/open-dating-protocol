@@ -22,12 +22,14 @@ const cidOf = (value: unknown): string | null => {
     ? (ref as RecordValue)["$link"] as string : null;
 };
 
-/** Read existing media before editing it, including the video posters shown as thumbnails. */
+/**
+ * Read existing media before editing it, including the video posters shown as thumbnails. An account that
+ * holds no profile yet, or no more, has an empty gallery: saving the profile writes it.
+ */
 export async function readGallery(): Promise<{ snapshot: GallerySnapshot; images: GalleryImage[]; videos: GalleryVideo[] }> {
   const connection = await restoreSpace();
   if (!connection) throw new Error(accountShut("Your gallery is unavailable right now."));
-  const record = await connection.space.getProfile(connection.did);
-  if (!record) throw new Error("Your gallery is unavailable right now.");
+  const record = (await connection.space.getProfile(connection.did)) ?? {};
   const images = Array.isArray(record["images"]) ? record["images"] as RecordValue[] : [];
   const videos = Array.isArray(record["videos"]) ? record["videos"] as RecordValue[] : [];
   const urls: string[] = [];
@@ -96,16 +98,26 @@ export async function saveGallery(changes: GalleryChanges): Promise<void> {
     if (images.length) images[0] = item;
     else images.push(item);
   }
-  const savedCount = images.length;
+  // A file that is in the gallery already is not added again: the answer to an earlier save got lost.
+  const same = (items: RecordValue[], field: string, blob: unknown) => {
+    const cid = cidOf(blob);
+    return cid ? items.find((item) => cidOf(item[field]) === cid) : undefined;
+  };
+  let first: RecordValue | undefined;
   for (const file of changes.newImages) {
     const prepared = await squareOrFail(file);
     if (!prepared.ok) throw new Error(prepared.error);
     const image = await connection.space.uploadBlob(prepared.blob);
-    images.push({ image, kind: kindOfNewPicture(file).replaceAll("_", "-"), alt: "Profile picture" });
+    let item = same(images, "image", image);
+    if (!item) {
+      item = { image, kind: kindOfNewPicture(file).replaceAll("_", "-"), alt: "Profile picture" };
+      images.push(item);
+    }
+    first ??= item;
   }
-  if (changes.lead.promote && !changes.lead.blob && changes.newImages.length && savedCount) {
-    const [chosen] = images.splice(savedCount, 1);
-    if (chosen) images.unshift(chosen);
+  if (changes.lead.promote && !changes.lead.blob && first && images[0] !== first) {
+    images.splice(images.indexOf(first), 1);
+    images.unshift(first);
   }
   // The main picture carries the kind chosen for it; the others keep their own.
   if (images[0]) images[0] = { ...images[0], kind: changes.lead.kind.replaceAll("_", "-") };
@@ -113,7 +125,7 @@ export async function saveGallery(changes: GalleryChanges): Promise<void> {
     const durationMs = await videoDurationMs(file);
     const poster = await connection.space.uploadBlob(await videoPoster(file));
     const video = await connection.space.uploadBlob(file);
-    videos.push({ video, poster, durationMs, alt: "Profile video" });
+    if (!same(videos, "video", video)) videos.push({ video, poster, durationMs, alt: "Profile video" });
   }
   const next: RecordValue = { ...record };
   if (images.length) {

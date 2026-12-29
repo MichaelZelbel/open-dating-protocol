@@ -1,6 +1,8 @@
 import { appName } from "@/config/settings";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
+import { Confirm } from "@/components/Confirm";
+import { openerProps } from "@/components/confirm-focus";
 import { LikeStatus } from "@/components/LikeStatus";
 import { Portrait } from "@/components/ListingCard";
 import { SafetyActions } from "@/components/SafetyActions";
@@ -10,6 +12,7 @@ import { householdOfPerson } from "@/protocol/ops";
 import { MADE_UP_NOTICE, doorLabel, normalDoor } from "@/protocol/rules";
 import type { Household, Like, State } from "@/protocol/types";
 import { useDemo, useRequireSignIn } from "@/state/demo";
+import { StillLoading } from "@/components/StillLoading";
 
 type Tab = "incoming" | "outgoing";
 
@@ -54,14 +57,21 @@ export function LikeItem({
   const sender = yours.people.find((p) => p.id === like.sent_by);
   const answeredBy = yours.people.find((p) => p.id === like.answered_by);
 
-  const answer = (a: "yes" | "no" | "yes_as_friends") => {
+  // the good news waits for the server's yes; its no is told by a notice of its own
+  const answer = async (a: "yes" | "no" | "yes_as_friends") => {
     setError("");
     const r = run({ type: "answerLike", like_id: like.id, answer: a });
-    if (!r.ok) setError(r.error);
-    else if (a !== "no")
+    if (!r.ok) return setError(r.error);
+    if (a !== "no" && (await r.answer).ok)
       notify(
         `It is a match${a === "yes_as_friends" ? ", as friends" : ""}. Their message is the first one in your chat with ${other.display_name}.`,
       );
+  };
+  const withdraw = async () => {
+    setError("");
+    const r = run({ type: "withdrawLike", like_id: like.id });
+    if (!r.ok) return setError(r.error);
+    if ((await r.answer).ok) notify("Like withdrawn.");
   };
 
   return (
@@ -93,7 +103,7 @@ export function LikeItem({
         incoming={!outgoing}
         theirs={other}
         answeredByName={yours.people.length > 1 ? answeredBy?.name : undefined}
-        onAnswer={other.example ? undefined : answer}
+        onAnswer={other.example ? undefined : (a) => void answer(a)}
         asFriends={!!listing && openToFriends(listing, yours, state.choices?.open_to)}
       />
       {error ? (
@@ -104,30 +114,19 @@ export function LikeItem({
       {outgoing && like.status === "waiting" ? (
         <div className="pl-like-actions">
           {confirming ? (
-            <>
-              <button
-                type="button"
-                className="pl-btn pl-btn-danger pl-btn-sm"
-                onClick={() => {
-                  const r = run({ type: "withdrawLike", like_id: like.id });
-                  if (!r.ok) setError(r.error);
-                  else notify("Like withdrawn.");
-                }}
-              >
-                Yes, withdraw this like
-              </button>
-              <button
-                type="button"
-                className="pl-btn pl-btn-ghost pl-btn-sm"
-                onClick={() => setConfirming(false)}
-              >
-                Keep it
-              </button>
-            </>
+            <Confirm
+              openerKey={`withdraw-${like.id}`}
+              question={`Withdraw your like for ${other.display_name}?`}
+              yes="Yes, withdraw this like"
+              no="Keep it"
+              onYes={() => void withdraw()}
+              onNo={() => setConfirming(false)}
+            />
           ) : (
             <button
               type="button"
               className="pl-btn pl-btn-ghost pl-btn-sm"
+              {...openerProps(`withdraw-${like.id}`)}
               onClick={() => setConfirming(true)}
             >
               Withdraw like
@@ -154,9 +153,7 @@ function Likes() {
         <header className="pl-pagehead">
           <h1>Likes</h1>
         </header>
-        <div className="pl-loading" aria-busy="true">
-          <p>Loading likes&hellip;</p>
-        </div>
+        <StillLoading heading="h2">Loading likes&hellip;</StillLoading>
       </main>
     );
   }

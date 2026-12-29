@@ -416,6 +416,42 @@ test('rows that can no longer matter are deleted at start, the others stay', asy
   after.close()
 })
 
+test('both feeds go on above every number given out before, so a restored home is not silent', async (t) => {
+  const ws = workspace(t)
+  const pds = await fakePds()
+  const before = Date.now()
+  await start(ws, pds.url)
+  const db = open(ws)
+  const rows = db.prepare("SELECT name, seq FROM sqlite_sequence WHERE name IN ('writer_events','owner_profile_events') ORDER BY name").all()
+  db.close()
+  assert.deepEqual(rows.map((row) => row.name), ['owner_profile_events', 'writer_events'])
+  for (const row of rows) assert.ok(row.seq >= before && row.seq <= Date.now(), `${row.name} starts at ${row.seq}`)
+})
+
+test("private tags work on a home without Cherishly: the home's own app decides who may read them", async (t) => {
+  const ws = workspace(t)
+  const pds = await fakePds()
+  const found = `at:space/${DID2}/com.opendatingprotocol.intimateSpace/intimate-${'a'.repeat(32)}`
+  // Two apps on this home. "seed" is its own app and holds the matches; "alpha" asks on behalf of a member.
+  const partners = JSON.parse(fs.readFileSync(path.join(ws.dir, 'partners.json'), 'utf8'))
+  partners.seed = { type: 'supabase-adult', name: 'Seed', origin: 'https://seed.example.test', url: 'https://api.seed.example.test', publicKey: 'p', serviceKey: 'k' }
+  fs.writeFileSync(path.join(ws.dir, 'partners.json'), JSON.stringify(partners))
+  fs.writeFileSync(path.join(ws.dir, 'preload.mjs'), `const real = globalThis.fetch
+globalThis.fetch = (url, options) => {
+  const target = new URL(url)
+  if (!target.hostname.endsWith('.example.test')) return real(url, options)
+  if (target.href !== 'https://api.seed.example.test/rest/v1/rpc/find_intimate_space_for_reader') return Promise.resolve(new Response('{}', { status: 404 }))
+  const asked = JSON.parse(options.body)
+  return Promise.resolve(Response.json(asked.p_owner_did === '${DID2}' && asked.p_reader_did === '${DID1}' && asked.p_app_id === 'alpha' ? '${found}' : null))
+}
+`)
+  const service = await start(ws, pds.url, { ODP_HOME_APP_ID: 'seed' })
+  registerFeed(ws)
+  const answer = await feedPost(service, '/v1/intimate-space', { ownerDid: DID2, delegationToken: delegation(DID1, 'tags-1') })
+  assert.equal(answer.status, 200)
+  assert.deepEqual(await answer.json(), { spaceUri: found })
+})
+
 test('two issuers with the same jti do not block each other, and a token used before the update is still refused', async (t) => {
   const ws = workspace(t)
   const pds = await fakePds()

@@ -1,19 +1,17 @@
 import { useId, useRef, useState } from "react";
+import { withOwnInterest, withTag, type Added, type PublicTags } from "@/components/own-words";
 import {
   POPULAR_TAGS,
   CUSTOM_TAG_MAX_LENGTH,
   TAG_CATEGORIES,
   TAG_LIMITS,
   TAGS,
-  customTagLengthValid,
   tagById,
-  tagByLabel,
   tagCount,
   type Tag,
   type TagSelection,
 } from "@/protocol/tags";
 
-type PublicTags = Pick<TagSelection, "tags" | "interests">;
 type TagBucket = (typeof TAG_CATEGORIES)[number]["bucket"];
 type Category = (typeof TAG_CATEGORIES)[number];
 
@@ -72,14 +70,25 @@ export function TagPicker({
   value,
   onChange,
   privateTagsAvailable,
+  word: givenWord,
+  onWord,
+  wordId,
 }: {
   value: PublicTags;
   onChange: (value: PublicTags) => void;
   privateTagsAvailable: boolean;
+  /** the text in "Your own words", for a form that saves it even when "Add" was not pressed */
+  word?: string;
+  onWord?: (word: string) => void;
+  /** the id of that field, so that the form can move the focus there */
+  wordId?: string;
 }) {
   const id = useId();
   const [query, setQuery] = useState("");
-  const [word, setWord] = useState("");
+  const [ownWord, setOwnWord] = useState("");
+  const word = givenWord ?? ownWord;
+  const setWord = onWord ?? setOwnWord;
+  const wordField = wordId ?? `${id}-own`;
   const [showPopular, setShowPopular] = useState(false);
   const [notice, setNotice] = useState("");
   const [wordNotice, setWordNotice] = useState("");
@@ -90,23 +99,10 @@ export function TagPicker({
     ? TAGS.filter((tag) => !tag.intimate && ownWordKey(tag.label).includes(search))
     : [];
 
-  function addTag(tag: Tag, report = setNotice) {
-    const category = publicCategories.find((entry) => entry.id === tag.category);
-    if (!category) return false;
-    if (value.tags.includes(tag.id)) {
-      report(`${tag.label} is already selected.`);
-      return false;
-    }
-    const cap = TAG_LIMITS[category.bucket];
-    if (cap != null && tagCount(selection, category.bucket) >= cap) {
-      report(
-        `You can choose ${cap} in ${category.bucket === "interests" ? "interests" : category.label}. Remove one to add another.`,
-      );
-      return false;
-    }
-    onChange({ ...value, tags: [...value.tags, tag.id] });
-    report("");
-    return true;
+  function take(added: Added<PublicTags>, report: (notice: string) => void) {
+    if (added.ok) onChange(added.value);
+    report(added.ok ? "" : added.notice);
+    return added.ok;
   }
 
   function toggle(tag: Tag) {
@@ -114,7 +110,7 @@ export function TagPicker({
       onChange({ ...value, tags: value.tags.filter((id) => id !== tag.id) });
       setNotice("");
     } else {
-      addTag(tag);
+      take(withTag(value, tag), setNotice);
     }
   }
 
@@ -126,36 +122,8 @@ export function TagPicker({
   }
 
   function addWord() {
-    const label = word.trim();
-    if (!label) return;
-    const known = tagByLabel(label);
-    if (known?.intimate) {
-      setWordNotice(
-        privateTagsAvailable
-          ? "Choose that tag under Your intimate tags, where you control who can see it."
-          : "You can add that tag in My profile after signing in, with its own sharing choices.",
-      );
-      return;
-    }
-    if (known) {
-      if (addTag(known, setWordNotice)) setWord("");
-      return;
-    }
-    if (!customTagLengthValid(label)) {
-      setWordNotice(`Keep your own tags short, up to ${CUSTOM_TAG_MAX_LENGTH} characters.`);
-      return;
-    }
-    if (value.interests.some((part) => ownWordKey(part) === ownWordKey(label))) {
-      setWordNotice("You already added that interest.");
-      return;
-    }
-    if (tagCount(selection, "interests") >= TAG_LIMITS.interests) {
-      setWordNotice(`You can choose ${TAG_LIMITS.interests} interests. Remove one to add another.`);
-      return;
-    }
-    onChange({ ...value, interests: [...value.interests, label] });
-    setWord("");
-    setWordNotice("");
+    if (!word.trim()) return;
+    if (take(withOwnInterest(value, word, privateTagsAvailable), setWordNotice)) setWord("");
   }
 
   return (
@@ -292,11 +260,11 @@ export function TagPicker({
         </>
       )}
       <div className="pl-interest-field">
-        <label htmlFor={`${id}-own`}>Your own words</label>
+        <label htmlFor={wordField}>Your own words</label>
         <div className="pl-interest-word-entry">
           <div className="pl-add-row">
             <input
-              id={`${id}-own`}
+              id={wordField}
               value={word}
               maxLength={2 * CUSTOM_TAG_MAX_LENGTH}
               placeholder="Type an interest"

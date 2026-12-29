@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -104,6 +104,44 @@ describe("the list of chats", () => {
     expect(links[2]!.querySelector("time")!.textContent).toContain("2024");
     expect(document.querySelector("section img")).toBeNull();
     expect(bringInMyChats).toHaveBeenCalled();
+  });
+
+  const LOST = { ok: false, code: "network", error: "No connection." };
+
+  it("keeps the chats on screen when a later look fails, and says so", async () => {
+    vi.useFakeTimers();
+    try {
+      listEarlierChats.mockResolvedValue({ ok: true, chats: [] });
+      listConversations.mockResolvedValueOnce({ ok: true, conversations: [open] });
+      listConversations.mockResolvedValue(LOST);
+      render(<Chats />);
+      const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+      await wait(0);
+      expect(screen.getByText("Sam")).toBeTruthy();
+      await wait(8000);
+      expect(screen.getByText("Sam")).toBeTruthy();
+      expect(screen.getByRole("alert").textContent).toBe(
+        "Could not look for new messages. Check your connection.",
+      );
+      listConversations.mockResolvedValue({ ok: true, conversations: [open] });
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await wait(0);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByText("Sam")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not say that there are no chats when the very first look fails", async () => {
+    listEarlierChats.mockResolvedValue(LOST);
+    listConversations.mockResolvedValueOnce(LOST);
+    render(<Chats />);
+    expect(await screen.findByRole("heading", { name: "Could not reach Cherishly." })).toBeTruthy();
+    expect(screen.queryByText("No chats yet.")).toBeNull();
+    listConversations.mockResolvedValue({ ok: true, conversations: [open] });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Sam")).toBeTruthy();
   });
 
   it("does not say that there are no chats when there are some to read", async () => {

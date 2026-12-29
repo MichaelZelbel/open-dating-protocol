@@ -7,6 +7,7 @@ removes.
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -235,6 +236,34 @@ class InstallRuns(unittest.TestCase):
         key = KEY_LINE.search(pds_env).group(1)
         self.assertEqual(self.install('--resume').returncode, 0)
         self.assertEqual(KEY_LINE.search((self.config / 'pds.env').read_text(encoding='utf-8')).group(1), key)
+
+    def write_database(self, *tables):
+        (self.data / 'account.sqlite').unlink()
+        database = sqlite3.connect(self.data / 'account.sqlite')
+        for table in ('account', *tables):
+            database.execute(f'CREATE TABLE {table} (id INTEGER)')
+        database.commit()
+        database.close()
+
+    def test_resume_refuses_data_of_the_alpha_before_anything_is_changed(self):
+        self.lay_out_an_old_home()
+        self.write_database('space_notification_lease', 'kem_key_backfill_lease')
+        files = [self.config / 'pds.env', self.config / 'deploy.env', self.base / 'compose.yaml', self.data / 'account.sqlite']
+        before = [(path.read_bytes(), path.stat().st_uid) for path in files]
+        done = self.install('--resume')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('Spaces alpha', done.stderr)
+        self.assertIn('docs/ACCOUNT-MIGRATION.md', done.stderr)
+        self.assertIn('Nothing was changed', done.stderr)
+        self.assertEqual([(path.read_bytes(), path.stat().st_uid) for path in files], before)
+        for call in ('docker stop', 'docker compose --env-file', 'useradd', 'chown', 'systemctl'):
+            self.assertEqual(self.calls(call), [], call)
+
+    def test_resume_updates_a_home_of_the_beta(self):
+        self.lay_out_an_old_home()
+        self.write_database('space_notification_lease', 'spaces_migration_state')
+        done = self.install('--resume')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_resume_refuses_an_account_that_is_not_a_system_account(self):
         self.lay_out_an_old_home()

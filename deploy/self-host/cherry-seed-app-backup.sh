@@ -55,6 +55,8 @@ parent="$(dirname -- "$APPS")"
 old="$parent/.apps-$slug.old"
 # A run that was killed between its two renames left yesterday's snapshot under the old name: put it back.
 [[ -d "$dest" || ! -d "$old" ]] || mv -T "$old" "$dest"
+# A run that was killed also left its half-made copy. This run holds the lock, so nobody uses it.
+rm -rf -- "$parent/.apps-$slug.new."*
 work="$(mktemp -d "$parent/.apps-$slug.new.XXXXXX")"
 project="cherry-seed-$slug"
 paused=''
@@ -73,6 +75,8 @@ db="$(container db)"
 [[ -n "$db" ]] || die "The database of the app $slug is not running, so there is nothing to snapshot. Start it: systemctl start cherry-seed-$slug.service"
 storage="$(container storage)"
 [[ -n "$storage" ]] || die "The file store of the app $slug is not running."
+# A run that was killed while the file store was frozen left it so: members could open no picture since.
+if [[ "$(docker inspect --format '{{.State.Paused}}' "$storage" 2>/dev/null || true)" == true ]]; then docker unpause "$storage" >/dev/null; fi
 volume="$(docker volume ls --quiet --filter "label=com.docker.compose.project=$project" --filter 'label=com.docker.compose.volume=storage-data' | head -n 1)"
 [[ -n "$volume" ]] || die "The file volume of the app $slug was not found."
 mount="$(docker volume inspect --format '{{.Mountpoint}}' "$volume")"

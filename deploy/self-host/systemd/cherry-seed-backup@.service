@@ -1,6 +1,7 @@
 [Unit]
 Description=Snapshot the data of the Cherry Seed app %i for the home's nightly backup
-After=docker.service
+# After a restart of the server a missed run starts at once: wait until the app's database is up.
+After=docker.service cherry-seed-%i.service
 Requires=docker.service
 OnFailure=odp-alert@%n.service
 

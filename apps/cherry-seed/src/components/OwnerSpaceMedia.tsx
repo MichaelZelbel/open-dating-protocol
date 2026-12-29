@@ -9,7 +9,7 @@ import {
 type Asset = MediaEntry & { url: string; poster?: string };
 
 const CHECKING = "Being checked. Others will see it once the check has passed it.";
-const SHOWN = "Checked. Others see it.";
+const SHOWN = "Checked. Others see it with your profile.";
 const KEPT_OFF = "The check did not pass this, so others do not see it.";
 
 // The server tells only the owner what the check is doing with each picture and video; a fixed

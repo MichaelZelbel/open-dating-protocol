@@ -1,5 +1,6 @@
 import { appName } from "@/config/settings";
 import { plainText } from "@/lib/plain";
+import { memberMessage } from "@/lib/member-error";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   createContext,
@@ -33,14 +34,17 @@ import { syncPortableFromState } from "@/lib/open-dating/bridge";
 import { copyChatsSoon, keepChatCopies } from "@/lib/open-dating/chat-copies";
 import { bringInMyChats, useChatLook } from "@/lib/open-dating/chat-import";
 import { isQuietPath } from "@/extensions/registry";
-import { ToastContext, type Toast } from "./toast";
+import { ToastContext, noticeTime, type NoticeKind, type Toast } from "./toast";
 
 export type { Me } from "@/lib/cherishly/api";
 
 /** How soon the chats of an account that waits for this are asked for again, when that failed. */
 const READ_AGAIN_MS = 10_000;
 
-type RunResult = { ok: true } | { ok: false; error: string };
+/** What the server said to an action, once it has. A no was already told by a notice that stays. */
+export type Answer = { ok: true } | { ok: false; error: string; code: string };
+/** `ok` says the action was taken on and shows on screen; `answer` is whether it was really saved. */
+type RunResult = { ok: true; answer: Promise<Answer> } | { ok: false; error: string };
 type FinishResult =
   | { ok: true; household_id: string; listing_id: string }
   | { ok: false; error: string; code: string };
@@ -61,7 +65,8 @@ type AppState = {
   /** load everything again, for example after signing in or out */
   /** Loads again; the person as they are now. */
   reload: () => Promise<Me | null>;
-  notify: (message: string) => void;
+  /** a short notice; `"stays"` for an error or something to do: it stays until it is closed */
+  notify: (message: string, kind?: NoticeKind) => void;
 };
 
 const AppContext = createContext<AppState | null>(null);
@@ -129,7 +134,8 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [profileCurrent, setProfileCurrent] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [toast, setToast] = useState<Toast | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const lastToast = useRef(0);
 
   const publish = useCallback((next: State) => {
     const json = JSON.stringify(next);
@@ -138,7 +144,19 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     setState(next);
   }, []);
 
-  const notify = useCallback((text: string) => setToast({ id: Date.now(), text }), []);
+  // A notice that stays is not pushed away by the next one; a short one takes the last short one's
+  // place. The same words are never there twice.
+  const notify = useCallback((text: string, kind: NoticeKind = "short") => {
+    lastToast.current += 1;
+    const next = { id: lastToast.current, text, kind };
+    setToasts((all) =>
+      [...all.filter((t) => t.kind === "stays" && t.text !== text), next].slice(-3),
+    );
+  }, []);
+  const closeToast = useCallback(
+    (id: number) => setToasts((all) => all.filter((t) => t.id !== id)),
+    [],
+  );
 
   const adoptMe = useCallback((next: Me | null) => {
     if (JSON.stringify(next) === JSON.stringify(meRef.current)) return;
@@ -247,6 +265,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     setProfileCurrent(false);
     setReady(false);
     setError(null);
+    setToasts((all) => all.filter((t) => t.kind !== "stays"));
   };
 
   useEffect(() => {
@@ -348,9 +367,21 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     if (meRef.current?.reading && look.end === "read" && !quietRef.current) void load(false);
   }, [look.times, look.end, load]);
 
+  // Sends one action to the server, after the ones before it, and says what the server answered.
+  // `before` is the board without it: what the screen goes back to when the answer is no.
   const send = useCallback(
-    (action: Action, snapshot: State) => {
+    (action: Action, snapshot: State, before: State): Promise<Answer> => {
+      let tell: (answer: Answer) => void = () => {};
+      const answer = new Promise<Answer>((resolve) => (tell = resolve));
+      const moot = () =>
+        tell({ ok: false, code: "account_changed", error: "Your sign-in changed. Try again." });
+      const refused = (code: string, error: string) => {
+        notify(error, "stays");
+        tell({ ok: false, code, error });
+      };
       inflight.current += 1;
+      // a read that began before this action does not know it yet, so its reply is dropped
+      epoch.current += 1;
       const g = generation.current;
       // the count goes down exactly once per action, also when something below throws
       let counted = true;
@@ -358,6 +389,9 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         if (!counted) return;
         counted = false;
         inflight.current -= 1;
+      };
+      const takeBack = () => {
+        if (inflight.current === 0) adopt(before);
       };
       const step = async () => {
         // Another account signed in while this action waited: it was meant for the account
@@ -381,9 +415,10 @@ export function DemoProvider({ children }: { children: ReactNode }) {
             pendingSpaceProjection.current = false;
             adoptMe(reconciled.me);
             adopt(reconciled.state);
-            notify("Your profile is current. Please make that change again.");
+            refused("make_again", "Your profile is current. Please make that change again.");
           } else
-            notify(
+            refused(
+              reconciled.code,
               `Your profile is saved, but ${appName()} could not catch up. Try again shortly.`,
             );
           return;
@@ -395,7 +430,11 @@ export function DemoProvider({ children }: { children: ReactNode }) {
           } catch (error) {
             done();
             if (g !== generation.current) return;
-            notify(error instanceof Error ? error.message : "Could not save your profile");
+            takeBack();
+            refused(
+              "not_saved",
+              memberMessage(error, "Your profile could not be saved. Try again."),
+            );
             await load(true);
             return;
           }
@@ -407,8 +446,12 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         // Only another account makes the answer moot. The same login seen again (the tab came back
         // into view) or a reload in between does not: a failed like or save still says so.
         if (g !== generation.current) return;
-        if (!res.ok) {
-          notify(
+        if (res.ok) tell(res);
+        else {
+          // the words and the picture of a profile are saved by now, so only the rest goes back
+          if (!profileAction) takeBack();
+          refused(
+            res.code,
             profileAction
               ? `Your profile was saved, but ${appName()} could not update Browse yet. We are retrying.`
               : res.code === "network"
@@ -443,11 +486,17 @@ export function DemoProvider({ children }: { children: ReactNode }) {
           console.error(error);
           done();
           if (g !== generation.current) return;
-          notify("Something went wrong. Your last change may not have been saved.");
+          takeBack();
+          refused("failed", "Something went wrong. Your last change may not have been saved.");
           if (inflight.current === 0) await load(true);
         })
         .catch((error: unknown) => console.error(error))
-        .finally(done);
+        .finally(() => {
+          done();
+          // whoever still waits for an answer: another account took this one's place meanwhile
+          moot();
+        });
+      return answer;
     },
     [notify, load, reload, adopt, adoptMe],
   );
@@ -458,6 +507,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       const actor = meRef.current?.person_id;
       if (!m) return { ok: false, error: `${appName()} is still loading.` };
       if (!actor) return { ok: false, error: "Sign in first." };
+      const before = m.load();
       try {
         applyAction({ store: m, actor }, action);
         publish(settle({ store: m }));
@@ -467,30 +517,46 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         console.error(e);
         return { ok: false, error: "Something went wrong. Try again." };
       }
-      send(action, m.load());
-      return { ok: true };
+      return { ok: true, answer: send(action, m.load(), before) };
     },
     [publish, send],
   );
 
   const finish = useCallback(
     async (input: FinishInput): Promise<FinishResult> => {
+      const account = generation.current;
+      const accountChanged = {
+        ok: false as const,
+        code: "account_changed",
+        error: "Your sign-in changed. Open your profile to try again.",
+      };
       epoch.current += 1;
-      const res = await finishWizard(input);
-      await load(true);
-      if (meRef.current?.reading) bringInMyChats(true);
-      if (!res.ok) return { ok: false, error: plainText(res.error), code: res.code };
-      setNow(new Date());
-      return { ok: true, household_id: res.listing.household_id, listing_id: res.listing.id };
+      inflight.current += 1;
+      try {
+        const res = await finishWizard(input);
+        if (account !== generation.current) return accountChanged;
+        // A read started while the profile was being saved may know the household without its new
+        // listing. Give the post-save read a new epoch so that the older Browse cannot replace it.
+        await reload();
+        if (account !== generation.current) return accountChanged;
+        if (!res.ok) return { ok: false, error: plainText(res.error), code: res.code };
+        setNow(new Date());
+        return { ok: true, household_id: res.listing.household_id, listing_id: res.listing.id };
+      } finally {
+        inflight.current -= 1;
+      }
     },
-    [load],
+    [reload],
   );
 
+  // a short notice goes away by itself, after the time it takes to read it
+  const passing = toasts.find((t) => t.kind === "short");
   useEffect(() => {
-    if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 4200);
+    if (!passing) return;
+    const t = window.setTimeout(() => closeToast(passing.id), noticeTime(passing.text));
     return () => window.clearTimeout(t);
-  }, [toast]);
+  }, [passing, closeToast]);
+  const notices = useMemo(() => ({ toasts, close: closeToast }), [toasts, closeToast]);
 
   const value = useMemo<AppState>(
     () => ({ state, now, me, ready, profileCurrent, error, run, finish, reload, notify }),
@@ -504,7 +570,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
           {error}
         </p>
       ) : null}
-      <ToastContext.Provider value={toast}>{children}</ToastContext.Provider>
+      <ToastContext.Provider value={notices}>{children}</ToastContext.Provider>
     </AppContext.Provider>
   );
 }

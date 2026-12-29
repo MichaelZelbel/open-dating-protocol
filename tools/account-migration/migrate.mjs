@@ -43,9 +43,10 @@ Options
   --state-file FILE          progress record (default <export-dir>/migration-state.json)
   --overwrite-destination SPACE|public   import this Space (or the public repository) again and DESTROY everything that was
                              written in it on the destination since. Without it a finished import is never repeated
-  --source-gone              switch-identity: the source no longer answers for good, move with the export as it is
+  --source-gone              switch-identity: the source is gone for good (no answer, or only its web server answers), move
+                             with the export as it is. Then finish with run
   --accept-state-loss        continue although the Space has a member list or other writers that cannot be moved
-  --keep-rotation-key DIDKEY keep this rotation key in the identity (repeat), e.g. a standby home's key. The old home's key must not be kept
+  --keep-rotation-key DIDKEY keep this rotation key, which the identity has now (repeat), e.g. a standby home's key. The old home's key must not be kept
   --allow-insecure           accept http:// addresses (private test networks only)
 
 Secrets are read from the environment, never from options:

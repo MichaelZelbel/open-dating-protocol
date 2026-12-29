@@ -11,7 +11,7 @@ import { checkMemberEmail, contentDigest, unwrapSecret } from './common.mjs'
 import { createService } from './server.mjs'
 import { chatSpace, newAttestationKey } from './space-read.mjs'
 import { newDeliveryKey } from './seal.mjs'
-import { destroyCopy, openStore, readChats, writeChats, writeCopy } from './store.mjs'
+import { copyDamage, destroyCopy, openStore, readChats, writeChats, writeCopy } from './store.mjs'
 import { syncChatsLocked } from './sync.mjs'
 import { restoreChats } from './takeover.mjs'
 import { DatabaseSync } from 'node:sqlite'
@@ -167,6 +167,8 @@ async function fakeHome({ spaces }) {
     if (method === 'authorizeSpaceSync') return state?.readable ? json(res, 200, { credential: 'credential' }) : json(res, 400, { error: 'NotAllowed', message: 'no' })
     if (!state) return json(res, 404, {})
     if (method === 'getLatestCommit') {
+      // The home's answer for a Space nobody has written to yet.
+      if (state.rev == null) return json(res, 400, { error: state.revError ?? 'RepoNotFound', message: 'Could not find repo for space' })
       const request = parseMacRequest(req.headers['accept-signature'], COMMIT_MAC_PROFILE)
       const data = Buffer.from('fictional Space state')
       const commit = { space, repo: did, ver: 1, rev: String(state.rev), data }
@@ -210,6 +212,10 @@ test('chat copy: complete across pages, unchanged until the Space moves, failure
     const calls = spaces[chatSpace(did)].listCalls
     assert.equal((await syncChatsLocked(ctx, did, { doc: home.doc, pds: home.pds, force: false })).changed, false)
     assert.equal(spaces[chatSpace(did)].listCalls, calls)
+    // damaged on the disk: read again although nothing moved
+    fs.writeFileSync(path.join(store.dir(did), 'chats', 'records.json'), '')
+    assert.equal((await syncChatsLocked(ctx, did, { doc: home.doc, pds: home.pds, force: false, damage: copyDamage(store.dir(did)) })).changed, true)
+    assert.deepEqual(readChats(store.dir(did)).records, records)
     // the Space moved, and the home fails half-way through reading it: the old complete copy stays, the failure is visible
     spaces[chatSpace(did)].records = chatRecords(400)
     spaces[chatSpace(did)].rev = 2
@@ -253,6 +259,36 @@ test('chat copy: an account without a readable chat Space is fine, and losing th
     spaces[chatSpace(did)].readable = true
     assert.deepEqual(await syncChatsLocked(ctx, did, { doc: home.doc, pds: home.pds }), { state: 'ok', changed: false })
     assert.equal(store.get(did).chat_state, 'ok')
+  } finally { await close(home.server); store.db.close(); fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('chat copy: a chat Space nobody has written to yet is empty, not a failure', async () => {
+  const dir = tmp()
+  const space = { readable: true, rev: null, records: [] }
+  const home = await fakeHome({ spaces: { [chatSpace(did)]: space } })
+  const { store, ctx } = syncContext(dir)
+  const sync = async () => (await syncChatsLocked(ctx, did, { doc: home.doc, pds: home.pds })).state
+  try {
+    for (let poll = 0; poll < 2; poll += 1) {
+      assert.equal(await sync(), 'ok')
+      const row = store.get(did)
+      assert.deepEqual([row.chat_state, row.chat_records, row.chat_digest, row.chat_error], ['ok', 0, contentDigest([]), null])
+      assert.equal(readChats(store.dir(did)), null)
+    }
+    // Any other reason for a missing revision still counts as a failure, and so do records without one.
+    space.revError = 'RepoDeactivated'
+    assert.equal(await sync(), 'failed')
+    delete space.revError
+    space.records = chatRecords(1)
+    assert.equal(await sync(), 'failed')
+    // The first message arrives.
+    space.rev = 1
+    assert.equal(await sync(), 'ok')
+    assert.equal(readChats(store.dir(did)).records.length, 2)
+    // A home that knows nothing of the chats any more never takes the copy away.
+    Object.assign(space, { rev: null, records: [] })
+    assert.equal(await sync(), 'failed')
+    assert.equal(readChats(store.dir(did)).records.length, 2)
   } finally { await close(home.server); store.db.close(); fs.rmSync(dir, { recursive: true, force: true }) }
 })
 

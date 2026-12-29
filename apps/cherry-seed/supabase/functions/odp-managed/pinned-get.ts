@@ -1,4 +1,4 @@
-// One HTTPS GET to an address that was checked first, for a media address an assistant hands in.
+// One HTTPS request to an address that was checked first.
 //
 // Why not fetch: the address check (publicAddress in odp-bind/security.ts) asks DNS where the name
 // points, and fetch would then ask again. A name that answers "public" to the check and "private"
@@ -10,8 +10,8 @@
 // HTTP/1.1 over it. Supabase's Edge Runtime has Deno.connect and Deno.startTls (its
 // ext/runtime/js/denoOverrides.js), and only ports 25 and 587 are closed to it.
 //
-// A redirect is never followed (the caller refuses anything but a 2xx answer), the answer's headers
-// are capped, and the body is read only up to the caller's maximum.
+// A redirect is never followed. The answer's headers are capped and its body is read only up to
+// the caller's maximum.
 
 export type PinnedConnection = {
   readable: ReadableStream<Uint8Array>;
@@ -41,14 +41,18 @@ const CRLF = new Uint8Array([13, 10]);
 const HEADER_END = new Uint8Array([13, 10, 13, 10]);
 
 export class PinnedGetError extends Error {}
+export class PinnedBodyLengthError extends PinnedGetError {}
 
 export type PinnedResponse = {
   status: number;
   headers: Headers;
   /** The body, refused once it passes `maximum` bytes. */
-  body(maximum: number): Promise<Uint8Array>;
+  body(maximum: number): Promise<Uint8Array<ArrayBuffer>>;
   close(): void;
 };
+
+type PinnedOptions = { connect?: PinnedConnect; timeoutMs?: number };
+type PinnedRequestOptions = PinnedOptions & { headers?: HeadersInit; body?: string };
 
 function indexOf(haystack: Uint8Array, needle: Uint8Array, from = 0): number {
   for (let i = from; i <= haystack.length - needle.length; i++) {
@@ -62,7 +66,7 @@ function indexOf(haystack: Uint8Array, needle: Uint8Array, from = 0): number {
 const EMPTY = new Uint8Array(0);
 
 /** The first `count` bytes of `parts`, copied once into one array. */
-function firstBytes(parts: Uint8Array[], count: number): Uint8Array {
+function firstBytes(parts: Uint8Array[], count: number): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(count);
   let offset = 0;
   for (const part of parts) {
@@ -137,12 +141,12 @@ class Reader {
   }
 
   /** Exactly `length` bytes, into one array made for them. */
-  async exactly(length: number): Promise<Uint8Array> {
+  async exactly(length: number): Promise<Uint8Array<ArrayBuffer>> {
     const out = new Uint8Array(length);
     let filled = 0;
     while (filled < length) {
       const piece = await this.next();
-      if (!piece) throw new PinnedGetError("The answer ended too early");
+      if (!piece) throw new PinnedBodyLengthError("The answer ended too early");
       const count = Math.min(piece.length, length - filled);
       out.set(count === piece.length ? piece : piece.subarray(0, count), filled);
       filled += count;
@@ -152,19 +156,19 @@ class Reader {
   }
 
   /** The rest of the stream, refused once it passes `maximum` bytes. */
-  async rest(maximum: number): Promise<Uint8Array> {
+  async rest(maximum: number): Promise<Uint8Array<ArrayBuffer>> {
     const parts: Uint8Array[] = [];
     let size = 0;
     for (let piece = await this.next(); piece; piece = await this.next()) {
       size += piece.length;
-      if (size > maximum) throw new PinnedGetError("too large");
+      if (size > maximum) throw new PinnedBodyLengthError("too large");
       parts.push(piece);
     }
     return firstBytes(parts, size);
   }
 }
 
-async function chunked(reader: Reader, maximum: number): Promise<Uint8Array> {
+async function chunked(reader: Reader, maximum: number): Promise<Uint8Array<ArrayBuffer>> {
   const parts: Uint8Array[] = [];
   let size = 0;
   for (;;) {
@@ -178,26 +182,25 @@ async function chunked(reader: Reader, maximum: number): Promise<Uint8Array> {
         if ((await reader.until(CRLF, MAX_LINE_BYTES)).length === 0) return firstBytes(parts, size);
     }
     size += count;
-    if (size > maximum) throw new PinnedGetError("too large");
+    if (size > maximum) throw new PinnedBodyLengthError("too large");
     parts.push(await reader.exactly(count));
     if ((await reader.until(CRLF, 2)).length !== 0)
       throw new PinnedGetError("The answer's chunks are malformed");
   }
 }
 
-/**
- * GETs `url` (https, port 443) from `address`, which the caller has checked. Gives up after
- * `timeoutMs` in all, connecting included.
- */
-export async function pinnedGet(
+/** Makes a GET or JSON POST to a checked address, with the original host's TLS identity. */
+export async function pinnedRequest(
   url: URL,
   address: string,
   {
     connect = connectPinned,
     timeoutMs = 10_000,
-  }: { connect?: PinnedConnect; timeoutMs?: number } = {},
+    headers: inputHeaders,
+    body,
+  }: PinnedRequestOptions = {},
 ): Promise<PinnedResponse> {
-  if (url.protocol !== "https:" || (url.port && url.port !== "443"))
+  if (url.protocol !== "https:" || (url.port && url.port !== "443") || url.username || url.password)
     throw new PinnedGetError("Only https on port 443");
   let connection: PinnedConnection | null = null;
   let timedOut = false;
@@ -227,11 +230,29 @@ export async function pinnedGet(
     opened.then((late) => timedOut && late.close()).catch(() => {});
     connection = await Promise.race([opened, deadline]);
     const target = `${url.pathname || "/"}${url.search}`;
+    const encoder = new TextEncoder();
+    const payload = body === undefined ? null : encoder.encode(body);
+    const fields = new Headers(inputHeaders);
+    for (const name of [
+      "host",
+      "user-agent",
+      "accept-encoding",
+      "connection",
+      "transfer-encoding",
+      "content-length",
+    ])
+      fields.delete(name);
+    if (!fields.has("accept")) fields.set("accept", "*/*");
+    const additional = [...fields].map(([name, value]) => `${name}: ${value}\r\n`).join("");
+    const length = payload ? `Content-Length: ${payload.length}\r\n` : "";
+    const userAgent = inputHeaders ? "Cherishly-checked-fetch" : "Cherishly-media-fetch";
     const request =
-      `GET ${target} HTTP/1.1\r\nHost: ${url.host}\r\nUser-Agent: Cherishly-media-fetch\r\n` +
-      `Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n`;
+      `${payload ? "POST" : "GET"} ${target} HTTP/1.1\r\nHost: ${url.host}\r\n` +
+      `User-Agent: ${userAgent}\r\nAccept-Encoding: identity\r\nConnection: close\r\n` +
+      `${additional}${length}\r\n`;
     const writer = connection.writable.getWriter();
-    await writer.write(new TextEncoder().encode(request));
+    await writer.write(encoder.encode(request));
+    if (payload) await writer.write(payload);
     writer.releaseLock();
     const reader = new Reader(connection.readable.getReader());
     const head = new TextDecoder().decode(await reader.until(HEADER_END, MAX_HEADER_BYTES));
@@ -259,7 +280,7 @@ export async function pinnedGet(
           if (!/^\d{1,12}$/.test(declared))
             throw new PinnedGetError("The answer's length is malformed");
           const length = Number(declared);
-          if (length > maximum) throw new PinnedGetError("too large");
+          if (length > maximum) throw new PinnedBodyLengthError("too large");
           return await reader.exactly(length);
         }
         return await reader.rest(maximum);
@@ -269,4 +290,13 @@ export async function pinnedGet(
     close();
     throw timedOut ? new PinnedGetError("The media host did not answer in time") : error;
   }
+}
+
+/** A bounded GET for the assistant's media input. */
+export function pinnedGet(
+  url: URL,
+  address: string,
+  options?: PinnedOptions,
+): Promise<PinnedResponse> {
+  return pinnedRequest(url, address, options);
 }

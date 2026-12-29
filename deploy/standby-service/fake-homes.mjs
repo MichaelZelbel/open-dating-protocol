@@ -26,6 +26,7 @@ const ADMIN = 'admin-password-for-tests'
 const POLICY_TYPE = 'com.atproto.memberspace.policy'
 const PNG = Buffer.from('a fictional picture')
 
+const blobsIn = value => (value && typeof value === 'object' ? (value.$type === 'blob' ? [value.ref.$link] : Object.values(value).flatMap(blobsIn)) : [])
 const refuse = (status, error, message = error, headers = {}) => { throw Object.assign(new Error(message), { status, error, headers }) }
 const listen = async handler => {
   const server = http.createServer(handler)
@@ -71,7 +72,7 @@ export async function newState({ handle = 'river.primary.example' } = {}) {
     apps: [{ id: 'cherishly', clientId: APP_CLIENT }, { id: 'city-walks', clientId: SHARED_CLIENT }],
     // accounts: did -> { did, handle, email, password, active, signing, kem, blobs, repo, spaces: { space -> { policy, records } } }
     accounts: {}, leftoverStores: [], emails: [], handles: [], sessions: 0,
-    probe: { state: 'down', attempts: 3 }, bypassKey: 'bypass-key-for-tests', limits: null, requests: [], writes: [],
+    probe: { state: 'down', attempts: 3 }, bypassKey: 'bypass-key-for-tests', limits: null, blobLimit: 16 * 1024 * 1024, requests: [], writes: [],
   }
 }
 
@@ -130,6 +131,7 @@ export async function startWorld(state) {
     const note = (account, name) => state.writes.push({ space: name, policy: structuredClone(spaceOf(account, name).policy) })
 
     switch (method) {
+      case 'com.atproto.server.describeServer': return { did: 'did:web:standby.example', availableUserDomains: ['.standby.example'], inviteCodeRequired: true, blobUploadLimit: state.blobLimit }
       case 'com.atproto.server.createInviteCode': admin(); return { code: 'invite-1' }
       case 'com.atproto.admin.getAccountInfo': {
         admin()
@@ -167,6 +169,7 @@ export async function startWorld(state) {
       }
       case 'com.atproto.repo.importRepo': member().repo = createHash('sha256').update(bytes).digest('hex'); return {}
       case 'com.atproto.repo.uploadBlob': {
+        if (bytes.length > state.blobLimit) refuse(413, 'PayloadTooLarge', 'request entity too large')
         const cid = rawCid(bytes)
         member().blobs.push(cid)
         return { blob: { $type: 'blob', ref: { $link: cid }, mimeType: type, size: bytes.length } }
@@ -198,9 +201,13 @@ export async function startWorld(state) {
       case 'com.atproto.space.updateSpace': { spaceOf(activeMember(), body.space).policy = storedPolicy(body.policy); return {} }
       case 'com.atproto.space.putRecord': {
         const account = activeMember()
+        if (writtenByTheHome(body)) refuse(400, 'InvalidRequest', `Records in ${body.collection} are managed by the space`)
         const { records } = spaceOf(account, body.space)
         const key = `${body.collection}/${body.rkey}`
         spend(2, headers)
+        // Only the archive may bring a record whose file is not there yet; a single record is refused.
+        const missing = blobsIn(body.record).find(cid => !account.blobs.includes(cid))
+        if (missing) refuse(400, 'BlobNotFound', `Could not find blob: ${missing}`)
         note(account, body.space)
         records[key] = { collection: body.collection, rkey: body.rkey, value: body.record }
         return {}
@@ -220,7 +227,7 @@ export async function startWorld(state) {
         // The archive of this world is the list of records as JSON. As in the real home it replaces everything there.
         const { space, records } = JSON.parse(bytes.toString('utf8'))
         const account = member()
-        spaceOf(account, space).records = Object.fromEntries(records.map(record => [`${record.collection}/${record.rkey}`, record]))
+        spaceOf(account, space).records = Object.fromEntries(records.filter(record => !writtenByTheHome(record)).map(record => [`${record.collection}/${record.rkey}`, record]))
         note(account, space)
         return {}
       }
@@ -258,6 +265,8 @@ export async function startWorld(state) {
   })
 }
 
+// A home writes these records itself, from the policy and the member list of a Space.
+const writtenByTheHome = ({ collection }) => ['com.atproto.space.policy', 'com.atproto.memberspace.member'].includes(collection)
 // The real home fills in what a policy leaves out, except `allowedApps`: left out it means "any app".
 function storedPolicy({ $type, publicRead, publicWrite, allowedApps, publishPolicy, publishMembers }) {
   return { $type, publicRead: publicRead ?? false, publicWrite: publicWrite ?? false, ...(allowedApps ? { allowedApps } : {}), publishPolicy: publishPolicy ?? false, publishMembers: publishMembers ?? false }
@@ -304,7 +313,7 @@ export const heldRecords = (standby, space) => byKey(Object.values(standby.world
 
 // Everything a finished takeover must have done, seen from outside: the identity, the account, both Spaces and what
 // the app receives. Throws (through `assert`) at the first thing that is not right.
-export function assertTakenOver(assert, standby, { handle = 'river.standby.example', chats = chatRecords, allowedApps = [SHARED_CLIENT, APP_CLIENT] } = {}) {
+export function assertTakenOver(assert, standby, { handle = 'river.standby.example', records = profileRecords, blobs = [pictureCid], chats = chatRecords, allowedApps = [SHARED_CLIENT, APP_CLIENT] } = {}) {
   const { world, state, did, store } = standby
   const account = world.account()
   const entry = world.entry()
@@ -315,8 +324,8 @@ export function assertTakenOver(assert, standby, { handle = 'river.standby.examp
   assert.equal(new Set(entry.rotationKeys).size, entry.rotationKeys.length)
   assert.equal(account.active, true)
   assert.equal(account.repo, createHash('sha256').update('a fictional public repository').digest('hex'))
-  assert(account.blobs.includes(pictureCid))
-  assert.deepEqual(heldRecords(standby, ownerSpace(did)), byKey(profileRecords))
+  assert.deepEqual([...new Set(account.blobs)], blobs)
+  assert.deepEqual(heldRecords(standby, ownerSpace(did)), byKey(records))
   assert.deepEqual(account.spaces[ownerSpace(did)].policy, homePolicy(allowedApps))
   assert.deepEqual(heldRecords(standby, chatSpace(did)), byKey(chats))
   if (chats.length) assert.deepEqual(account.spaces[chatSpace(did)].policy, homePolicy([]))

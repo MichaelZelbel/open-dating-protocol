@@ -3,17 +3,18 @@
 // the last ten minutes, so a stolen or long-lived session cannot take it.
 //
 // Supabase Auth writes into every access token an `amr` list with one entry per way the session was
-// signed in (`password`, `otp` for an email link or the Telegram sign-in, `oauth`, ...) and the time
-// of it. Refreshing the token copies those entries unchanged (supabase/auth internal/tokens/service.go:
-// RefreshTokenGrant reads the session's claims and writes none), so the newest time is the last real
-// sign-in of this session, however often the token was refreshed since.
+// signed in (`password`, `otp` for an email link, the Telegram sign-in or the Bluesky one, `oauth`,
+// ...) and the time of it. Refreshing the token copies those entries unchanged (supabase/auth
+// internal/tokens/service.go: RefreshTokenGrant reads the session's claims and writes none), so the
+// newest time is the last real sign-in of this session, however often the token was refreshed since.
 //
 // Only a way in that a stolen session cannot perform by itself counts. A session can write a fresh
 // `password` entry (set a new password through PUT /user, then sign in with it) or a fresh `totp`
 // entry (enrol its own authenticator and verify it) without the member, so neither counts. What
-// counts needs the member's mailbox, provider account or Telegram: an emailed code or link (`otp`,
-// `magiclink`; the Telegram sign-in is a magic link the browser verifies with verifyOtp, which
-// Supabase Auth records as `otp`), a provider (`oauth`, `sso/saml`), a wallet (`web3`) or a passkey.
+// counts needs the member's mailbox, provider account, Telegram or Bluesky account: an emailed code
+// or link (`otp`, `magiclink`; the Telegram and the Bluesky sign-in are a magic link the browser
+// verifies with verifyOtp, which Supabase Auth records as `otp`), a provider (`oauth`, `sso/saml`), a
+// wallet (`web3`) or a passkey.
 //
 // The token must already have been checked by Supabase Auth (getUser with the same token) before
 // this reads it: here it is only decoded, not verified.

@@ -3,6 +3,7 @@
 import { accountProfile, str } from "@/protocol/mcp";
 import { ProtocolError } from "@/protocol/rules";
 import type { State } from "@/protocol/types";
+import type { AssistantHome } from "./mcp-key";
 import { call, type Rpc } from "./rpc";
 
 type Args = Record<string, unknown>;
@@ -11,7 +12,24 @@ type Run = (
   key: string,
   a: Args,
   view: () => Promise<{ person_id: string; state: State }>,
+  home?: AssistantHome,
 ) => Promise<unknown>;
+
+/**
+ * Changes the profile's words, hides it or shows it again. The server makes the change in the database
+ * and in the record in the member's own account (odp-managed, assistant-change.ts): the record is what
+ * every refresh writes back here. Without it the database is all there is.
+ */
+export async function changeProfile(
+  rpc: Rpc,
+  key: string,
+  home: AssistantHome | undefined,
+  action: "edit_listing" | "remove_listing" | "turn_back_on" | "update_profile" | "update_partner",
+  values: Args,
+): Promise<unknown> {
+  if (!home) return call(rpc, action, { ...values, p_key: key });
+  return ((await home.call("change", { action, values })) as { value?: unknown }).value;
+}
 
 /** The token of an invite given as a token or as a /join/<token> link. */
 function inviteToken(v: unknown): string {
@@ -92,7 +110,7 @@ export const DOOR_CALLS: Record<string, Run> = {
     }),
   withdraw_like: (rpc, key, a) =>
     call(rpc, "withdraw_like", { p_like_id: str(a["like_id"], "like_id"), p_key: key }),
-  show_profile: async (rpc, key, a, view) => {
+  show_profile: async (rpc, key, a, view, home) => {
     const given = a["profile_id"];
     let id: string;
     if (typeof given === "string" && given.trim()) id = given.trim();
@@ -100,22 +118,20 @@ export const DOOR_CALLS: Record<string, Run> = {
       const v = await view();
       id = accountProfile(v.state, v.person_id, undefined).id;
     }
-    return call(rpc, "turn_back_on", { p_listing_id: id, p_key: key });
+    return changeProfile(rpc, key, home, "turn_back_on", { p_listing_id: id });
   },
-  update_my_details: (rpc, key, a) =>
-    call(rpc, "update_profile", {
+  update_my_details: (rpc, key, a, _view, home) =>
+    changeProfile(rpc, key, home, "update_profile", {
       ...(a["genders"] !== undefined ? { p_genders: a["genders"] } : {}),
       ...(a["about"] !== undefined ? { p_about: a["about"] } : {}),
       ...(a["home_base"] !== undefined ? { p_home_base: a["home_base"] } : {}),
-      p_key: key,
     }),
-  update_partner_details: (rpc, key, a) =>
-    call(rpc, "update_partner", {
+  update_partner_details: (rpc, key, a, _view, home) =>
+    changeProfile(rpc, key, home, "update_partner", {
       p_person_id: str(a["person_id"], "person_id"),
       ...(a["name"] !== undefined ? { p_name: a["name"] } : {}),
       ...(a["age"] !== undefined ? { p_age: a["age"] } : {}),
       ...(a["genders"] !== undefined ? { p_genders: a["genders"] } : {}),
-      p_key: key,
     }),
   mark_conversation_read: (rpc, key, a) =>
     call(rpc, "mark_conversation_read", {

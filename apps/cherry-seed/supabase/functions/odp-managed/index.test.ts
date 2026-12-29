@@ -1,6 +1,6 @@
 import { assertEquals } from "jsr:@std/assert";
-import { accountRetry, downloadToken, handle, homeSharingMode, tokenUser } from "./index.ts";
-import { currentHome, ownerSpaceUri } from "../_shared/owner-spaces.ts";
+import { accountRetry, downloadToken, handle, homeSharingMode, profileLease, tokenUser } from "./index.ts";
+import { canonicalPolicy, currentHome, ownerSpaceUri } from "../_shared/owner-spaces.ts";
 import { EXPORT_LIMIT, RECENT_SIGN_IN } from "./recovery-export.ts";
 
 const ID = "11111111-1111-4111-8111-111111111111";
@@ -43,7 +43,10 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
   let createsSpace = 0;
   let currentOwned = false;
   let directory: Record<string, unknown> | null = null;
-  let sharingLocked = false;
+  /** how many more times the member's lease is found taken */
+  let sharingLocked = 0;
+  const leaseDelays = profileLease.delaysMs;
+  profileLease.delaysMs = [1, 1];
   let nativeProfileExists = true;
   let inactivated = 0;
   let exportAllowed = true;
@@ -62,9 +65,10 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
       });
       if (url.pathname === "/rest/v1/rpc/clear_intimate_space_settings" ||
           url.pathname === "/rest/v1/rpc/release_intimate_space_write") return json(null);
-      if (url.pathname === "/rest/v1/rpc/claim_odp_owner_migration") return json(sharingLocked ? null : "claim-1");
+      if (url.pathname === "/rest/v1/rpc/claim_odp_owner_migration") return json(sharingLocked-- > 0 ? null : "claim-1");
       if (url.pathname === "/rest/v1/rpc/finish_odp_owner_migration") return json(null);
       if (url.pathname === "/rest/v1/rpc/hold_chat_copies") return json(true);
+      if (url.pathname === "/rest/v1/rpc/begin_solo_account_deletion") return json(true);
       if (url.pathname === "/rest/v1/rpc/inactivate_odp_profile") { inactivated++; return json(null); }
       if (url.pathname === "/rest/v1/rpc/claim_recovery_export") {
         exportAsks.push(JSON.parse(String(init?.body)));
@@ -154,9 +158,10 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
     throw new Error(`Unexpected request: ${method} ${url}`);
   };
   try {
-    const request = (operation = "session", extra = {}) => new Request("https://supabase.test/functions/v1/odp-managed", {
+    const request = (operation = "owner-session", extra: Record<string, unknown> = { handle: true }) => new Request("https://supabase.test/functions/v1/odp-managed", {
       method: "POST", headers: { authorization: "Bearer cherishly-session" }, body: JSON.stringify({ operation, ...extra }),
     });
+    const opened = { ok: true, did: DID, expiresIn: 600, spaceUri: ownerSpaceUri(DID), pdsUrl: "https://pds.opendatingprotocol.com" };
     const status = await handle(new Request("https://supabase.test/functions/v1/odp-managed", {
       method: "POST", headers: { authorization: "Bearer cherishly-session" }, body: JSON.stringify({ operation: "status" }),
     }));
@@ -166,7 +171,10 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
     assertEquals(interrupted.status, 503);
     const first = await handle(request());
     assertEquals(first.status, 200);
-    assertEquals(await first.json(), { ok: true, did: DID, accessJwt: "short-lived-pds-token" });
+    const { handle: sealed, ...rest } = await first.json();
+    assertEquals([rest, typeof sealed], [opened, "string"]);
+    assertEquals(createsSpace, 1);
+    assertEquals((policy as Record<string, unknown> | null)?.allowedApps, [currentHome().clientId]);
     const second = await handle(request());
     assertEquals(second.status, 200);
     assertEquals(created, 1);
@@ -179,27 +187,28 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
     row = { ...(row ?? {}), handle: "existing.pds.opendatingprotocol.com" };
     personExists = true;
     linkedHousehold = true;
+    currentOwned = true;
     const adopted = await handle(request());
     assertEquals(adopted.status, 200);
     assertEquals(observedIdentifier, DID, "a signed-in member is found by identity, never by a handle that a takeover changes");
     assertEquals(created, 1);
-    assertEquals(createsSpace, 0);
-    linkedHousehold = false;
-    const newOwner = await handle(request("owner-session"));
-    assertEquals(await newOwner.json(), { ok: true, did: DID, accessJwt: "short-lived-pds-token", spaceUri: ownerSpaceUri(DID),
-      pdsUrl: "https://pds.opendatingprotocol.com" });
     assertEquals(createsSpace, 1);
-    assertEquals((policy as Record<string, unknown> | null)?.allowedApps, [currentHome().clientId]);
+    linkedHousehold = false;
     assertEquals(directory, null);
     const rejectedBeforePublication = await handle(request("set-profile-sharing", { mode: "all", appIds: [] }));
     assertEquals(rejectedBeforePublication.status, 409);
     currentOwned = true;
     linkedHousehold = true;
-    sharingLocked = true;
-    assertEquals((await handle(request("set-profile-sharing", { mode: "all", appIds: [] }))).status, 409);
+    sharingLocked = 3;
+    const taken = await handle(request("set-profile-sharing", { mode: "all", appIds: [] }));
+    assertEquals([taken.status, (await taken.json()).error], [409, "Your profile sharing is updating. Try again in a moment."]);
     assertEquals((policy as Record<string, unknown> | null)?.allowedApps, [currentHome().clientId]);
     assertEquals(directory, null);
-    sharingLocked = false;
+    // two parts of one page ask at the same moment: the second waits for the first
+    sharingLocked = 2;
+    const read = await handle(request("profile-sharing"));
+    assertEquals([read.status, (await read.json()).sharing.mode], [200, "cherishly-only"]);
+    sharingLocked = 1;
     const switched = await handle(request("set-profile-sharing", { mode: "all", appIds: [] }));
     assertEquals(switched.status, 200);
     assertEquals((await switched.json()).sharing, { mode: "all", appIds: ["cherishly", "fixture"] });
@@ -209,7 +218,8 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
     assertEquals(narrow.status, 200);
     assertEquals((policy as Record<string, unknown> | null)?.allowedApps, [currentHome().clientId]);
     assertEquals(directory, { mode: "cherishly-only", appIds: [], delegationToken: "space-delegation" });
-    assertEquals((await handle(request())).status, 409);
+    // a tab from before 0.15.2
+    assertEquals((await handle(request("session"))).status, 409);
     assertEquals((await handle(request("retire-sharing"))).status, 200);
     assertEquals(nativeProfileExists, false);
     assertEquals(inactivated, 1);
@@ -267,6 +277,7 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
     assertEquals(JSON.stringify(row).includes("short-lived-pds-token"), false);
   } finally {
     globalThis.fetch = previousFetch;
+    profileLease.delaysMs = leaseDelays;
     for (const [name, value] of old) {
       if (value === undefined) Deno.env.delete(name);
       else Deno.env.set(name, value);
@@ -277,7 +288,7 @@ Deno.test("Cherishly sign-in prepares one portable identity and recovers after a
 // A page load asks for a profile session several times at once. The home admits one request per member
 // at a time and answers the rest "409 in progress"; that must delay a call, never fail it with a 503.
 async function admissionRun(busyAnswers: number, refusal: { status: number; error: string } = { status: 409, error: "Admission is already in progress" },
-  operation = "session", appIdSetting?: string) {
+  appIdSetting?: string) {
   const previousFetch = globalThis.fetch;
   const previousDelays = accountRetry.delaysMs;
   const previousBudget = accountRetry.budgetMs;
@@ -325,12 +336,13 @@ async function admissionRun(busyAnswers: number, refusal: { status: number; erro
     if (url.hostname === "pds.opendatingprotocol.com") {
       if (url.pathname.endsWith("createSession")) return json({ did: DID, accessJwt: "short-lived-pds-token" });
       if (url.pathname.endsWith("getDelegationToken")) return json({ token: `space-delegation-${++tokens}` });
+      if (url.pathname.endsWith("getSpace")) return json({ space: ownerSpaceUri(DID), policy: canonicalPolicy() });
     }
     throw new Error(`Unexpected request: ${method} ${url}`);
   };
   try {
     const response = await handle(new Request("https://supabase.test/functions/v1/odp-managed", {
-      method: "POST", headers: { authorization: "Bearer cherishly-session" }, body: JSON.stringify({ operation }),
+      method: "POST", headers: { authorization: "Bearer cherishly-session" }, body: JSON.stringify({ operation: "owner-session", handle: true }),
     }));
     return { status: response.status, admitCalls, body: await response.json(), seenTokens, clientHeaders };
   } finally {
@@ -371,7 +383,7 @@ Deno.test("the production wait schedule is bounded", () => {
 
 Deno.test("the home is told which app asks: cherishly by default, the configured app id otherwise", async () => {
   assertEquals((await admissionRun(0)).clientHeaders, ["cherishly"]);
-  assertEquals((await admissionRun(0, undefined, "session", "city-walks")).clientHeaders, ["city-walks"]);
+  assertEquals((await admissionRun(0, undefined, "city-walks")).clientHeaders, ["city-walks"]);
 });
 
 Deno.test("the home is sent a mode it accepts: cherishly-only only for the app cherishly", () => {

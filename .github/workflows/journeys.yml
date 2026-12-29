@@ -1,0 +1,39 @@
+# Starts the app the way a reader of the guides does, and walks through it with invented people: sign-up, a profile at
+# the home, Browse, a like, a chat; then chats that move to a second app, and three apps on two homes. Everything runs
+# on this machine and is removed at the end. A new export of Cherry Seed shows here when a check or a demo no longer fits.
+name: journeys
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: journeys-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  journey:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: the first command of the guide, and its check
+            run: |
+              bash deploy/cherry-seed/up.sh --with-home
+              node deploy/cherry-seed/check.mjs
+              bash deploy/cherry-seed/down.sh
+          - name: chats that move to a second app
+            run: bash demo/chats-run.sh
+          - name: three apps on two homes
+            run: |
+              bash demo/run.sh --keep
+              bash demo/run.sh --stop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: ${{ matrix.run }}

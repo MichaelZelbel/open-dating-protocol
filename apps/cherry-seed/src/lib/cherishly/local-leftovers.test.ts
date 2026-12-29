@@ -12,6 +12,8 @@ import {
   clearLocalLeftovers,
   discardForeignDrafts,
   draftsAreForeign,
+  BLUESKY_ATTEMPT_KEY,
+  BLUESKY_JOIN_KEY,
   HOME_PERMISSION_KEY,
   noteAccount,
   stampDrafts,
@@ -36,6 +38,14 @@ describe("local leftovers", () => {
     localStorage.clear();
     writeMediaDraft.mockReset();
     writeMediaDraft.mockResolvedValue(undefined);
+  });
+
+  it("removes what the Bluesky sign-in kept, when somebody signs out or the account is deleted", async () => {
+    localStorage.setItem(BLUESKY_ATTEMPT_KEY, "x");
+    localStorage.setItem(BLUESKY_JOIN_KEY, "x");
+    await clearLocalLeftovers();
+    expect(localStorage.getItem(BLUESKY_ATTEMPT_KEY)).toBeNull();
+    expect(localStorage.getItem(BLUESKY_JOIN_KEY)).toBeNull();
   });
 
   it("hands back the permission for a dating account of the person's own, and only then", async () => {

@@ -6,8 +6,7 @@
 //       copies stdin to stdout with every secret of the instance (and any password in a URL) hidden
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { readInstance, renderEnv, validatePort } from './lib.mjs'
+import { readInstance, renderEnv, startedWith, validatePort } from './lib.mjs'
 
 /**
  * The instance's settings with new ports. The address of the app and of the API, and the home's port, are
@@ -55,7 +54,7 @@ function writeValues(dir, values) {
   fs.renameSync(staging, file)
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (startedWith(import.meta.url)) {
   try {
     const [, , command, dir, ...rest] = process.argv
     if (command === 'set-ports') {

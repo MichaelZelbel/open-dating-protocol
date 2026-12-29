@@ -24,7 +24,7 @@ jobs:
           bash -n deploy/self-host/install-home.sh deploy/self-host/check-home-port.sh deploy/self-host/authority-health-generic.sh
           bash -n deploy/self-host/install-authority.sh deploy/self-host/install-production-authority.sh
           bash -n deploy/self-host/install-prerequisites.sh deploy/self-host/compose-version.sh
-          bash -n deploy/self-host/pds-user.sh deploy/self-host/pds-rate-limits.sh
+          bash -n deploy/self-host/pds-user.sh deploy/self-host/pds-rate-limits.sh deploy/self-host/service-packages.sh
           bash -n deploy/self-host/install-cherry-seed.sh deploy/self-host/cherry-seed-app-backup.sh deploy/self-host/restore-cherry-seed.sh
           bash -n deploy/cherry-seed/up.sh deploy/cherry-seed/down.sh deploy/cherry-seed/lab-certificate.sh deploy/cherry-seed/platform-check.sh
           python3 -m py_compile deploy/self-host/check-app-key.py
@@ -86,7 +86,7 @@ jobs:
           bash -n demo/alpha-swap-run.sh
           node --test tools/account-migration/migrate.test.mjs
       - name: Check the Cherry Seed lab tooling
-        run: node --test deploy/cherry-seed/*.test.mjs
+        run: node --test deploy/cherry-seed/*.test.mjs demo/*.test.mjs
       - name: Check the authority health lock
         run: bash tests/test-authority-health-lock.sh
       - name: Verify the optional fictional example loader
@@ -105,3 +105,4 @@ jobs:
           "${bun[@]}" install --frozen-lockfile --ignore-scripts
           "${bun[@]}" run build
           NO_COLOR=1 FORCE_COLOR=0 "${bun[@]}" run test
+          "${bun[@]}" run test:functions

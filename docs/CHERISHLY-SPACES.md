@@ -128,7 +128,9 @@ clients other than that default send their registered ID in `X-ODP-Client`.
   bearer. It returns `{clientId,cursor,events}`. Active events contain `seq`,
   `profileId`, `did`, `spaceUri` and `removed:false`. Removal events contain
   `seq`, the opaque `profileId` and `removed:true`. Even a client replaying the
-  feed from the beginning cannot recover a revoked profile's directory link.
+  feed from the beginning cannot recover a revoked profile's directory link. `seq` only
+  ever rises, also after a home was restored from a backup, and gaps mean nothing. It can
+  be larger than 32 bits: keep it as a 64-bit integer. The same holds for `/v1/space/changes`.
 
 Publish a link after the matching native Space policy succeeds. The directory carries
 links only and grants no read permission. It omits profiles shared with just their originating app. Apps use their
@@ -257,8 +259,9 @@ using the account's independent recovery key, plus a move from a home on the Spa
 `tools/account-migration --source-alpha`, which cannot import the alpha's archives and writes the records one by one) and
 `bash demo/standby-run.sh` (the standby copy and takeover) each passed twice in a row. Details and what the beta changed
 are in [ACCOUNT-MIGRATION.md](ACCOUNT-MIGRATION.md) and [STANDBY-HOME.md](STANDBY-HOME.md). An alpha home cannot be upgraded
-in place: the beta image does not start healthy on an alpha data directory. The live PDS has local daily backups,
-but no verified off-host restore. AT Protocol's [beta notice](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta)
+in place: the beta image does not start healthy on an alpha data directory. Each live home makes
+a daily local backup and sends an encrypted copy of it to another server. Such a copy was fetched, decrypted and checked;
+starting a whole home from one on a new server has not been tried. AT Protocol's [beta notice](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta)
 warned that alpha data may not migrate smoothly to the beta, so the live homes are moved with the
 account migration tool, not upgraded in place. Those limits prevent
 an unconditional host-failure survival or universal deletion claim today.

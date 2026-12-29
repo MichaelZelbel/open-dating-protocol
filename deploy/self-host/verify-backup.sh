@@ -21,17 +21,27 @@ cleanup() {
 trap cleanup EXIT
 
 tar -tzf "$archive" >"$listing"
+# need REGEX NAME: the archive holds it, or the check ends with a sentence that names what is missing.
+need() {
+  grep -q "$1" "$listing" || { echo "This backup is not complete: it has no $2. Do not rely on it; run backup.sh again and check the new one." >&2; exit 1; }
+}
 if grep -qx 'open-dating-protocol/pds.env' "$listing"; then
-  grep -qx 'open-dating-protocol/deploy.env' "$listing"
-  grep -qx 'open-dating-protocol/authority.env' "$listing"
-  grep -qx 'open-dating-protocol/admission.env' "$listing"
-  grep -q '^admission/' "$listing"
+  need '^open-dating-protocol/deploy\.env$' open-dating-protocol/deploy.env
+  # A home made by install.sh alone has a PDS and neither a Space authority nor an account service. The account
+  # service needs all of its parts, and the authority.
+  if grep -q -e '^open-dating-protocol/admission\.env$' -e '^admission/' "$listing"; then
+    need '^open-dating-protocol/authority\.env$' open-dating-protocol/authority.env
+    need '^open-dating-protocol/admission\.env$' open-dating-protocol/admission.env
+    need '^admission/' 'admission/ folder'
+  else
+    echo 'This backup holds no account service (admission.env, admission/). That is right only for a home without one.'
+  fi
 else
   # Check pre-admission archives too; the restore path remains readable.
-  grep -qx 'pds.env' "$listing"
-  grep -qx 'deploy.env' "$listing"
+  need '^pds\.env$' pds.env
+  need '^deploy\.env$' deploy.env
 fi
-grep -q '^pds/' "$listing"
+need '^pds/' 'pds/ folder'
 # Older archives predate the fictional examples and stay valid without them.
 if grep -q '^examples/' "$listing"; then
   grep -qx 'examples/state.json' "$listing" || {

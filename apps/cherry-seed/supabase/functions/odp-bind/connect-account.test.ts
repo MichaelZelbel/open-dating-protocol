@@ -74,6 +74,8 @@ const PROFILE = "com.opendatingprotocol.profile";
 const LISTING = "com.opendatingprotocol.listing";
 
 type World = {
+  /** who is signed in here */
+  member: string;
   keypair: P256Keypair;
   host: string;
   /** the address the home's name resolves to */
@@ -83,6 +85,8 @@ type World = {
   household: string | null;
   connect: string;
   link: string;
+  /** the listings in the account: which app signed each, by its key */
+  listings: Record<string, string>;
 };
 
 async function inWorld(
@@ -94,6 +98,7 @@ async function inWorld(
   ) => Promise<void>,
 ) {
   const world: World = {
+    member: MEMBER,
     keypair: await P256Keypair.create(),
     host: HOME,
     address: "203.0.114.7",
@@ -101,6 +106,7 @@ async function inWorld(
     household: null,
     connect: "connected",
     link: "linked",
+    listings: { "3lzaaaaaaaaaa": "https://cherishly.love" },
     ...setup,
   };
   const seen = { rpc: [] as [string, unknown][], hosts: new Set<string>(), writes: [] as string[] };
@@ -122,6 +128,7 @@ async function inWorld(
   const old = Object.keys(env).map((key) => [key, Deno.env.get(key)] as const);
   const originalFetch = globalThis.fetch;
   const space = ownerSpaceUri(DID);
+  const usedBy = new Map<string, string>();
   const people = [{ id: "p_member", name: "Robin", age: 30, position: 0, joined: true }];
   for (const [key, value] of Object.entries(env)) Deno.env.set(key, value);
   globalThis.fetch = async (input, init) => {
@@ -135,7 +142,7 @@ async function inWorld(
       const name = url.pathname.replace("/rest/v1/", "");
       if (name === "/auth/v1/user")
         return Response.json({
-          id: MEMBER,
+          id: world.member,
           aud: "authenticated",
           email: "member@test.invalid",
           email_confirmed_at: "2026-01-01T00:00:00Z",
@@ -146,6 +153,11 @@ async function inWorld(
       if (name.startsWith("rpc/")) {
         const args = await request.json();
         seen.rpc.push([name.slice(4), args]);
+        // what 0122 does: the login that used a proof first may use it again, and nobody else
+        if (name === "rpc/use_account_proof") {
+          if (!usedBy.has(args.p_proof)) usedBy.set(args.p_proof, args.p_user_id);
+          return Response.json(usedBy.get(args.p_proof) === args.p_user_id);
+        }
         if (name === "rpc/connect_odp_account") return Response.json(world.connect);
         if (name === "rpc/link_odp_connected_profile") return Response.json(world.link);
         if (name === "rpc/odp_departed_keys") return Response.json([]);
@@ -184,25 +196,30 @@ async function inWorld(
       return Response.json({ credential: "read-credential" });
     if (url.pathname.endsWith("listRecords")) {
       const profile = url.searchParams.get("collection") === PROFILE;
-      const value = profile
-        ? {
-            $type: PROFILE,
-            kind: "couple",
-            displayName: "Sam & Robin",
-            people: [
-              { memberKey: "sam", name: "Sam", age: 31, genders: [{ value: "Man" }] },
-              { memberKey: "robin", name: "Robin", age: 30, genders: [{ value: "Woman" }] },
-            ],
-          }
-        : {
-            $type: LISTING,
-            createdBy: "https://cherishly.love",
-            profile: `${space}/${DID}/${PROFILE}/self`,
-            status: "on",
-            meet: [{ value: "Man" }],
-            timing: { kind: "open" },
-          };
-      return Response.json({ records: [{ rkey: profile ? "self" : "3lzaaaaaaaaaa", value }] });
+      if (!profile)
+        return Response.json({
+          records: Object.entries(world.listings).map(([rkey, createdBy]) => ({
+            rkey,
+            value: {
+              $type: LISTING,
+              createdBy,
+              profile: `${space}/${DID}/${PROFILE}/self`,
+              status: "on",
+              meet: [{ value: "Man" }],
+              timing: { kind: "open" },
+            },
+          })),
+        });
+      const value = {
+        $type: PROFILE,
+        kind: "couple",
+        displayName: "Sam & Robin",
+        people: [
+          { memberKey: "sam", name: "Sam", age: 31, genders: [{ value: "Man" }] },
+          { memberKey: "robin", name: "Robin", age: 30, genders: [{ value: "Woman" }] },
+        ],
+      };
+      return Response.json({ records: [{ rkey: "self", value }] });
     }
     throw new Error(`Unexpected fixture request: ${request.method} ${url}`);
   };
@@ -246,7 +263,45 @@ Deno.test("a member without a profile here connects the account the token proves
       body.clientId,
       "https://accounts.opendatingprotocol.com/v1/apps/cherishly/client-metadata.json",
     );
-    assertEquals(seen.rpc, [["connect_odp_account", { p_user_id: MEMBER, p_did: DID }]]);
+    assertEquals(seen.rpc.at(-1), ["connect_odp_account", { p_user_id: MEMBER, p_did: DID }]);
+  });
+});
+
+Deno.test("a proof that one login used is worth nothing to another", async () => {
+  await inWorld({}, async (ask, seen, world) => {
+    const proof = await signed(world.keypair);
+    const connect = (delegationToken: string) =>
+      ask({ operation: "connectAccount", delegationToken });
+    assertEquals((await connect(proof)).status, 200);
+    assertEquals((await connect(proof)).status, 200, "the same member may send it again");
+    assertEquals(
+      seen.rpc.map(([name]) => name),
+      ["use_account_proof", "connect_odp_account", "use_account_proof", "connect_odp_account"],
+    );
+    const [, noted] = seen.rpc[0] as [string, Record<string, string>];
+    assertEquals(noted["p_user_id"], MEMBER);
+    assertEquals(/^[0-9a-f]{64}$/.test(noted["p_proof"]!), true, "only a hash of it is kept");
+    const seconds = (Date.parse(noted["p_expires_at"]!) - Date.now()) / 1000;
+    assertEquals(seconds > 30 && seconds < 90, true, "for as long as it is good");
+
+    world.member = "00000000-0000-4000-8000-0000000000b2";
+    seen.rpc.length = 0;
+    assertEquals(await connect(proof), {
+      status: 403,
+      body: {
+        code: "not_proven",
+        error: "Your account's home did not confirm this account. Try again.",
+      },
+    });
+    assertEquals(
+      seen.rpc.map(([name]) => name),
+      ["use_account_proof"],
+    );
+    // a proof of their own is as good as any
+    assertEquals((await connect(await signed(world.keypair))).status, 200);
+    // one that never ends is kept as long as a date can say
+    const endless = await signed(world.keypair, { expiresInSec: 1e15 });
+    assertEquals((await connect(endless)).status, 200);
   });
 });
 
@@ -353,3 +408,41 @@ Deno.test("a connected account's profile is linked to the person the member chos
     );
   });
 });
+
+Deno.test(
+  "another app links its own listing, never the one Cherishly has in the same account",
+  async () => {
+    const names = ["ODP_APP_ID", "ODP_APP_ORIGIN"];
+    const before = names.map((name) => [name, Deno.env.get(name)] as const);
+    Deno.env.set("ODP_APP_ID", "walks");
+    Deno.env.set("ODP_APP_ORIGIN", "https://walks.example.org");
+    const setup = { connected: DID, household: "hh_member" };
+    const linked = (seen: { rpc: [string, unknown][] }) =>
+      seen.rpc
+        .filter(([name]) => name === "link_odp_connected_profile")
+        .map(([, args]) =>
+          String((args as Record<string, unknown>)["p_listing_uri"])
+            .split("/")
+            .at(-1),
+        );
+    try {
+      const cherishly = { "3lzaaaaaaaaaa": "https://cherishly.love" };
+      await inWorld({ ...setup, listings: cherishly }, async (ask, seen) => {
+        assertEquals(await ask({ operation: "bindOwner", ownerMemberKey: "robin" }), {
+          status: 409,
+          body: { error: "Save the profile and listing to your own Space first" },
+        });
+        assertEquals(linked(seen), []);
+      });
+      const both = { ...cherishly, "3lzbbbbbbbbbb": "https://walks.example.org" };
+      await inWorld({ ...setup, listings: both }, async (ask, seen) => {
+        assertEquals((await ask({ operation: "bindOwner", ownerMemberKey: "robin" })).status, 200);
+        assertEquals(linked(seen), ["3lzbbbbbbbbbb"]);
+      });
+    } finally {
+      for (const [name, value] of before)
+        if (value === undefined) Deno.env.delete(name);
+        else Deno.env.set(name, value);
+    }
+  },
+);

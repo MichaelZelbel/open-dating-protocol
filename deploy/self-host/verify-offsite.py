@@ -91,17 +91,24 @@ def check_apps(restored: Path) -> int:
 class Checked(tuple):
     """(SQLite databases, fictional examples) of a restore check; `apps` counts the app snapshots."""
     apps = 0
+    account_service = True
 
 
 def check_restore(restored: Path) -> tuple[int, int]:
     """Check an extracted archive, returning the SQLite and example counts."""
     config = restored / 'open-dating-protocol'
-    required = [config / name for name in ('pds.env', 'deploy.env', 'authority.env', 'admission.env')]
-    if not all(path.is_file() for path in required) or not all((restored / name).is_dir() for name in ('pds', 'admission')):
-        raise ValueError('Backup lacks PDS, authority, admission, or configuration data')
+    # As in verify-backup.sh: a home made by install.sh alone has a PDS and neither a Space authority nor an account
+    # service. The account service needs all of its parts, and the authority.
+    account_service = (config / 'admission.env').exists() or (restored / 'admission').exists()
+    settings = ('pds.env', 'deploy.env', *(('authority.env', 'admission.env') if account_service else ()))
+    folders = ('pds', *(('admission',) if account_service else ()))
+    missing = [f'open-dating-protocol/{name}' for name in settings if not (config / name).is_file()]
+    missing += [f'{name}/' for name in folders if not (restored / name).is_dir()]
+    if missing:
+        raise ValueError(f'Backup is not complete: it has no {", ".join(missing)}')
     databases = [path for path in restored.rglob('*.sqlite') if path.is_file()]
-    if not all(any(restored / name in database.parents for database in databases) for name in ('pds', 'admission')):
-        raise ValueError('Backup lacks PDS or admission SQLite state')
+    if not all(any(restored / name in database.parents for database in databases) for name in folders):
+        raise ValueError(f'Backup lacks {" or ".join("PDS" if name == "pds" else name for name in folders)} SQLite state')
     standby = restored / 'standby'
     if standby.exists():
         key_file = standby / 'attestation-key.json'
@@ -124,6 +131,7 @@ def check_restore(restored: Path) -> tuple[int, int]:
             connection.close()
     result = Checked((len(databases), check_examples(restored)))
     result.apps = check_apps(restored)
+    result.account_service = account_service
     return result
 
 
@@ -199,6 +207,8 @@ if __name__ == '__main__':
         message += f' {examples} fictional example identities kept their credentials and did:web documents.'
     if getattr(checked, 'apps', 0):
         message += f' {checked.apps} app snapshot(s) (database, files, secrets) are complete and readable.'
+    if not getattr(checked, 'account_service', True):
+        message += ' It holds no account service (admission.env, admission/). That is right only for a home without one.'
     print(message)
     if args.stage_dir:
         print(f'Verified plaintext staged at {args.stage_dir}. No services or live files were changed.')

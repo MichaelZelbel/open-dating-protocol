@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const search = vi.hoisted(() => ({ value: { next: "/likes" } as Record<string, string> }));
 const formProps = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }));
+const providerLinkChecked = vi.hoisted(() => vi.fn((): Promise<boolean> | null => null));
+const providerLinkHandled = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/cherishly/client", () => ({ providerLinkChecked, providerLinkHandled }));
 // The open app makes logins here; a build whose join page replaces making a profile sends new people there.
 const registry = vi.hoisted(() => ({
   replacement: undefined as undefined | { to: string; label: string },
@@ -29,7 +32,10 @@ vi.mock("@tanstack/react-router", () => ({
   }) => <a href={`${to}?${new URLSearchParams(search)}`}>{children}</a>,
   useNavigate: () => vi.fn(),
 }));
-const demo = vi.hoisted(() => ({ person: null as { household_id: string | null } | null, notify: vi.fn() }));
+const demo = vi.hoisted(() => ({
+  person: null as { household_id: string | null } | null,
+  notify: vi.fn(),
+}));
 vi.mock("@/state/demo", () => ({
   useDemo: () => ({ me: null, ready: true, reload: async () => demo.person, notify: demo.notify }),
 }));
@@ -52,6 +58,8 @@ const SignIn = (Route as unknown as { component: () => React.JSX.Element }).comp
 afterEach(() => {
   cleanup();
   demo.notify.mockClear();
+  providerLinkChecked.mockClear();
+  providerLinkHandled.mockClear();
   registry.replacement = undefined;
   formProps.value = null;
   search.value = { next: "/likes" };
@@ -76,6 +84,24 @@ describe("coming back from a provider", () => {
   it("shows nothing when there is no error", () => {
     render(<SignIn />);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("offers another way in when the provider could not verify the return", async () => {
+    providerLinkChecked.mockReturnValueOnce(Promise.resolve(false));
+    render(<SignIn />);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/did not finish/));
+    expect(providerLinkHandled).toHaveBeenCalledOnce();
+  });
+});
+
+describe("before you start", () => {
+  it("links to the fictional profiles where it says that one can browse them", () => {
+    render(<SignIn />);
+    const link = screen.getByRole("link", { name: "browse fictional sample profiles" });
+    expect(link.getAttribute("href")).toMatch(/^\/browse/);
+    expect(link.closest("li")?.textContent).toBe(
+      "You can browse fictional sample profiles before signing in.",
+    );
   });
 });
 
@@ -114,7 +140,8 @@ describe("somebody bringing a dating account", () => {
   it("reads the first step until the code was sent, then no more", () => {
     search.value = { next: "/open-dating" };
     const { rerender } = render(<SignIn />);
-    const note = "Sign in with your email first. After that you choose where your dating account is.";
+    const note =
+      "Sign in with your email first. After that you choose where your dating account is.";
     expect(screen.getByText(note)).toBeTruthy();
     act(() => (formProps.value?.["onCodeSent"] as () => void)());
     rerender(<SignIn />);

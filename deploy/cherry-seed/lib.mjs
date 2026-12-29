@@ -193,7 +193,7 @@ const FEED_PREFIX = 'odp_'
  * file holds (`init` never touches an existing file). The app's id is the exception: the home keeps its
  * members' sharing choices under it, so a different id is refused with a sentence that says what to do.
  */
-export function productionSettings(values, { domain, smtpUrl, emailFrom, home, noEmailConfirm = false, name, appId, appPort, apiPort, look }) {
+export function productionSettings(values, { domain, smtpUrl, emailFrom, supportEmail, home, noEmailConfirm = false, name, appId, appPort, apiPort, look }) {
   const shape = 'ODP_SMTP_URL must be smtps://user:password@host:465/'
   if (appId !== undefined && appId !== values.CS_APP_ID) {
     throw new Error(`This app already has the id "${values.CS_APP_ID}" at its home, and the id cannot change to "${appId}": ` +
@@ -221,6 +221,8 @@ export function productionSettings(values, { domain, smtpUrl, emailFrom, home, n
     CS_SMTP_USER: decodeURIComponent(smtp.username),
     CS_SMTP_PASS: decodeURIComponent(smtp.password),
     CS_SMTP_FROM: emailFrom,
+    // Where members' reports go and what pages and mails show as the contact.
+    ...(supportEmail === undefined ? {} : { CS_SUPPORT_EMAIL: supportEmail }),
     CS_MAILER_AUTOCONFIRM: noEmailConfirm ? 'true' : 'false',
     CS_FEED_TOKEN: values.CS_FEED_TOKEN.startsWith(FEED_PREFIX) ? values.CS_FEED_TOKEN : FEED_PREFIX + values.CS_FEED_TOKEN,
     CS_CHAT_COPIES_KEY: values.CS_CHAT_COPIES_KEY || token(),
@@ -273,8 +275,17 @@ function options(argv) {
   return result
 }
 
+/**
+ * Whether Node was started with the module of this address, not with another that imports it. Real paths are
+ * compared: a checkout may be reached through a link, and a module's own address never holds one. The first
+ * argument is no file at all when code comes with `node -e`, so a path that cannot be read is a no.
+ */
+export function startedWith(moduleUrl) {
+  try { return fs.realpathSync(process.argv[1]) === fileURLToPath(moduleUrl) } catch { return false }
+}
+
 // `node lib.mjs init <options>` creates the instance's env file unless it exists; it prints only the state directory.
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (startedWith(import.meta.url)) {
   try {
     if (process.argv[2] === 'setting-keys') {
       console.log(Object.keys(readInstance(process.argv[3])).join('\n'))
@@ -304,7 +315,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       process.exit(0)
     }
     if (process.argv[2] === 'production') {
-      // `ODP_SMTP_URL=smtps://… [ODP_HOME_RATE_LIMIT_KEY=…] node lib.mjs production <state dir> --domain D --email-from E [--no-email-confirm] [--name N]
+      // `ODP_SMTP_URL=smtps://… [ODP_HOME_RATE_LIMIT_KEY=…] node lib.mjs production <state dir> --domain D --email-from E [--support-email S] [--no-email-confirm] [--name N]
       // [--app-id ID] [--app-port P] [--api-port P] [--look ID] [--home-name N --home-pds-host H --home-accounts-host H --space-uri U]`
       // rewrites the addresses, mail, ports, look and home settings of an instance. A changed --app-id is refused.
       const [, , , dir, ...rest] = process.argv
@@ -324,7 +335,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const next = {
         ...values,
         ...productionSettings(values, {
-          domain: given.domain, smtpUrl: process.env.ODP_SMTP_URL, emailFrom: given['email-from'], home, noEmailConfirm: given['no-email-confirm'] === true,
+          domain: given.domain, smtpUrl: process.env.ODP_SMTP_URL, emailFrom: given['email-from'], supportEmail: given['support-email'], home, noEmailConfirm: given['no-email-confirm'] === true,
           name: given.name, appId: given['app-id'], appPort: given['app-port'], apiPort: given['api-port'], look: given.look,
         }),
       }

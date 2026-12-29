@@ -1,6 +1,8 @@
 import { appName } from "@/config/settings";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
+import { CouldNotReach, TryAgain } from "@/components/CouldNotReach";
+import { CreateProfileLink } from "@/components/CreateProfileLink";
 import { ListingCard } from "@/components/ListingCard";
 import { sampleMediaRead, splitBrowse } from "@/lib/browse";
 import { householdOfPerson, liveListingsOf } from "@/protocol/ops";
@@ -56,26 +58,9 @@ function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; chi
 // The board could not be loaded at all: an end to the wait and a way to try again, instead of
 // "Opening Browse" for good. The banner above says what failed.
 function BrowseDidNotLoad({ reload }: { reload: () => Promise<unknown> }) {
-  const [trying, setTrying] = useState(false);
   return (
     <main id="main" className="pl-page">
-      <div className="pl-empty">
-        <h1>Browse did not load.</h1>
-        <p>Check your connection, then try again.</p>
-        <div className="pl-row">
-          <button
-            type="button"
-            className="pl-btn pl-btn-ink"
-            disabled={trying}
-            onClick={() => {
-              setTrying(true);
-              void reload().finally(() => setTrying(false));
-            }}
-          >
-            {trying ? "Trying again\u2026" : "Try again"}
-          </button>
-        </div>
-      </div>
+      <CouldNotReach title="Browse did not load." retry={reload} />
     </main>
   );
 }
@@ -104,6 +89,9 @@ function Browse() {
   }, [state, now, me, kinds, where]);
 
   const anyFilter = kinds.length + where.length > 0;
+  // An app that was set up without samples has none to speak of; a filter that hides them does not
+  // count as none.
+  const haveSamples = Boolean(state?.households.some((h) => h.sample));
   // The original sample illustrations are bundled with the app. If a sample arrives without its
   // illustration or intentional empty gallery, say so rather than implying its picture loaded.
   const mediaRead = sampleMediaRead(sampleItems);
@@ -129,15 +117,17 @@ function Browse() {
           <>
             <p>
               {!me
-                ? "You are viewing fictional samples. Sign in and create your profile to see compatible real people."
+                ? `${haveSamples ? "You are viewing fictional samples. " : ""}Sign in and create your profile to see compatible real people.`
                 : !viewer
-                  ? "Create your profile to see compatible real people. You can explore the fictional samples below meanwhile."
+                  ? `Create your profile to see compatible real people.${haveSamples ? " You can explore the fictional samples below meanwhile." : ""}`
                   : hasListing
                     ? "The real profiles here fit yours both ways. Send a like with a first message when you want to meet someone."
-                    : "The real profiles here welcome a profile like yours. The fictional samples below are for reading only."}
+                    : `The real profiles here welcome a profile like yours.${haveSamples ? " The fictional samples below are for reading only." : ""}`}
             </p>
+            {/* a phone shows no menu bar to a visitor: the way to a profile is here */}
             {!me ? (
-              <p>
+              <p className="pl-row">
+                <CreateProfileLink className="pl-btn pl-btn-primary" />
                 <Link to="/signin" search={{ next: "/browse" }} className="pl-btn pl-btn-ink">
                   Sign in
                 </Link>
@@ -244,7 +234,9 @@ function Browse() {
 
       <section aria-labelledby="sample-h" className={me ? "pl-browse-sample" : undefined}>
         <h2 id="sample-h">Fictional sample profiles</h2>
-        <p>These are made up for you to explore. They cannot receive likes or messages.</p>
+        {haveSamples ? (
+          <p>These are made up for you to explore. They cannot receive likes or messages.</p>
+        ) : null}
         {sampleItems.length ? (
           <>
             <p className="pl-count-line" aria-live="polite">
@@ -265,11 +257,16 @@ function Browse() {
               ))}
             </div>
           </>
+        ) : !haveSamples && error ? (
+          <div className="pl-empty">
+            <p>The fictional samples could not be loaded.</p>
+            <TryAgain small retry={reload} />
+          </div>
         ) : (
           <p className="pl-empty">
-            {anyFilter
+            {haveSamples
               ? "No fictional sample matches those filters."
-              : "The fictional samples are unavailable right now. Try again later."}
+              : "There are no fictional samples here yet."}
           </p>
         )}
       </section>

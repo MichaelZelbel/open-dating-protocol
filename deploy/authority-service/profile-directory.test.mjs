@@ -3,7 +3,7 @@ import { generateKeyPairSync } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { membershipStore } from './membership-store.mjs'
-import { ownerProfileSpace, profileAppRegistry, profileDirectory, resolveProfileSharing } from './profile-directory.mjs'
+import { keepFeedNumbersRising, ownerProfileSpace, profileAppRegistry, profileDirectory, resolveProfileSharing } from './profile-directory.mjs'
 
 const owner = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'
 const otherOwner = 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb'
@@ -102,4 +102,44 @@ test('the directory exposes only the allowed profile links and redacts them afte
   members.withdraw(otherOwner)
   assert.equal(directory.page('meet',0,100).some(event => event.did),false)
   db.close()
+})
+
+test('an app that is ahead of a home restored from a backup still hears about the next revocation', () => {
+  const open = () => {
+    const db = new DatabaseSync(':memory:')
+    const members = membershipStore(db)
+    const directory = profileDirectory(db)
+    for (const did of [owner, otherOwner]) members.admit(`spark:${did}`, did, 1)
+    return { db, directory }
+  }
+  const start = Date.parse('2026-12-29T00:00:00Z')
+  const live = open()
+  keepFeedNumbersRising(live.db, ['owner_profile_events'], start)
+  live.directory.update(owner, ['spark'])
+  const inBackup = live.directory.page('spark', 0, 100).at(-1).seq
+  live.directory.update(otherOwner, ['spark'])
+  const cursor = live.directory.page('spark', 0, 100).at(-1).seq
+  assert.ok(cursor > inBackup)
+
+  // The server is lost. The backup knows the first event only, and the restored service starts later.
+  const restored = open()
+  restored.db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('owner_profile_events', ?)").run(inBackup - 1)
+  restored.directory.update(owner, ['spark'])
+  assert.equal(restored.directory.page('spark', 0, 100).at(-1).seq, inBackup)
+  keepFeedNumbersRising(restored.db, ['owner_profile_events'], start + 3600000)
+  restored.directory.update(owner, [])
+  const page = restored.directory.page('spark', cursor, 100)
+  assert.deepEqual(page.map(event => event.removed), [true])
+  assert.ok(Number.isSafeInteger(page[0].seq))
+})
+
+test('feed numbers never go back, also when the clock does', () => {
+  const db = new DatabaseSync(':memory:')
+  membershipStore(db)
+  profileDirectory(db)
+  const seq = () => db.prepare("SELECT seq FROM sqlite_sequence WHERE name='owner_profile_events'").get().seq
+  keepFeedNumbersRising(db, ['owner_profile_events'], 2000)
+  keepFeedNumbersRising(db, ['owner_profile_events'], 1000)
+  assert.equal(seq(), 2000)
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_sequence WHERE name='owner_profile_events'").get().n, 1)
 })

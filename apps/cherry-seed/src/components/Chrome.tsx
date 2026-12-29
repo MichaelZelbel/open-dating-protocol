@@ -24,6 +24,7 @@ import { useDemo, useFinishSignUp, type Me } from "@/state/demo";
 import type { State } from "@/protocol/types";
 import { HeartMark, MenuIcon, TabIcon } from "./icons";
 import { bringingAccount } from "@/lib/open-dating/account-return";
+import { countsVisits } from "./counts-visits";
 import { AllowAgainNotice } from "./OwnAccount";
 import { ToastLine } from "./ToastLine";
 
@@ -117,13 +118,22 @@ function AppMenu() {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const items = () =>
+    Array.from(box.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+  // opened: focus goes to the first item, as in any menu
+  useEffect(() => {
+    if (open) items()[0]?.focus();
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => {
       if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
     };
     const esc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      trigger.current?.focus();
     };
     document.addEventListener("mousedown", away);
     document.addEventListener("keydown", esc);
@@ -136,6 +146,7 @@ function AppMenu() {
     <div className="pl-menu" ref={box}>
       <button
         type="button"
+        ref={trigger}
         className="pl-icon-btn"
         aria-label="Menu"
         aria-expanded={open}
@@ -145,7 +156,23 @@ function AppMenu() {
         <MenuIcon />
       </button>
       {open ? (
-        <div className="pl-menu-pop" role="menu">
+        <div
+          className="pl-menu-pop"
+          role="menu"
+          onKeyDown={(e) => {
+            const all = items();
+            const at = all.indexOf(document.activeElement as HTMLElement);
+            const go = (to: number) => {
+              e.preventDefault();
+              all[(to + all.length) % all.length]?.focus();
+            };
+            if (e.key === "ArrowDown") go(at + 1);
+            else if (e.key === "ArrowUp") go(at < 0 ? -1 : at - 1);
+            else if (e.key === "Home") go(0);
+            else if (e.key === "End") go(-1);
+            else if (e.key === "Tab") setOpen(false);
+          }}
+        >
           {me ? (
             <>
               <p>Signed in as {me.name}</p>
@@ -240,7 +267,9 @@ function MeLink() {
   // Some pages (the Together Test) load nothing about the visitor, so "ready" never comes there: offer
   // Sign in at once, so someone who has finished the test can make a profile.
   const quiet = useRouterState({ select: (s) => isQuietPath(s.location.pathname) });
-  const bringing = useRouterState({ select: (s) => bringingAccount(s.location.pathname, s.location.search) });
+  const bringing = useRouterState({
+    select: (s) => bringingAccount(s.location.pathname, s.location.search),
+  });
   if (!ready && !quiet) return <span className="pl-account-slot" aria-hidden="true" />;
   if (!me) {
     return (
@@ -285,7 +314,9 @@ function MeLink() {
 // the menu); signed out, the main links offer to create a profile and whatever the extensions add.
 export function Header() {
   const { me, ready } = useDemo();
-  const bringing = useRouterState({ select: (s) => bringingAccount(s.location.pathname, s.location.search) });
+  const bringing = useRouterState({
+    select: (s) => bringingAccount(s.location.pathname, s.location.search),
+  });
   const links = NAV.filter((n) =>
     me ? n.to !== "/profile/new" && n.to !== "/account" : n.to === "/profile/new" && !bringing,
   ).map((n) => {
@@ -458,6 +489,7 @@ export function ConsentBanner() {
     saveConsent(c);
     setOpen(false);
   };
+  const asks = countsVisits();
   return (
     <div
       ref={bannerRef}
@@ -467,11 +499,17 @@ export function ConsentBanner() {
       aria-label="Cookie choice"
     >
       <div className="pl-consent-text">
-        <p>
-          A few cookies keep this site running. With &ldquo;Accept all&rdquo; we also count your
-          visits and remember whose link brought you here. Nothing is sold.{" "}
-          <a href="/cookies">Details</a>
-        </p>
+        {asks ? (
+          <p>
+            A few cookies keep this site running. With &ldquo;Accept all&rdquo; we also count your
+            visits and remember whose link brought you here. Nothing is sold.{" "}
+            <a href="/cookies">Details</a>
+          </p>
+        ) : (
+          <p>
+            This site uses only the cookies it needs to work. <a href="/cookies">Details</a>
+          </p>
+        )}
       </div>
       <div className="pl-consent-actions">
         <button
@@ -480,11 +518,13 @@ export function ConsentBanner() {
           className="pl-btn pl-btn-quiet"
           onClick={() => choose("essential")}
         >
-          Just the essentials
+          {asks ? "Just the essentials" : "OK"}
         </button>
-        <button type="button" className="pl-btn pl-btn-quiet" onClick={() => choose("all")}>
-          Accept all
-        </button>
+        {asks ? (
+          <button type="button" className="pl-btn pl-btn-quiet" onClick={() => choose("all")}>
+            Accept all
+          </button>
+        ) : null}
       </div>
     </div>
   );

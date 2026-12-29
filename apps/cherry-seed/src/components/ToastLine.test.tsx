@@ -27,6 +27,8 @@ vi.mock("@/lib/cherishly/client", () => ({
 }));
 vi.mock("@/lib/open-dating/bridge", () => ({ syncPortableFromState: vi.fn() }));
 
+const LONG =
+  "It is a match, as friends. Their message is the first one in your chat with Rowan and Kit.";
 const Page = () => {
   const { notify } = useDemo();
   return (
@@ -34,6 +36,12 @@ const Page = () => {
       <h1>Browse</h1>
       <button type="button" onClick={() => notify("Your like was sent.")}>
         Like
+      </button>
+      <button type="button" onClick={() => notify(LONG)}>
+        Long
+      </button>
+      <button type="button" onClick={() => notify("That did not work.", "stays")}>
+        Fail
       </button>
     </main>
   );
@@ -69,6 +77,53 @@ describe("the short notice", () => {
       await vi.advanceTimersByTimeAsync(4300);
     });
     expect(region.textContent).toBe("");
+  });
+
+  const open = () => {
+    const { container } = render(
+      <DemoProvider>
+        <Shell>
+          <Page />
+        </Shell>
+      </DemoProvider>,
+    );
+    return container.querySelector(".pl-toast-region")!;
+  };
+  const wait = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+
+  it("gives a long notice the time it takes to read it", async () => {
+    const region = open();
+    fireEvent.click(screen.getByRole("button", { name: "Long" }));
+    await wait(8000);
+    expect(region.textContent).toBe(LONG);
+    await wait(1500);
+    expect(region.textContent).toBe("");
+  });
+
+  it("keeps an error until it is closed, also when another notice comes and goes", async () => {
+    const region = open();
+    const fail = screen.getByRole("button", { name: "Fail" });
+    fail.focus();
+    fireEvent.click(fail);
+    await wait(60_000);
+    expect(region.textContent).toContain("That did not work.");
+    fireEvent.click(screen.getByRole("button", { name: "Like" }));
+    expect(region.textContent).toContain("Your like was sent.");
+    expect(region.textContent).toContain("That did not work.");
+    await wait(4300);
+    expect(region.textContent).not.toContain("Your like was sent.");
+    // the same error again is one notice, not two
+    fireEvent.click(fail);
+    expect(screen.getAllByText("That did not work.")).toHaveLength(1);
+    // closed with the keyboard, the keyboard is back where it was
+    const close = screen.getByRole("button", { name: "Close" });
+    close.focus();
+    fireEvent.click(close, { detail: 0 });
+    expect(region.textContent).toBe("");
+    expect(document.activeElement).toBe(fail);
   });
 
   it("takes room of its own on a phone, where it would lie on the title otherwise", () => {

@@ -1,18 +1,93 @@
-import { zipSync, strToU8 } from "npm:fflate@0.8.3";
+import { zipSync, strToU8 } from "npm:fflate@0.8.4";
 import { assertPublicDns, labMode, publicAddress } from "../odp-bind/security.ts";
+import { ownOrigin } from "../_shared/origins.ts";
 import { pinnedGet, type PinnedConnect } from "./pinned-get.ts";
 
 export type Value = Record<string, unknown>;
 export const MAX_IMAGES = 12;
 export const MAX_VIDEOS = 3;
-export const MAX_IMAGE_BYTES = 1024 * 1024;
-export const MAX_VIDEO_BYTES = 16 * 1024 * 1024;
+export { MAX_IMAGE_BYTES, MAX_VIDEO_BYTES } from "../_shared/media-limits.ts";
 
 const text = (value: unknown, fallback = "") => (typeof value === "string" ? value : fallback);
 const list = (value: unknown) => (Array.isArray(value) ? value : []);
 const term = (value: string, normalized = false) => ({
   value: normalized ? value.replaceAll("_", "-") : value,
 });
+
+/** What the assistant's request is answered with when it cannot be done: a code, and a sentence for it. */
+export class AssistantRefusal extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** How a field of the database is called in the record, and what it says there; null leaves it out. */
+type Fields = Record<string, [field: string, value: (given: unknown) => unknown]>;
+const cut = (max: number) => (given: unknown) => text(given).slice(0, max);
+const cutOrOut = (max: number) => (given: unknown) => text(given).slice(0, max) || null;
+const terms = (normalized = false) => (given: unknown) =>
+  (list(given) as string[]).map((value) => term(value, normalized));
+
+/** A listing as the database answers with it (private.listing_json). */
+const LISTING: Fields = {
+  headline: ["headline", cut(160)],
+  note: ["note", cut(800)],
+  meet: ["meet", terms()],
+  couple_mix: ["coupleMix", terms(true)],
+  open_to: ["openTo", terms(true)],
+  where: ["where", terms(true)],
+  boundaries: ["boundaries", terms()],
+  when: ["timing", (given) => given ?? { kind: "open" }],
+  status: ["status", (given) => given ?? "on"],
+  city: ["city", cutOrOut(160)],
+  radius_km: ["radiusKm", (given) => (Number(given) > 0 ? Number(given) : null)],
+  other_vr: ["otherVr", cutOrOut(160)],
+  game: ["game", cutOrOut(160)],
+};
+const PERSON: Fields = {
+  name: ["name", cut(80)],
+  age: ["age", (given) => (Number(given) >= 18 ? Number(given) : null)],
+  genders: ["genders", terms()],
+  boundaries: ["boundaries", terms()],
+  interests: ["interests", terms()],
+};
+const HOUSEHOLD: Fields = {
+  kind: ["kind", (given) => text(given, "single")],
+  display_name: ["displayName", cut(160)],
+  about: ["about", cut(2000)],
+  home_base: ["homeBase", cutOrOut(160)],
+};
+const valuesOf =
+  (fields: Fields) =>
+  (row: Value, names: readonly string[] = Object.keys(fields)): Value =>
+    Object.fromEntries(names.map((name) => [fields[name]![0], fields[name]![1](row[name])]));
+/** What a row of the database says in the words of the record: all of it, or only the fields named. */
+export const listingValues = valuesOf(LISTING);
+export const personValues = valuesOf(PERSON);
+export const householdValues = valuesOf(HOUSEHOLD);
+
+/**
+ * `record` with these values in it. Everything else in it stays as it is, also what another app noted at
+ * a word that stays. A value of null takes the field out.
+ */
+export function withValues(record: Value, values: Value): Value {
+  const next = { ...record };
+  for (const [field, value] of Object.entries(values)) {
+    if (value === null) delete next[field];
+    else if (Array.isArray(value)) {
+      const before = list(record[field]) as (Value | null)[];
+      next[field] = (value as Value[]).map((item) => ({
+        ...before.find((old) => old?.value === item.value),
+        ...item,
+      }));
+    } else next[field] = value;
+  }
+  return next;
+}
 
 export async function stableMemberKey(id: string): Promise<string> {
   const digest = new Uint8Array(
@@ -33,43 +108,24 @@ export async function portableRecords(state: Value, personId: string, did: strin
   );
   if (!ownListing) throw new Error("The profile listing was not created");
   const people = await Promise.all(
-    (list(household.people) as Value[]).map(async (person) => ({
-      memberKey: await stableMemberKey(text(person.id)),
-      name: text(person.name).slice(0, 80),
-      ...(Number(person.age) >= 18 ? { age: Number(person.age) } : {}),
-      genders: (list(person.genders) as string[]).map((value) => term(value)),
-      boundaries: (list(person.boundaries) as string[]).map((value) => term(value)),
-      interests: (list(person.interests) as string[]).map((value) => term(value)),
-    })),
+    (list(household.people) as Value[]).map(async (person) =>
+      withValues({ memberKey: await stableMemberKey(text(person.id)) }, personValues(person)),
+    ),
   );
-  const profile: Value = {
-    $type: "com.opendatingprotocol.profile",
-    kind: text(household.kind, "single"),
-    displayName: text(household.display_name).slice(0, 160),
-    about: text(household.about).slice(0, 2000),
-    people,
-    ...(text(household.home_base) ? { homeBase: text(household.home_base).slice(0, 160) } : {}),
-  };
+  const profile = withValues(
+    { $type: "com.opendatingprotocol.profile", people },
+    householdValues(household),
+  );
   const profileUri = `${space}/${did}/com.opendatingprotocol.profile/self`;
-  const listing: Value = {
-    $type: "com.opendatingprotocol.listing",
-    profile: profileUri,
-    createdBy: "https://cherishly.love",
-    headline: text(ownListing.headline).slice(0, 160),
-    note: text(ownListing.note).slice(0, 800),
-    meet: (list(ownListing.meet) as string[]).map((value) => term(value)),
-    coupleMix: (list(ownListing.couple_mix) as string[]).map((value) => term(value, true)),
-    openTo: (list(ownListing.open_to) as string[]).map((value) => term(value, true)),
-    where: (list(ownListing.where) as string[]).map((value) => term(value, true)),
-    boundaries: (list(ownListing.boundaries) as string[]).map((value) => term(value)),
-    timing: ownListing.when ?? { kind: "open" },
-    status: ownListing.status ?? "on",
-    createdAt: ownListing.created_at ?? new Date().toISOString(),
-    ...(text(ownListing.city) ? { city: text(ownListing.city).slice(0, 160) } : {}),
-    ...(Number(ownListing.radius_km) > 0 ? { radiusKm: Number(ownListing.radius_km) } : {}),
-    ...(text(ownListing.other_vr) ? { otherVr: text(ownListing.other_vr).slice(0, 160) } : {}),
-    ...(text(ownListing.game) ? { game: text(ownListing.game).slice(0, 160) } : {}),
-  };
+  const listing = withValues(
+    {
+      $type: "com.opendatingprotocol.listing",
+      profile: profileUri,
+      createdBy: ownOrigin(),
+      createdAt: ownListing.created_at ?? new Date().toISOString(),
+    },
+    listingValues(ownListing),
+  );
   return { household, ownListing, profile, listing, ownerMemberKey: await stableMemberKey(personId) };
 }
 

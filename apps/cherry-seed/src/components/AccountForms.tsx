@@ -12,6 +12,7 @@ import {
   type SignUpData,
 } from "@/lib/cherishly/api";
 import { CaptchaWidget, useCaptcha } from "@/components/Captcha";
+import { SentTo, useResendWait } from "@/components/SentTo";
 import { useHydrated } from "@/lib/hydrated";
 import { PasswordField, useBreachCheck } from "@/components/PasswordField";
 import {
@@ -137,31 +138,41 @@ export function TermsLine() {
   );
 }
 
-// After sign-up: the one email we send, and a way to have it sent again.
+// After sign-up: the one email we send, a way to have it sent again, and the way back when the
+// address is wrong.
 export function CheckYourEmail({
   email,
+  onChange,
   after,
   next,
 }: {
   email: string;
+  /** the address is wrong: back to the form */
+  onChange: () => void;
   after?: string;
   /** the page the link leads on to, as with the first email */
   next?: string;
 }) {
-  const [state, setState] = useState<"idle" | "busy" | "sent" | string>("idle");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [wait, startWait] = useResendWait();
   const captcha = useCaptcha();
   const again = async () => {
-    setState("busy");
+    setBusy(true);
+    setError("");
     const res = await resendConfirmation(email, captcha.token, next);
     captcha.reset();
-    setState(res.ok ? "sent" : res.error);
+    setBusy(false);
+    if (!res.ok) return setError(res.error);
+    startWait();
   };
   return (
     <div className="pl-form pl-account-form pl-check-email" role="status">
       <h2>Check your inbox</h2>
+      <SentTo email={email} onChange={onChange} />
       <p>
-        We sent a link to <strong>{email}</strong>. Open it to confirm your address, and you are
-        signed in{after ? `, ${after}` : ""}.
+        Open the link in that email to confirm your address, and you are signed in
+        {after ? `, ${after}` : ""}.
       </p>
       <p className="pl-fine">
         It comes from {appName()}
@@ -169,16 +180,18 @@ export function CheckYourEmail({
         there? Look in your spam folder.
       </p>
       <p className="pl-error" role="alert">
-        {state !== "idle" && state !== "busy" && state !== "sent" ? state : ""}
+        {error}
       </p>
       <CaptchaWidget captcha={captcha} />
+      {/* no seconds counting down here: this box is read out, and so would be every second */}
+      {wait > 0 ? <p>Sent again. In a minute you can ask for one more.</p> : null}
       <button
         type="button"
         className="pl-btn pl-btn-ghost"
-        disabled={state === "busy" || state === "sent" || captcha.waiting}
+        disabled={busy || wait > 0 || captcha.waiting}
         onClick={() => void again()}
       >
-        {state === "sent" ? "Sent again" : state === "busy" ? "One moment" : "Send the link again"}
+        {busy ? "One moment" : "Send the link again"}
       </button>
     </div>
   );
@@ -259,7 +272,12 @@ export function SignUpForm({
 
   if (sentTo)
     return (
-      <CheckYourEmail email={sentTo} {...(after ? { after } : {})} {...(next ? { next } : {})} />
+      <CheckYourEmail
+        email={sentTo}
+        onChange={() => setSentTo(null)}
+        {...(after ? { after } : {})}
+        {...(next ? { next } : {})}
+      />
     );
   if (minor) return <AdultsOnly />;
 
@@ -317,7 +335,6 @@ export function SignUpForm({
   );
 }
 
-const RESEND_WAIT_SECONDS = 60;
 
 // Sign in with a six-digit code sent by email: no password to remember. A new address gets an
 // account that still has to be finished on /welcome. `next` is where a confirmation link sent from
@@ -336,18 +353,13 @@ export function SignInWithCode({
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [sent, setSent] = useState(false);
-  const [wait, setWait] = useState(0);
+  const [wait, startWait] = useResendWait();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const captcha = useCaptcha();
   // the buttons wait until the page can act on them (see useHydrated)
   const hydrated = useHydrated();
 
-  useEffect(() => {
-    if (wait <= 0) return;
-    const t = setTimeout(() => setWait((w) => w - 1), 1000);
-    return () => clearTimeout(t);
-  }, [wait]);
 
   const send = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -359,7 +371,7 @@ export function SignInWithCode({
     setBusy(false);
     if (!res.ok) return setError(res.error);
     setSent(true);
-    setWait(RESEND_WAIT_SECONDS);
+    startWait();
     onCodeSent?.();
   };
 
@@ -404,9 +416,17 @@ export function SignInWithCode({
 
   return (
     <form className="pl-form pl-account-form" onSubmit={verify} noValidate>
+      <SentTo
+        email={email.trim().toLowerCase()}
+        onChange={() => {
+          setSent(false);
+          setCode("");
+          setError("");
+        }}
+      />
       <p>
-        We sent a six-digit code to <strong>{email.trim().toLowerCase()}</strong>. It can take a
-        minute. Nothing there? Look in your spam folder.
+        The email has a six-digit code. It can take a minute. Nothing there? Look in your spam
+        folder.
       </p>
       <div>
         <label htmlFor={`${id}-code`}>Code</label>
@@ -491,7 +511,16 @@ export function SignInForm({
   };
 
   if (unconfirmed)
-    return <CheckYourEmail email={email.trim().toLowerCase()} {...(next ? { next } : {})} />;
+    return (
+      <CheckYourEmail
+        email={email.trim().toLowerCase()}
+        onChange={() => {
+          setUnconfirmed(false);
+          setError("");
+        }}
+        {...(next ? { next } : {})}
+      />
+    );
 
   if (withCode || codeOnly)
     return (

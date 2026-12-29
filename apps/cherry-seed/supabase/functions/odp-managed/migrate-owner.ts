@@ -1,6 +1,8 @@
 import { type SupabaseClient } from "@supabase/supabase-js";
 import { createSpaceSigHeaders } from "@atproto/space";
 import { homeFetch } from "../_shared/home-fetch.ts";
+import { isOwnListing } from "../_shared/app-origin.ts";
+import { ownOrigin } from "../_shared/origins.ts";
 import { matchesListingTarget,
   currentHome, ensureOwnerSpace, LISTING_COLLECTION, ownerSpaceGrant, ownerSpaceUri, pdsJson,
   PROFILE_COLLECTION, SpaceRequestError, type Value,
@@ -44,7 +46,8 @@ async function deleteRecord(did: string, space: string, collection: string, rkey
   if (await ownRecord(did, space, collection, rkey, token)) throw new Error("Removed dating record remains readable");
 }
 
-export async function removeOwnedProfileSource(did: string, token: string): Promise<void> {
+/** The profile and this app's listing go; `linked` is the listing its database links to. Other apps' listings stay. */
+export async function removeOwnedProfileSource(did: string, token: string, linked: string | null): Promise<void> {
   const space = ownerSpaceUri(did);
   const profileUri = `${space}/${did}/${PROFILE_COLLECTION}/self`;
   const remove: string[] = [];
@@ -60,7 +63,8 @@ export async function removeOwnedProfileSource(did: string, token: string): Prom
     if (!Array.isArray(listed.records)) throw new Error("Dating listings could not be confirmed for removal");
     for (const item of listed.records as { rkey?: unknown; value?: Value }[]) {
       if (typeof item.rkey === "string" && /^[234567abcdefghijklmnopqrstuvwxyz]{13}$/.test(item.rkey) &&
-          item.value?.$type === LISTING_COLLECTION && item.value.createdBy === "https://cherishly.love" &&
+          item.value?.$type === LISTING_COLLECTION &&
+          isOwnListing(item.value.createdBy, ownOrigin(), linked === `${space}/${did}/${LISTING_COLLECTION}/${item.rkey}`) &&
           matchesListingTarget(item.value.profile, profileUri)) remove.push(item.rkey);
     }
     if (remove.length > 1000) throw new Error("Too many listings to remove safely");
@@ -173,8 +177,8 @@ export async function moveExistingOwner(
       ]);
       if (profile?.$type !== PROFILE_COLLECTION || !Array.isArray(profile.people) ||
           listing?.$type !== LISTING_COLLECTION || !matchesListingTarget(listing.profile, previousProfile) ||
-          listing.createdBy !== "https://cherishly.love") throw new Error("The original profile and listing could not be confirmed");
-      const nextListing = { ...listing, profile: `${space}/${did}/${PROFILE_COLLECTION}/self` };
+          !isOwnListing(listing.createdBy, ownOrigin(), true)) throw new Error("The original profile and listing could not be confirmed");
+      const nextListing = { ...listing, profile: `${space}/${did}/${PROFILE_COLLECTION}/self`, createdBy: ownOrigin() };
       // Record content-addressed blob references at the same PDS, then verify access from the
       // new Space before removing the original reference.
       await writeRecord(did, space, PROFILE_COLLECTION, "self", profile, token);

@@ -6,6 +6,7 @@ import { HeldNotice } from "@/components/HeldNotice";
 import { ProfileWizard } from "@/components/ProfileWizard";
 import { householdOfPerson, profileOf } from "@/protocol/ops";
 import { useDemo, useRequireSignIn } from "@/state/demo";
+import { StillLoading } from "@/components/StillLoading";
 
 export const Route = createFileRoute("/profile/")({
   head: () => ({
@@ -33,9 +34,7 @@ export function MyProfile() {
   if (!allowed || !state || missing) {
     return (
       <main id="main" className="pl-page">
-        <div className="pl-loading" aria-busy="true">
-          <p>Opening your profile&hellip;</p>
-        </div>
+        <StillLoading>Opening your profile&hellip;</StillLoading>
       </main>
     );
   }
@@ -47,7 +46,11 @@ export function MyProfile() {
       <HeldNotice held={me?.held} />
       <WaitingNotice me={me} />
       <div inert={!profileCurrent}>
-        <ProfileWizard key={profileCurrent ? "current" : "preview"} mode="edit" />
+        <ProfileWizard
+          key={profileCurrent ? "current" : "preview"}
+          mode="edit"
+          waiting={!profileCurrent}
+        />
       </div>
     </main>
   );

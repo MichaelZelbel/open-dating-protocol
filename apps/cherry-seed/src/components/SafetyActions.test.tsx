@@ -131,3 +131,25 @@ describe("where a block leaves the person", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 });
+
+describe("where focus goes", () => {
+  it("block: to the question, and back to Block when the person says no", () => {
+    render(<SafetyActions householdId="hh_x" name="Sam" />);
+    const block = screen.getByRole("button", { name: "Block" });
+    block.focus();
+    fireEvent.click(block);
+    expect(document.activeElement?.textContent).toMatch(/^Block Sam\?/);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Block" }));
+  });
+
+  it("report: to the first question of the form, and back to Report on Cancel", () => {
+    render(<SafetyActions householdId="hh_x" name="Sam" />);
+    const report = screen.getByRole("button", { name: "Report" });
+    report.focus();
+    fireEvent.click(report);
+    expect(document.activeElement?.textContent).toBe("Why are you reporting?");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Report" }));
+  });
+});

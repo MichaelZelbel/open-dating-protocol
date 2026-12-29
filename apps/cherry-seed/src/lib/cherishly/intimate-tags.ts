@@ -138,17 +138,56 @@ async function requestSettings(
   }
 }
 
-/** The member whose own dating account was found to have none, so that not every page asks again. */
-let noneHere: string | null = null;
+/**
+ * An open page reads the board every five seconds. Each question here makes the server open the member's
+ * account at its home, and the accounts of the people it is about, while the answers rarely change. So an
+ * answer is kept for five minutes. A save, a new match and another login ask anew at once, and somebody
+ * new on the board is asked about alone.
+ */
+const KEEP_MS = 5 * 60_000;
+const AGAIN_AFTER_FAILURE_MS = 30_000;
+type Kept = {
+  /** whose answers these are, with the matches they had */
+  of: string;
+  until: number;
+  settings: Promise<SettingsResult>;
+  tags: Map<string, Promise<string[]>>;
+};
+let kept: Kept | null = null;
+
+/** Signing out: whoever signs in next, the same member too, gets answers of their own. */
+export function forgetIntimateTags(): void {
+  kept = null;
+}
 
 /** Asked when the member opens them, so always asked. */
 export async function myIntimateTags(): Promise<SettingsResult> {
   const result = await requestSettings();
-  if (result.ok) noneHere = null;
+  if (result.ok) kept = null;
   return result;
 }
-export function saveIntimateTags(settings: IntimateTagSettings): Promise<SettingsResult> {
-  return requestSettings(settings);
+export async function saveIntimateTags(settings: IntimateTagSettings): Promise<SettingsResult> {
+  const result = await requestSettings(settings);
+  kept = null; // also after a failure: it may have been saved all the same
+  return result;
+}
+
+function keptFor(of: string): Kept {
+  if (kept?.of === of && kept.until > Date.now()) return kept;
+  const fresh: Kept = {
+    of,
+    until: Date.now() + KEEP_MS,
+    settings: requestSettings(undefined, 8_000),
+    tags: new Map(),
+  };
+  kept = fresh;
+  void fresh.settings.then((answer) => {
+    if (answer.ok) return;
+    // a dating account of the member's own has none here, whenever it is asked
+    const never = answer.code === "own_account" || answer.code === "own_password";
+    fresh.until = never ? Infinity : Date.now() + AGAIN_AFTER_FAILURE_MS;
+  });
+  return fresh;
 }
 
 /** Never render sensitive fields from the ordinary profile projection, including staged/old data. */
@@ -162,26 +201,43 @@ export function withoutIntimateTags(state: State): State {
   };
 }
 
-async function readTagBatch(personIds: string[]): Promise<[string, string[]][]> {
+/** The tags of these people that the member may see; null when nobody answered. */
+async function readTagBatch(personIds: string[]): Promise<Map<string, string[]> | null> {
   try {
     const { data, error } = await db().functions.invoke("odp-managed", {
       timeout: 8_000,
       body: { operation: "intimate-view", personIds },
     });
     if (error || data?.ok !== true || !data.tagsByPerson || typeof data.tagsByPerson !== "object")
-      return [];
-    return personIds.flatMap((id) => {
-      const tags = Object.hasOwn(data.tagsByPerson, id) ? intimateIds(data.tagsByPerson[id]) : [];
-      return tags.length ? [[id, tags]] : [];
-    });
+      return null;
+    return new Map(
+      personIds.map((id) => [
+        id,
+        Object.hasOwn(data.tagsByPerson, id) ? intimateIds(data.tagsByPerson[id]) : [],
+      ]),
+    );
   } catch {
-    return [];
+    return null;
+  }
+}
+
+function askAbout(personIds: string[], from: Kept): void {
+  for (let i = 0; i < personIds.length; i += TAG_BATCH_SIZE) {
+    const batch = personIds.slice(i, i + TAG_BATCH_SIZE);
+    const answer = readTagBatch(batch).then((tags) => {
+      if (!tags) from.until = Math.min(from.until, Date.now() + AGAIN_AFTER_FAILURE_MS);
+      return tags;
+    });
+    for (const id of batch)
+      from.tags.set(
+        id,
+        answer.then((tags) => tags?.get(id) ?? []),
+      );
   }
 }
 
 /** Request optional match details only for real people already admitted to this viewer's board. */
 export async function withIntimateTags(state: State, viewerId: string): Promise<State> {
-  if (noneHere === viewerId) return state;
   const own = state.households.find(
     (household) =>
       !household.example &&
@@ -200,22 +256,30 @@ export async function withIntimateTags(state: State, viewerId: string): Promise<
       ),
     ),
   ];
-  const ownSettings = await requestSettings(undefined, 8_000);
-  if (!ownSettings.ok) {
-    if (["own_account", "own_password"].includes(ownSettings.code)) noneHere = viewerId;
-    return state;
-  }
+  const matches = (state.likes ?? [])
+    .filter(
+      (like) =>
+        like.status === "matched" &&
+        [like.from_household_id, like.to_household_id].includes(own.id),
+    )
+    .map((like) => like.id)
+    .sort();
+  const known = keptFor(JSON.stringify([viewerId, own.id, matches]));
+  const ownSettings = await known.settings;
+  if (!ownSettings.ok) return state;
   const appId = await fetchAppId(); // already known: reading the settings needed it
 
   const { tags, show, visibility, appIds } = ownSettings.settings;
   const all = new Map<string, string[]>();
   if (tags.length) all.set(viewerId, tags);
   if (show && tags.length && visibility !== "nobody" && appIds.includes(appId)) {
-    const batches = Array.from({ length: Math.ceil(peers.length / TAG_BATCH_SIZE) }, (_, i) =>
-      peers.slice(i * TAG_BATCH_SIZE, (i + 1) * TAG_BATCH_SIZE),
+    askAbout(
+      peers.filter((id) => !known.tags.has(id)),
+      known,
     );
-    for (const entries of await Promise.all(batches.map(readTagBatch))) {
-      for (const [id, tags] of entries) all.set(id, tags);
+    for (const id of peers) {
+      const theirs = (await known.tags.get(id)) ?? [];
+      if (theirs.length) all.set(id, theirs);
     }
   }
   return {

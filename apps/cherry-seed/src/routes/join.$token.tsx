@@ -1,7 +1,8 @@
 import { appName } from "@/config/settings";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { SignUpForm } from "@/components/AccountForms";
+import { CouldNotReach } from "@/components/CouldNotReach";
 import {
   acceptInvite,
   clearPendingInvite,
@@ -11,6 +12,7 @@ import {
 } from "@/lib/cherishly/api";
 import { joinList } from "@/protocol/matching";
 import { useDemo } from "@/state/demo";
+import { StillLoading } from "@/components/StillLoading";
 
 export const Route = createFileRoute("/join/$token")({
   head: () => ({
@@ -24,7 +26,7 @@ export const Route = createFileRoute("/join/$token")({
   component: Join,
 });
 
-type Loaded = { ok: true; info: InviteInfo } | { ok: false; error: string };
+type Loaded = { ok: true; info: InviteInfo } | { ok: false; error: string; code: string };
 
 function Join() {
   const { token } = Route.useParams();
@@ -34,22 +36,31 @@ function Join() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    let alive = true;
-    void inviteInfo(token).then((r) => {
-      if (alive) setLoaded(r.ok ? { ok: true, info: r.info } : { ok: false, error: r.error });
-    });
-    return () => {
-      alive = false;
-    };
+  // the invite that is read right now; none once the page is left
+  const reading = useRef("");
+  const read = useCallback(async () => {
+    reading.current = token;
+    const r = await inviteInfo(token);
+    if (reading.current === token) setLoaded(r);
   }, [token]);
+  useEffect(() => {
+    void read();
+    return () => {
+      reading.current = "";
+    };
+  }, [read]);
 
+  // said as soon as it is known: without a connection the rest of the app does not arrive either
+  if (loaded && !loaded.ok && loaded.code === "network")
+    return (
+      <main id="main" className="pl-page">
+        <CouldNotReach retry={() => Promise.all([read(), ready ? null : reload()])} />
+      </main>
+    );
   if (!loaded || !ready) {
     return (
       <main id="main" className="pl-page">
-        <div className="pl-loading" aria-busy="true">
-          <p>Reading the invite&hellip;</p>
-        </div>
+        <StillLoading>Reading the invite&hellip;</StillLoading>
       </main>
     );
   }

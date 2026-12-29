@@ -786,7 +786,10 @@ export async function main(argv){
   return 0
 }
 
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+// Started with this file (also through a link), not imported. With `node -e` the first argument is no file.
+const started=()=>{try{return fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url)}catch{return false}}
+
+if(started()){
   try{process.exitCode=await main(process.argv.slice(2))}
   catch(error){
     console.error(`examples: ${error instanceof ExampleError?error.message:error}`)

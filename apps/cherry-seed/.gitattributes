@@ -1,0 +1,3 @@
+# Vite's Windows transform requires LF for these shebang-bearing entry points.
+scripts/export-open.mjs text eol=lf
+scripts/migrate-local.mjs text eol=lf

@@ -57,6 +57,9 @@ export type SignInNotes = {
 /** Where the app offers "Create your profile" to an account that has none. */
 export type NoProfilePlace = "browse-empty" | "sample-meet" | "me-link";
 
+/** `page`: the gate is the whole page, so what it shows instead brings the page's main area with it. */
+export type ProfileGateProps = { children: ReactNode; page?: boolean };
+
 /** What a part's `noProfile` receives: the open app's own words as children, or a link to build for the header. */
 export type NoProfileProps = {
   where: NoProfilePlace;
@@ -74,6 +77,15 @@ export type AssistantTool = {
   tool: Tool;
   /** runs for a personal assistant address; the demo door never gets here */
   run: (rpc: Rpc, key: string, args: Record<string, unknown>) => Promise<unknown>;
+};
+
+/** One row of the cookie policy: something the site keeps in the visitor's browser. */
+export type StoredEntry = {
+  name: string;
+  who: string;
+  purpose: string;
+  life: string;
+  kind: string;
 };
 
 /**
@@ -95,8 +107,15 @@ export type Extension = {
   frontClosingSections?: ComponentType[];
   /** sections of the account page */
   accountSections?: ComponentType[];
+  /** what this part keeps in the visitor's browser, for the cookie policy; an entry with a name the app has too replaces the app's */
+  stored?: StoredEntry[];
   /** more ways to sign in, shown with "Continue with Google or Discord" on the sign-in page; `next` is where to go after */
   signInButtons?: ComponentType<{ next: string }>[];
+  /**
+   * Choices at the top of "Where is your account?" on /open-dating, before the known homes: each draws
+   * itself or nothing. `go` leaves for the connect step for a home or an account's permanent id.
+   */
+  connectChoices?: ComponentType<{ go: (to: { known: string }) => void; busy: boolean }>[];
   /**
    * What the sign-in page says beside its form in place of its own "Before you start", for the page
    * the person goes on to afterwards (`next`, a path on this site, if any) and the tab they are on
@@ -140,7 +159,7 @@ export type Extension = {
   /** more answers recorded on every account made with the regular sign-up form; a form's own `extraData` wins */
   signUpData?: () => Record<string, string>;
   /** wraps the page that creates a profile: it may show something else instead of its children */
-  profileGate?: ComponentType<{ children: ReactNode }>;
+  profileGate?: ComponentType<ProfileGateProps>;
   /** extra keys of the assistant's whoami answer */
   whoamiExtras?: (rpc: Rpc, key: string) => Promise<Record<string, unknown>>;
   /**

@@ -9,6 +9,7 @@ import { openStore } from './store.mjs'
 
 const command = path.join(path.dirname(fileURLToPath(import.meta.url)), 'takeover-cli.mjs')
 const run = (args, env = {}) => spawnSync(process.execPath, [command, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } })
+const cid = `bafkrei${'a'.repeat(52)}`
 const did = letter => `did:plc:${letter.repeat(24)}`
 
 function standby(t) {
@@ -31,18 +32,38 @@ test('a flag or word the command does not know is refused before anything happen
   store.db.close()
   for (const args of [
     ['run', did('a'), '--dry-run'], ['run', did('a'), '--force', '--accept-oldcopy'], ['run', did('a'), 'now'], ['run', did('a'), '--force=no'], ['abort', did('a'), '--force'],
-    ['plan', did('a'), '--skip-chats'], ['list', '--all'], ['list', did('a')], ['run'], ['run', '--force'], ['abort', 'river.example'], ['takeover', did('a')], [],
+    ['run', did('a'), '--skip-media'], ['run', did('a'), '--skip-media', '--force'], ['run', did('a'), '--skip-media', 'photo.jpg'], ['run', did('a'), '--skip-media', cid, cid], ['plan', did('a'), '--skip-media', cid],
+    ['plan', did('a'), '--skip-chats'], ['list', '--all'], ['list', did('a')], ['remove', did('a'), '--accept-old-copy'], ['remove'], ['run'], ['run', '--force'], ['abort', 'river.example'], ['takeover', did('a')], [],
   ]) {
     const result = run(args, env)
     assert.equal(result.status, 2, `${args.join(' ')}: ${result.stderr}`)
     assert.match(result.stderr, /Usage: takeover-cli\.mjs list \| /)
     assert.equal(result.stdout, '')
   }
+  assert.match(run([], env).stderr, /\[--skip-media <cid>\]/)
+  // With their file names the flags are understood: the run starts, and here it fails because nothing answers.
+  const started = run(['run', did('a'), '--skip-media', cid, '--force', '--skip-media', cid], env)
+  assert.deepEqual([started.status, started.stderr.startsWith('Failed: ')], [1, true], started.stderr)
   // It does not even need the settings for that.
   assert.equal(run(['run', did('a'), '--dry-run']).status, 2)
   const after = openStore(env.ODP_STANDBY_DATA)
   assert.equal(JSON.stringify(after.get(did('a'))), before)
   after.db.close()
+})
+
+test('remove deletes what is left of a member, and stops when it cannot ask the directory', t => {
+  const { store, add, env } = standby(t)
+  add('a', { last_synced_at: 1 })
+  for (const letter of ['a', 'b']) fs.mkdirSync(store.dir(did(letter)))
+  const asked = run(['remove', did('a'), '--force'], env)
+  // Some Node versions add a warning of their own about SQLite after it.
+  assert.deepEqual([asked.status, asked.stderr.split('\n')[0]], [1, 'Failed: The PLC directory did not answer; try again'], asked.stderr)
+  // Nothing in the database: only a folder that was left behind.
+  const result = run(['remove', did('b')], env)
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), { removed: true, did: did('b'), deleted: { records: 0, blobs: 0, sealed: 0, bytes: 0 } })
+  assert.deepEqual([fs.existsSync(store.dir(did('a'))), fs.existsSync(store.dir(did('b'))), store.get(did('a')).status], [true, false, 'active'])
+  store.db.close()
 })
 
 test('list shows every member and what is unfinished', t => {

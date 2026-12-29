@@ -187,6 +187,8 @@ services:
       VERIFY_JWT: "false"
       ODP_APP_ID: ${CS_APP_ID}
       ODP_APP_ORIGIN: ${CS_APP_URL}
+      # SUPABASE_URL is an address inside Docker; links a member opens need the public one.
+      ODP_PUBLIC_API_URL: ${CS_API_URL}
       ODP_PLC_URL: http://plc:3000
       # Empty unless the instance has a home (--with-home): then the app keeps its members' profiles there.
       ODP_LAB_MODE: ${CS_LAB_MODE:-}
@@ -350,6 +352,10 @@ services:
       DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/postgres
       API_PUBLIC_URL: ${CS_API_URL}
       STORAGE_PUBLIC_URL: ${CS_API_URL}/storage/v1
+      APP_ID: ${CS_APP_ID}
+      APP_NAME: ${CS_NAME}
+      APP_SITE_URL: ${CS_APP_URL}
+      APP_SUPPORT_EMAIL: ${CS_SUPPORT_EMAIL:-}
     networks: [internal]
 
   app:
@@ -367,11 +373,14 @@ services:
     environment:
       APP_PRESET: ${CS_LOOK:-cherry-seed}
       APP_NAME: ${CS_NAME}
+      APP_SUPPORT_EMAIL: ${CS_SUPPORT_EMAIL:-}
       APP_SUPABASE_URL: ${CS_API_URL}
       APP_SUPABASE_PUBLISHABLE_KEY: ${ANON_KEY}
       APP_TURNSTILE_SITE_KEY: ""
       # The page server answers for the app's client document (/odp-client-metadata.json): its id, name and primary home.
       ODP_APP_ID: ${CS_APP_ID}
+      # What the app signs its members' listings with; the functions must have the same value.
+      ODP_APP_ORIGIN: ${CS_APP_URL}
       ODP_APP_NAME: ${CS_NAME}
       ODP_HOMES: ${CS_HOMES:-}
     ports:

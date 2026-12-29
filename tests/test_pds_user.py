@@ -160,12 +160,15 @@ exit 0
                               {'ODP_PDS_LOCK': str(lock), 'ODP_PDS_LOCK_WAIT': '1'})
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('busy', done.stderr)
+        self.assertIn('Waiting for it to finish', done.stderr)
+        self.assertIn('Run this again', done.stderr)
         holder.kill()
         holder.wait()
         done = stubs.run_bash(f'source "{HELPER}"; pds_take_lock && pds_release_lock && pds_take_lock && echo again',
                               self.bin, self.state, {'ODP_PDS_LOCK': str(lock), 'ODP_PDS_LOCK_WAIT': '1'})
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('again', done.stdout)
+        self.assertEqual(done.stderr, '', 'a free lock needs no message')
         # Same lock file as backup.sh, so the two exclude each other.
         self.assertIn('/run/odp-pds.lock', HELPER.read_text(encoding='utf-8'))
         self.assertIn('/run/odp-pds.lock', (SELF_HOST / 'backup.sh').read_text(encoding='utf-8'))

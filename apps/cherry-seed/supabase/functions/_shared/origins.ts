@@ -1,7 +1,13 @@
+import { appOriginOf, PRODUCTION_ORIGIN } from "./app-origin.ts";
+import { BRAND, type Brand } from "./brand-defaults.ts";
 import { setting } from "./settings.ts";
 
 /** The one production origin; every function imports it so none can drift from the others. */
-export const PRODUCTION_ORIGIN = "https://cherishly.love";
+export { PRODUCTION_ORIGIN };
+
+/** The address this app signs its listings with (app-origin.ts). */
+export const ownOrigin = (brand: Brand = BRAND): string =>
+  appOriginOf(setting("ODP_APP_ID") ?? brand.appId, setting("ODP_APP_ORIGIN"));
 
 const LOOPBACK = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 

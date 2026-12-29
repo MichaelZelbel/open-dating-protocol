@@ -16,12 +16,14 @@ done
 source "$SOURCE/deploy/self-host/compose-version.sh"
 source "$SOURCE/deploy/self-host/pds-user.sh"
 source "$SOURCE/deploy/self-host/pds-rate-limits.sh"
+source "$SOURCE/deploy/self-host/service-packages.sh"
 require_recent_compose
 for file in pds.env deploy.env authority.env admission.env resend-send-key; do
   [[ -f "$CONFIG/$file" ]] || { echo "Missing $CONFIG/$file" >&2; exit 1; }
   [[ "$(stat -c %a "$CONFIG/$file")" == 600 ]] || { echo "$file must be mode 600" >&2; exit 1; }
 done
 [[ -f "$PDS/compose.yaml" && -d "$DATA/pds" ]] || { echo 'Install the PDS first.' >&2; exit 1; }
+pds_refuse_alpha_data "$DATA/pds"
 # The new Compose file runs the server as the locked account odp-pds (PDS_RUN_AS in deploy.env). Move the data to
 # that account first, under the backup's lock, so the backup cannot start the server while the data changes owner
 # and the Compose file changes; the lock is let go after the server is recreated below.
@@ -90,6 +92,7 @@ curl --silent --show-error --fail http://127.0.0.1:31338/xrpc/_health >/dev/null
 ODP_PUBLISH_CANONICAL_LEXICONS=1 bash "$SOURCE/deploy/self-host/install-authority.sh"
 
 install -d -m 0755 "$APP"
+install_service_packages "$SOURCE/deploy/authority-service" "$APP"
 install -m 0644 "$SOURCE/deploy/authority-service/package.json" "$APP/package.json"
 install -m 0644 "$SOURCE/deploy/authority-service/package-lock.json" "$APP/package-lock.json"
 install -m 0644 "$SOURCE/deploy/authority-service/server.mjs" "$APP/server.mjs"
@@ -106,10 +109,12 @@ install -m 0750 "$SOURCE/deploy/authority-service/examples.mjs" "$APP/examples.m
 install -m 0644 "$SOURCE/fixtures/demo-profiles.json" "$APP/demo-profiles.json"
 install -m 0644 "$SOURCE/fixtures/demo-clip.mp4" "$APP/demo-clip.mp4"
 install -m 0755 "$SOURCE/deploy/authority-service/health.sh" "$APP/health.sh"
-systemctl stop odp-authority-service.service 2>/dev/null || true
-(cd "$APP" && npm ci --omit=dev --ignore-scripts --silent)
 id odp-admission >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin odp-admission
+# The backup stops the account service while it copies this folder, so it must not be started or written meanwhile.
+pds_take_lock
 install -d -m 0700 -o odp-admission -g odp-admission "$DATA/admission"
+# After a restore the files carry the account number of the old server.
+chown -hR odp-admission:odp-admission "$DATA/admission"
 setfacl -m u:odp-admission:--x "$DATA"
 if [[ -f "$CONFIG/partners.json" ]]; then
   [[ "$(stat -c %a "$CONFIG/partners.json")" == 600 ]] || { echo 'partners.json must be mode 600' >&2; exit 1; }
@@ -160,6 +165,7 @@ install -m 0644 "$SOURCE/deploy/authority-service/odp-authority-health.timer" /e
 systemctl daemon-reload
 systemctl enable --now odp-authority-service.service odp-authority-health.timer >/dev/null
 systemctl restart odp-authority-service.service
+pds_release_lock
 systemctl start odp-authority-health.service
 install -m 0644 "$SOURCE/deploy/authority-service/accounts.opendatingprotocol.com.caddy" /etc/caddy/godspeed-addons/odp-accounts.caddy
 # Godspeed's proxy reinstalls the dating site snippet from this persistent source

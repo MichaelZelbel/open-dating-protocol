@@ -6,14 +6,15 @@ import { SwitchAccountQuestion } from "@/components/SwitchAccountQuestion";
 import { setNewPassword } from "@/lib/cherishly/api";
 import {
   acceptEmailLink,
-  arrivedVia,
-  db,
   declineEmailLink,
+  emailLinkChecked,
   emailLinkHeld,
 } from "@/lib/cherishly/client";
+import { useLoginId } from "@/lib/cherishly/use-login-id";
 import { linkErrorOf } from "@/lib/auth-links";
 import { BREACHED, passwordLengthProblem } from "@/lib/password";
 import { useDemo } from "@/state/demo";
+import { StillLoading } from "@/components/StillLoading";
 
 // Where the reset email's link lands: the link signs the person in for this one purpose, and here
 // they choose the new password.
@@ -27,7 +28,8 @@ export const Route = createFileRoute("/reset-password")({
 function Reset() {
   const navigate = useNavigate();
   const { me, ready, notify } = useDemo();
-  const [linkError, setLinkError] = useState<string | null>(null);
+  const loginId = useLoginId();
+  const [linkError, setLinkError] = useState(false);
   const [waited, setWaited] = useState(false);
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
@@ -37,27 +39,32 @@ function Reset() {
   const [busy, setBusy] = useState(false);
   // Only a session that came from a reset link may set a new password here; any other signed-in
   // session is sent to "Forgot your password?" instead.
-  const [recovery, setRecovery] = useState(false);
+  const [recoveryAccount, setRecoveryAccount] = useState<string | null>(null);
+  const recovery = Boolean(recoveryAccount && recoveryAccount === loginId);
   // the link came while someone was signed in here: it waits until they say which account they want
   const [held, setHeld] = useState(false);
-  const [opening, setOpening] = useState(false);
+  const [opening, setOpening] = useState(true);
 
   useEffect(() => {
-    setLinkError(linkErrorOf(window.location.hash, window.location.search));
+    setLinkError(Boolean(linkErrorOf(window.location.hash, window.location.search)));
     setHeld(emailLinkHeld());
-    setRecovery(arrivedVia() === "recovery");
-    const { data } = db().auth.onAuthStateChange((event) => {
-      if (event === "PASSWORD_RECOVERY") setRecovery(true);
+    let active = true;
+    void emailLinkChecked().then((result) => {
+      if (!active) return;
+      if (result === "failed") setLinkError(true);
+      else if (result?.type === "recovery") setRecoveryAccount(result.accountId);
+      setOpening(false);
     });
     const t = window.setTimeout(() => setWaited(true), 5000);
     return () => {
+      active = false;
       window.clearTimeout(t);
-      data.subscription.unsubscribe();
     };
   }, []);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!recovery || !recoveryAccount) return;
     setError("");
     const problem = passwordLengthProblem(password);
     if (problem) return setError(problem);
@@ -67,7 +74,7 @@ function Reset() {
       setBusy(false);
       return setError(BREACHED);
     }
-    const res = await setNewPassword(password);
+    const res = await setNewPassword(password, recoveryAccount);
     setBusy(false);
     if (!res.ok) return setError(res.error);
     notify("Your new password is set.");
@@ -92,7 +99,7 @@ function Reset() {
     );
 
   // the link chosen just now is being used; the account signed in until now is still on screen
-  if (me && !recovery && !linkError && !opening) {
+  if (me && !recovery && !linkError && !opening && loginId !== undefined) {
     return (
       <main id="main" className="pl-page pl-signin">
         <div className="pl-empty">
@@ -126,9 +133,7 @@ function Reset() {
   if (!me || !recovery) {
     return (
       <main id="main" className="pl-page">
-        <div className="pl-loading" aria-busy="true">
-          <p>Opening the link&hellip;</p>
-        </div>
+        <StillLoading>Opening the link&hellip;</StillLoading>
       </main>
     );
   }

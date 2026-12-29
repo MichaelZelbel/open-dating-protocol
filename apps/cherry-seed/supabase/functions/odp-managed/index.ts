@@ -1,7 +1,8 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { P256Keypair } from "@atproto/crypto";
 import { ODP_BIND_ORIGIN } from "../odp-bind/security.ts";
-import { acceptedOrigin } from "../_shared/origins.ts";
+import { acceptedOrigin, ownOrigin } from "../_shared/origins.ts";
+import { MANAGED_JSON_BYTES, readJsonObject } from "../_shared/request-json.ts";
 import { patchProfileInterests, type InterestChange } from "./assistant-interests.ts";
 import { matchesListingTarget,
   canonicalPolicy, connectedApps, currentHome, ensureOwnerSpace,
@@ -10,7 +11,7 @@ import { matchesListingTarget,
 } from "../_shared/owner-spaces.ts";
 import { LINK_COLUMNS, migrateManagedLink, moveExistingOwner, ownRecord, removeOwnedProfileSource, type OwnerLink } from "./migrate-owner.ts";
 import { homeById, homeConfig, type Home, type HomeConfig } from "../_shared/homes.ts";
-import { appName, webhookToken } from "../_shared/settings.ts";
+import { appName, setting, webhookToken } from "../_shared/settings.ts";
 import { HomeBusy, homeFetch } from "../_shared/home-fetch.ts";
 import { HomeRefusal, leaveOwnAccount, OwnAccount, ownAccountOf, ownPasswordChosen } from "../_shared/own-account.ts";
 import {
@@ -23,11 +24,15 @@ import {
   allowedApps, backOnSharingList, deleteChatSpace, emailAtHome, emptyProfileSpace, emptySharedSpace, endHomeSession,
   forgetHomeEmail, holdCopies, leaveSharingList, leavingOf, NotYet, otherApps, passOnHomeEmail,
 } from "./leave.ts";
+import { answerAccountCall, CALL_HEADER, HANDLE_HEADER, newHandle } from "./account-call.ts";
+import { b64url, derivedKey, fromB64url } from "./derived-key.ts";
 import { keepBackupEmail, keepsEmail, memberEmail, noteBackupEmail } from "./backup-email.ts";
 import { plcDirectory } from "../_shared/lab.ts";
 import { EXPORT_LIMIT, RECENT_SIGN_IN, sessionIdOf, signedInRecently } from "./recovery-export.ts";
 import { IntimateRequestError, intimateSpacesOf, ownerIntimateSettings, retireIntimateSettings, viewIntimateTags } from "./intimate-settings.ts";
+import { changeAsked, changeInDatabase, changeRecord, hideRecord, type Records } from "./assistant-change.ts";
 import {
+  AssistantRefusal,
   MAX_IMAGE_BYTES,
   MAX_IMAGES,
   MAX_VIDEO_BYTES,
@@ -45,8 +50,10 @@ import {
 } from "./assistant-home.ts";
 
 const cors = {
-  "access-control-allow-headers": "authorization, apikey, content-type, x-client-info",
+  "access-control-allow-headers": `authorization, apikey, content-type, x-client-info, ${HANDLE_HEADER}, ${CALL_HEADER}`,
   "access-control-allow-methods": "GET, POST, OPTIONS",
+  // every picture of a gallery is a call of its own: the browser asks once an hour, not before each
+  "access-control-max-age": "3600",
   "content-type": "application/json",
   "cache-control": "no-store",
 };
@@ -68,9 +75,9 @@ type Managed = {
   own_password_at?: string | null;
 };
 const MANAGED_COLUMNS = "user_id,did,handle,encrypted_secret,sharing_mode,sharing_app_ids,sharing_client_ids,directory_pending,home,backup_home,backup_enabled,backup_enrolled_at,own_password_at";
-type Input = { operation?: string; profileId?: string; householdId?: unknown; people?: unknown; key?: unknown;
+type Input = { operation?: string; profileId?: string; householdId?: unknown; personId?: unknown; people?: unknown; key?: unknown;
   mode?: unknown; appIds?: unknown; settings?: unknown; personIds?: unknown;
-  enabled?: unknown; backupHome?: unknown; args?: Record<string, unknown> };
+  enabled?: unknown; backupHome?: unknown; args?: Record<string, unknown>; clearedOwnDid?: unknown; handle?: unknown };
 type ManagedUser = { id: string; email?: string; email_confirmed_at?: string };
 
 async function key(): Promise<CryptoKey> {
@@ -351,6 +358,40 @@ async function withOwnerLease<T>(admin: SupabaseClient, userId: string, run: () 
   }
 }
 
+/** Pauses between tries for a lease that another request holds for a moment (tests shorten them). */
+export const profileLease = { delaysMs: [250, 500, 1000, 1500, 2000, 3000] };
+const PROFILE_BUSY = "Your profile is updating. Try again in a moment.";
+
+/**
+ * The same lease, waited for: a page that asks two things at once, or a refresh that runs by itself, is no
+ * reason to refuse what a member asked for. Null when it stays taken; nothing was changed then.
+ *
+ * Every change of the member's profile record goes through here: the home has no way to refuse a write
+ * that is based on an older record, so two changes at the same time would lose one. `run` must read the
+ * record itself.
+ */
+async function whenAlone<T>(admin: SupabaseClient, userId: string, run: () => Promise<T>): Promise<T | null> {
+  for (const wait of [...profileLease.delaysMs, null]) {
+    const done = await withOwnerLease(admin, userId, async () => ({ value: await run() }));
+    if (done) return done.value;
+    if (wait !== null) await new Promise((resolve) => setTimeout(resolve, wait * (0.5 + Math.random())));
+  }
+  return null;
+}
+
+/**
+ * Another request may have changed the account, its keys or its backup copies before this one got the lease:
+ * whoever works with those reads them anew first. Both objects are brought up to date in place.
+ */
+async function readAnew(admin: SupabaseClient, managed: Managed, credentials: Secret): Promise<void> {
+  const latest = await loadManagedAccount(admin, managed.user_id);
+  if (!latest || latest.did !== managed.did || latest.home !== managed.home) throw new HomeChanged();
+  const secret = await decrypt(latest.encrypted_secret);
+  Object.assign(managed, latest);
+  for (const name of Object.keys(credentials) as (keyof Secret)[]) delete credentials[name];
+  Object.assign(credentials, secret);
+}
+
 /** Makes the copy at `backup`, which also gets the member's address for a sign-in there after a takeover. */
 async function enrollWithEmail(admin: SupabaseClient, managed: Managed, ctx: BackupContext, backup: Home, replace?: Home) {
   ctx.email = await memberEmail(admin, managed.user_id);
@@ -366,6 +407,13 @@ async function ensureBackup(admin: SupabaseClient, config: HomeConfig, managed: 
   if (credentials.standbyRetryAt && credentials.standbyRetryAt > Date.now()) return;
   try {
     await withOwnerLease(admin, managed.user_id, async () => {
+      await readAnew(admin, managed, credentials);
+      if (managed.backup_enrolled_at || chosenBackup(config, managed)?.id !== backup.id) return;
+      // Nor for a profile that was hidden or left meanwhile: its copy has just been deleted.
+      const link = await admin.from("odp_profile_links").select("active").eq("author_user_id", managed.user_id).eq("did", did)
+        .order("active", { ascending: false }).limit(1).maybeSingle();
+      if (link.error) throw link.error;
+      if (link.data?.active === false) return;
       const ctx = await backupContext(admin, managed, credentials, did, token);
       try {
         await enrollWithEmail(admin, managed, ctx, backup);
@@ -501,23 +549,22 @@ async function changeBackup(admin: SupabaseClient, config: HomeConfig, managed: 
   input: Input, answer: (status: number, value: unknown) => Response): Promise<Response> {
   if (input.enabled !== undefined && typeof input.enabled !== "boolean")
     return answer(400, { error: "Choose whether to keep a backup." });
-  const enabled = input.enabled ?? managed.backup_enabled !== false;
-  const options = backupOptions(config, managed);
-  let backupHome = managed.backup_home ?? config.defaultBackup?.id ?? null;
-  if (input.backupHome !== undefined) {
-    if (typeof input.backupHome !== "string" || !options.some((home) => home.id === input.backupHome))
-      return answer(400, { error: "Choose one of the available backup places." });
-    backupHome = input.backupHome;
-  }
-  const previous = chosenBackup(config, managed);
-  // The stored choice may name a home that is no longer offered; fall back to an offered one.
-  const next = enabled ? options.find((home) => home.id === backupHome) ?? options[0] ?? null : null;
-  if (enabled && !next) return answer(409, { error: "No backup place is available right now." });
-  backupHome = next?.id ?? backupHome;
+  const chosen = typeof input.backupHome === "string" ? input.backupHome : null;
+  if (input.backupHome !== undefined && !backupOptions(config, managed).some((home) => home.id === chosen))
+    return answer(400, { error: "Choose one of the available backup places." });
   const did = managed.did;
   if (!did) return answer(409, { error: "Your profile is not created yet." });
+  const result = await whenAlone(admin, managed.user_id, async () => {
+  await readAnew(admin, managed, credentials);
+  const enabled = typeof input.enabled === "boolean" ? input.enabled : managed.backup_enabled !== false;
+  const options = backupOptions(config, managed);
+  const wanted = chosen ?? managed.backup_home ?? config.defaultBackup?.id ?? null;
+  const previous = chosenBackup(config, managed);
+  // The stored choice may name a home that is no longer offered; fall back to an offered one.
+  const next = enabled ? options.find((home) => home.id === wanted) ?? options[0] ?? null : null;
+  if (enabled && !next) return "no place" as const;
+  const backupHome = next?.id ?? wanted;
   const changed = previous?.id !== next?.id;
-  const result = await withOwnerLease(admin, managed.user_id, async () => {
   const ctx = await backupContext(admin, managed, credentials, did, token);
   // Switching to another home: the new copy is made first and takes the old one's place; switching off
   // removes the copy. Either way the old copy is deleted, with the standby's signed receipt checked.
@@ -542,6 +589,7 @@ async function changeBackup(admin: SupabaseClient, config: HomeConfig, managed: 
   return true;
   });
   if (result === null) return answer(409, { error: "Your backup is being updated. Try again in a moment." });
+  if (result === "no place") return answer(409, { error: "No backup place is available right now." });
   return answer(200, await homeSettingsView(config, managed));
 }
 
@@ -622,12 +670,10 @@ async function writeSharing(admin: SupabaseClient, managed: Managed, did: string
   if (reflected.error) throw reflected.error;
 }
 
+/** Null when the lease stays taken (SHARING_BUSY). */
 async function updateSharing(admin: SupabaseClient, managed: Managed, did: string, accessJwt: string,
   bearer: string, input: Input, published: boolean) {
-  const claim = await admin.rpc("claim_odp_owner_migration", { p_user_id: managed.user_id });
-  if (claim.error) throw claim.error;
-  if (!claim.data) return { busy: true } as const;
-  try {
+  return await whenAlone(admin, managed.user_id, async () => {
     // Re-read both sources inside the same per-owner lease used by migration. A delayed
     // automatic refresh must never undo another request's newer restrictive policy.
     const [native, apps, latest] = await Promise.all([
@@ -660,10 +706,7 @@ async function updateSharing(admin: SupabaseClient, managed: Managed, did: strin
       }
     }
     return { sharing, apps: apps.map(({ id, name }) => ({ id, name })) } as const;
-  } finally {
-    const released = await admin.rpc("finish_odp_owner_migration", { p_user_id: managed.user_id, p_claimed: claim.data });
-    if (released.error) console.error("Could not release the profile sharing claim", released.error);
-  }
+  });
 }
 
 async function operatorMigration(admin: SupabaseClient, bearer: string, householdId: unknown,
@@ -712,17 +755,34 @@ async function onlyJoinedMember(admin: SupabaseClient, householdId: string, pers
   return (data ?? []).length === 0;
 }
 
-/** Hides the profile: this app alone may read it, and the source of it goes. The account and its chats stay. */
-async function retireProfileSharing(admin: SupabaseClient, managed: Managed, link: OwnerLink | null,
-  did: string, accessJwt: string, bearer: string): Promise<boolean> {
-  return await withOwnerLease(admin, managed.user_id, async () => {
+/** Finish an accepted deletion using the caller's session, after the dating home is empty. */
+async function finishDeleteEverything(admin: SupabaseClient, asPerson: SupabaseClient, householdId: string, personId: string,
+  answer: (status: number, value: unknown) => Response): Promise<Response> {
+  const { data: person, error } = await admin.from("people").select("household_id, joined").eq("id", personId).maybeSingle();
+  if (error) throw error;
+  if (!person?.joined || person.household_id !== householdId || !(await onlyJoinedMember(admin, householdId, personId)))
+    return answer(409, { code: "profile_changed", error: "Your profile changed. Open your account and try again." });
+  const { error: pictureError } = await asPerson.storage.from("pictures").remove([`${householdId}/picture.webp`]);
+  if (pictureError) return answer(503, { code: "picture", error: "Your old picture could not be removed. Try again." });
+  const { error: loginError } = await asPerson.rpc("delete_my_account");
+  if (loginError) throw loginError;
+  return answer(200, { ok: true });
+}
+
+/** Hides the profile: this app alone may read it, and the source of it goes, with its backup copies. The account and its chats stay. */
+async function retireProfileSharing(admin: SupabaseClient, config: HomeConfig, session: OpenAccount, link: OwnerLink | null,
+  bearer: string): Promise<boolean> {
+  const { managed, credentials, did, token: accessJwt } = session;
+  return await whenAlone(admin, managed.user_id, async () => {
+    await readAnew(admin, managed, credentials);
+    await removeAllCopies(admin, config, managed, credentials, did, accessJwt);
     if (link?.space_uri) {
       const sharing = { mode: "cherishly-only" as const, appIds: [ownAppId()] };
       await writeSharing(admin, managed, did, accessJwt, bearer, sharing, canonicalPolicy());
     }
     // Remove the native source while this claim still excludes new sharing changes.
     // This leaves the owner's AT identity and any other clients' listing records alone.
-    await removeOwnedProfileSource(did, accessJwt);
+    await removeOwnedProfileSource(did, accessJwt, link?.listing_uri ?? null);
     if (link?.space_uri) await takeOffThisApp(admin, link, "empty");
     return true;
   }) === true;
@@ -755,7 +815,8 @@ const ourClientIds = (config: HomeConfig) => config.homes.map((home) => home.end
  */
 async function emptyAccount(admin: SupabaseClient, config: HomeConfig, session: OpenAccount, link: OwnerLink | null, bearer: string) {
   const { managed, credentials, did, token } = session;
-  const done = await withOwnerLease(admin, managed.user_id, async () => {
+  const done = await whenAlone(admin, managed.user_id, async () => {
+    await readAnew(admin, managed, credentials);
     await removeAllCopies(admin, config, managed, credentials, did, token, true);
     await emptyProfileSpace(did, token);
     await emptySharedSpace(did, token);
@@ -776,7 +837,8 @@ async function emptyAccount(admin: SupabaseClient, config: HomeConfig, session: 
  */
 async function leaveAccount(admin: SupabaseClient, config: HomeConfig, session: OpenAccount, link: OwnerLink, bearer: string) {
   const { managed, credentials, did, token } = session;
-  const done = await withOwnerLease(admin, managed.user_id, async () => {
+  const done = await whenAlone(admin, managed.user_id, async () => {
+    await readAnew(admin, managed, credentials);
     await removeAllCopies(admin, config, managed, credentials, did, token, true);
     const others = await leaveSharingList(did, token, ourClientIds(config));
     if (!others.length) {
@@ -919,20 +981,25 @@ async function editInterests(admin: SupabaseClient,
     if (!response.ok) throw new Error(`Portable profile read failed (${response.status})`);
     return (await response.json() as { value: Record<string, unknown> }).value;
   };
-  const current = await read();
-  const patch = patchProfileInterests(current, plan.changes);
-  if (!patch)
-    return answer(409, { code: "profile_changed", error: `This portable profile has changed. Open it in ${appName()} to refresh it before retrying.` });
-  if (patch.changed) {
-    await xrpc("com.atproto.space.putRecord", { ...record, record: patch.profile, validate: false }, session.accessJwt);
-    if (!patchProfileInterests(await read(), patch.changes.map((change) => ({ ...change, previous: change.interests }))))
-      return answer(409, { code: "profile_changed", error: `The portable profile changed while saving. Open it in ${appName()} to check your changes.` });
-  }
-  const projection = await admin.rpc("project_assistant_tag_write", {
-    p_did: plan.did, p_user_id: plan.user_id, p_changes: patch.changes,
+  const accessJwt = session.accessJwt;
+  const saved = await whenAlone(admin, plan.user_id, async () => {
+    const patch = patchProfileInterests(await read(), plan.changes);
+    if (!patch)
+      return answer(409, { code: "profile_changed", error: `This portable profile has changed. Open it in ${appName()} to refresh it before retrying.` });
+    if (patch.changed) {
+      await xrpc("com.atproto.space.putRecord", { ...record, record: patch.profile, validate: false }, accessJwt);
+      if (!patchProfileInterests(await read(), patch.changes.map((change) => ({ ...change, previous: change.interests }))))
+        return answer(409, { code: "profile_changed", error: `The portable profile changed while saving. Open it in ${appName()} to check your changes.` });
+    }
+    return patch.changes;
   });
-  if (projection.error)
-    return answer(503, { code: "space_partial", error: `The portable interests were saved. Try again to refresh the profile on ${appName()}.` });
+  if (saved === null) return answer(409, { code: "try_again", error: PROFILE_BUSY });
+  if (saved instanceof Response) return saved;
+  // The change is in the member's account now. The copy here follows with the next refresh at the latest.
+  const projection = await admin.rpc("project_assistant_tag_write", {
+    p_did: plan.did, p_user_id: plan.user_id, p_changes: saved,
+  });
+  if (projection.error) console.error("Browse follows the saved interests with the next refresh", projection.error);
   return answer(200, { ok: true });
 }
 
@@ -942,16 +1009,6 @@ type AssistantActor = {
   email: string;
   email_confirmed_at: string;
 };
-class AssistantRefusal extends Error {
-  constructor(
-    public status: number,
-    public code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
 async function assistantInput<T>(work: () => T | Promise<T>): Promise<T> {
   try {
     return await work();
@@ -1089,6 +1146,13 @@ function assistantProfile(state: Value, personId: string) {
   return { household, listing };
 }
 
+const homeShut = () =>
+  new AssistantRefusal(
+    409,
+    "portable_edit_required",
+    `This profile's home could not be opened. Open the profile in ${appName()} and try again.`,
+  );
+
 async function profileHomeUnavailable(
   admin: SupabaseClient,
   actor: AssistantActor,
@@ -1097,12 +1161,7 @@ async function profileHomeUnavailable(
   const { data, error } = await admin.rpc("assistant_view", { p_key: keyValue });
   if (error || data?.person_id !== actor.person_id || !data?.state)
     throw new Error("The profile account could not be read");
-  if (assistantProfile(data.state as Value, actor.person_id).listing)
-    throw new AssistantRefusal(
-      409,
-      "portable_edit_required",
-      `This profile's home could not be opened. Open the profile in ${appName()} and try again.`,
-    );
+  if (assistantProfile(data.state as Value, actor.person_id).listing) throw homeShut();
   throw new AssistantRefusal(409, "no_profile", "Create the profile before using its home.");
 }
 
@@ -1127,7 +1186,7 @@ async function ownerListingKey(did: string, token: string): Promise<string> {
     (item) =>
       typeof item.rkey === "string" &&
       /^[234567abcdefghijklmnopqrstuvwxyz]{13}$/.test(item.rkey) &&
-      item.value?.createdBy === "https://cherishly.love" &&
+      item.value?.createdBy === ownOrigin() &&
       matchesListingTarget(item.value.profile, profile),
   )?.rkey;
   return typeof found === "string" ? found : newTid();
@@ -1327,74 +1386,261 @@ async function assistantMedia(
   publicKey: string,
 ) {
   return await withAssistantProfile(admin, actor, keyValue, async (session, profile) => {
-    const images = Array.isArray(profile.images) ? ([...profile.images] as Value[]) : [];
-    const videos = Array.isArray(profile.videos) ? ([...profile.videos] as Value[]) : [];
     if (operation === "list-media") return mediaView(profile);
-    if (operation === "add-picture") {
-      if (images.length >= MAX_IMAGES)
-        throw new AssistantRefusal(409, "gallery_full", "The profile already has 12 pictures.");
-      const media = await assistantInput(() =>
-        readSource(args.source, ["image/jpeg", "image/png", "image/webp"], MAX_IMAGE_BYTES),
+    // Files are read and sent to the home first, which can take a while. The change itself is then made
+    // to the record as it is at that moment.
+    const change = await assistantMediaChange(session.token, profile, operation, args);
+    const next = await whenAlone(admin, actor.user_id, async () => {
+      const space = ownerSpaceUri(session.did);
+      const current = await ownRecord(session.did, space, PROFILE_COLLECTION, "self", session.token);
+      if (!current) return await profileHomeUnavailable(admin, actor, keyValue);
+      const { images, videos } = gallery(current);
+      if (!(await change(images, videos))) return current;
+      const record = await assistantInput(() => writeMedia(current, images, videos));
+      await pdsJson(
+        "com.atproto.space.putRecord",
+        session.token,
+        {},
+        {
+          space,
+          repo: session.did,
+          collection: PROFILE_COLLECTION,
+          rkey: "self",
+          record,
+          validate: false,
+        },
       );
-      await assistantInput(() => requireSquare(media.bytes, media.mime));
-      const kind = typeof args.picture_kind === "string" ? args.picture_kind : "photo";
-      if (!["photo", "avatar", "game_character"].includes(kind))
-        throw new AssistantRefusal(400, "bad_input", "Choose photo, avatar or game_character.");
+      return record;
+    });
+    if (!next) throw new AssistantRefusal(409, "try_again", PROFILE_BUSY);
+    // Saved. An assistant that is told otherwise does it all again, so Browse may follow later.
+    await refreshOwner(url, publicKey, auth, admin, actor).catch((error) =>
+      console.error("Browse follows the assistant's change with the next refresh", error),
+    );
+    return mediaView(next);
+  });
+}
+
+/** The account that keeps the profile this person is in, or null while there is none. */
+async function profileLinkOf(admin: SupabaseClient, personId: string): Promise<OwnerLink | null> {
+  const person = await admin.from("people").select("household_id").eq("id", personId).maybeSingle();
+  if (person.error) throw person.error;
+  if (!person.data?.household_id) return null;
+  const link = await admin
+    .from("odp_profile_links")
+    .select(LINK_COLUMNS)
+    .eq("household_id", person.data.household_id)
+    .maybeSingle();
+  if (link.error) throw link.error;
+  return link.data as OwnerLink | null;
+}
+
+/** Why the server cannot write the record of this profile for this person, or null when it can. */
+async function closedTo(
+  admin: SupabaseClient,
+  actor: AssistantActor,
+  link: OwnerLink,
+): Promise<OwnAccount | AssistantRefusal | null> {
+  const managed = await loadManagedAccount(admin, actor.user_id);
+  const own = await ownAccountOf(admin, actor.user_id, managed);
+  if (own?.did === link.did) return own;
+  if (link.author_user_id && link.author_user_id !== actor.user_id)
+    return new AssistantRefusal(
+      409,
+      "partners_account",
+      `This profile is kept in the account of the partner who made it, so only that partner can change it, in ${appName()} or through an assistant of their own.`,
+    );
+  return !own && managed?.did === link.did && link.space_uri === ownerSpaceUri(link.did)
+    ? null
+    : homeShut();
+}
+
+/**
+ * Changes the words of the profile, hides it or shows it again (assistant-change.ts). The account is
+ * opened first, so that one that cannot be opened is said before anything has changed. Hiding is the
+ * exception: it happens here at once, and holds even when the record cannot say so (odp-bind keeps a
+ * profile hidden that was hidden here).
+ */
+async function assistantChange(
+  auth: SupabaseClient,
+  admin: SupabaseClient,
+  actor: AssistantActor,
+  keyValue: string,
+  args: Record<string, unknown>,
+  url: string,
+  publicKey: string,
+): Promise<unknown> {
+  const change = changeAsked(args);
+  const here = () => changeInDatabase(admin, keyValue, change);
+  const link = await profileLinkOf(admin, actor.person_id);
+  if (!link) return await here();
+  const refresh = () =>
+    refreshOwner(url, publicKey, auth, admin, actor).catch((error) =>
+      console.error("Browse follows the assistant's change with the next refresh", error),
+    );
+  const inAccount = <T>(work: (records: Records) => Promise<T>): Promise<T> =>
+    withAssistantProfile(admin, actor, keyValue, async ({ did, token }) => {
+      const space = ownerSpaceUri(did);
+      const done = await whenAlone(admin, actor.user_id, async () => ({
+        value: await work({
+          read: (collection, rkey) => ownRecord(did, space, collection, rkey, token),
+          write: async (collection, rkey, record) => {
+            await pdsJson(
+              "com.atproto.space.putRecord",
+              token,
+              {},
+              { space, repo: did, collection, rkey, record, validate: false },
+            );
+          },
+        }),
+      }));
+      if (!done) throw new AssistantRefusal(409, "try_again", PROFILE_BUSY);
+      return done.value;
+    });
+  const closed = await closedTo(admin, actor, link);
+
+  if (change.action === "remove_listing") {
+    const hidden = await here();
+    if (!closed)
+      await inAccount((records) => hideRecord(records, link)).then(refresh, (error) =>
+        console.error("The profile is hidden here, and its own record does not say so yet", error),
+      );
+    return hidden;
+  }
+  // A profile that was hidden here alone is shown again here alone. One that its own record hides would
+  // be hidden again by the next refresh.
+  const showHere = async () => {
+    if (link.author_user_id === actor.user_id) await refresh();
+    if (!(await profileLinkOf(admin, actor.person_id))?.active)
+      throw new AssistantRefusal(
+        409,
+        "hidden_at_home",
+        `This profile was hidden in the dating account that keeps it, so only the owner of that account can show it again, in ${appName()} on their own device.`,
+      );
+    return await here();
+  };
+  if (closed && change.action === "turn_back_on") return await showHere();
+  if (closed) throw closed;
+  let changed: unknown;
+  try {
+    changed = await inAccount((records) =>
+      changeRecord(admin, keyValue, change, { person_id: actor.person_id, link }, records),
+    );
+  } catch (error) {
+    // the home told only now that the owner chose a password of their own
+    if (error instanceof OwnAccount && change.action === "turn_back_on") return await showHere();
+    throw error;
+  }
+  await refresh();
+  return changed;
+}
+
+const gallery = (profile: Value) => ({
+  images: Array.isArray(profile.images) ? ([...profile.images] as Value[]) : [],
+  videos: Array.isArray(profile.videos) ? ([...profile.videos] as Value[]) : [],
+});
+
+/** Changes the two lists in place; false when they already are as asked. */
+type GalleryChange = (images: Value[], videos: Value[]) => boolean | Promise<boolean>;
+
+const sameFile = (item: Value, field: string, blob: Value) => {
+  const cid = (value: unknown) => ((value as Value | undefined)?.ref as Value | undefined)?.$link;
+  return typeof cid(blob) === "string" && cid(item[field]) === cid(blob);
+};
+
+/** Checks what the assistant asks for, sends its files to the home, and says how the gallery changes. */
+async function assistantMediaChange(
+  token: string,
+  profile: Value,
+  operation: string,
+  args: Record<string, unknown>,
+): Promise<GalleryChange> {
+  const now = gallery(profile);
+  const roomForPicture = (images: Value[]) => {
+    if (images.length >= MAX_IMAGES)
+      throw new AssistantRefusal(409, "gallery_full", "The profile already has 12 pictures.");
+  };
+  const roomForVideo = (images: Value[], videos: Value[]) => {
+    if (!images.length)
+      throw new AssistantRefusal(409, "picture_required", "Add a picture before adding a video.");
+    if (videos.length >= MAX_VIDEOS)
+      throw new AssistantRefusal(409, "gallery_full", "The profile already has three videos.");
+  };
+  if (operation === "add-picture") {
+    roomForPicture(now.images);
+    const media = await assistantInput(() =>
+      readSource(args.source, ["image/jpeg", "image/png", "image/webp"], MAX_IMAGE_BYTES),
+    );
+    await assistantInput(() => requireSquare(media.bytes, media.mime));
+    const kind = typeof args.picture_kind === "string" ? args.picture_kind : "photo";
+    if (!["photo", "avatar", "game_character"].includes(kind))
+      throw new AssistantRefusal(400, "bad_input", "Choose photo, avatar or game_character.");
+    const image = await uploadBlob(token, media);
+    return (images) => {
+      // Asked again after a lost answer: it is there already.
+      if (images.some((item) => sameFile(item, "image", image))) return false;
+      roomForPicture(images);
       images.push({
-        image: await uploadBlob(session.token, media),
+        image,
         kind: kind.replaceAll("_", "-"),
         alt: String(args.alt ?? "Profile picture").slice(0, 300),
       });
-    } else if (operation === "add-video") {
-      if (!images.length)
-        throw new AssistantRefusal(409, "picture_required", "Add a picture before adding a video.");
-      if (videos.length >= MAX_VIDEOS)
-        throw new AssistantRefusal(409, "gallery_full", "The profile already has three videos.");
-      const duration = Number(args.duration_ms);
-      if (!Number.isInteger(duration) || duration < 1 || duration > 30_000)
-        throw new AssistantRefusal(400, "bad_input", "Videos must be 30 seconds or shorter.");
-      const [video, poster] = await Promise.all([
-        assistantInput(() => readSource(args.source, ["video/mp4", "video/webm"], MAX_VIDEO_BYTES)),
-        assistantInput(() =>
-          readSource(args.poster, ["image/jpeg", "image/png", "image/webp"], MAX_IMAGE_BYTES),
-        ),
-      ]);
-      const observedDuration = Math.round(
-        await assistantInput(() => videoDurationMs(video.bytes, video.mime)),
+      return true;
+    };
+  } else if (operation === "add-video") {
+    roomForVideo(now.images, now.videos);
+    const duration = Number(args.duration_ms);
+    if (!Number.isInteger(duration) || duration < 1 || duration > 30_000)
+      throw new AssistantRefusal(400, "bad_input", "Videos must be 30 seconds or shorter.");
+    const [video, poster] = await Promise.all([
+      assistantInput(() => readSource(args.source, ["video/mp4", "video/webm"], MAX_VIDEO_BYTES)),
+      assistantInput(() =>
+        readSource(args.poster, ["image/jpeg", "image/png", "image/webp"], MAX_IMAGE_BYTES),
+      ),
+    ]);
+    const observedDuration = Math.round(
+      await assistantInput(() => videoDurationMs(video.bytes, video.mime)),
+    );
+    if (observedDuration > 30_000 || Math.abs(observedDuration - duration) > 1000)
+      throw new AssistantRefusal(
+        400,
+        "bad_input",
+        "The video's actual duration must match duration_ms and be 30 seconds or shorter.",
       );
-      if (observedDuration > 30_000 || Math.abs(observedDuration - duration) > 1000)
-        throw new AssistantRefusal(
-          400,
-          "bad_input",
-          "The video's actual duration must match duration_ms and be 30 seconds or shorter.",
-        );
+    const [videoBlob, posterBlob] = [
+      await uploadBlob(token, video),
+      await uploadBlob(token, poster),
+    ];
+    return (images, videos) => {
+      if (videos.some((item) => sameFile(item, "video", videoBlob))) return false;
+      roomForVideo(images, videos);
       videos.push({
-        video: await uploadBlob(session.token, video),
-        poster: await uploadBlob(session.token, poster),
+        video: videoBlob,
+        poster: posterBlob,
         durationMs: observedDuration,
         alt: String(args.alt ?? "Profile video").slice(0, 300),
       });
-    } else if (operation === "remove-media") {
+      return true;
+    };
+  } else if (operation === "remove-media") {
+    return (images, videos) => {
       const items = args.media === "video" ? videos : args.media === "picture" ? images : null;
       const index = Number(args.index);
       if (!items || !Number.isInteger(index) || index < 0 || index >= items.length)
         throw new AssistantRefusal(400, "bad_input", "Choose an existing picture or video.");
       items.splice(index, 1);
-    } else if (operation === "reorder-media") {
-      if (args.media === "picture")
-        images.splice(
-          0,
-          images.length,
-          ...(await assistantInput(() => move(images, Number(args.from), Number(args.to)))),
-        );
-      else if (args.media === "video")
-        videos.splice(
-          0,
-          videos.length,
-          ...(await assistantInput(() => move(videos, Number(args.from), Number(args.to)))),
-        );
-      else throw new AssistantRefusal(400, "bad_input", "Choose picture or video.");
-    } else if (operation === "change-picture-kind") {
+      return true;
+    };
+  } else if (operation === "reorder-media") {
+    return async (images, videos) => {
+      const items = args.media === "picture" ? images : args.media === "video" ? videos : null;
+      if (!items) throw new AssistantRefusal(400, "bad_input", "Choose picture or video.");
+      const moved = await assistantInput(() => move(items, Number(args.from), Number(args.to)));
+      items.splice(0, items.length, ...moved);
+      return true;
+    };
+  } else if (operation === "change-picture-kind") {
+    return (images) => {
       const index = Number(args.index);
       const kind = args.picture_kind;
       if (
@@ -1406,38 +1652,12 @@ async function assistantMedia(
       )
         throw new AssistantRefusal(400, "bad_input", "Choose an existing picture and its kind.");
       images[index] = { ...images[index], kind: kind.replaceAll("_", "-") };
-    } else throw new AssistantRefusal(400, "bad_input", "Unknown profile media operation.");
-    const next = await assistantInput(() => writeMedia(profile, images, videos));
-    await pdsJson(
-      "com.atproto.space.putRecord",
-      session.token,
-      {},
-      {
-        space: ownerSpaceUri(session.did),
-        repo: session.did,
-        collection: PROFILE_COLLECTION,
-        rkey: "self",
-        record: next,
-        validate: false,
-      },
-    );
-    await refreshOwner(url, publicKey, auth, admin, actor);
-    return mediaView(next);
-  });
+      return true;
+    };
+  } else throw new AssistantRefusal(400, "bad_input", "Unknown profile media operation.");
 }
 
-const b64url = (value: Uint8Array) =>
-  btoa(String.fromCharCode(...value))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
-const fromB64url = (value: string) =>
-  fromBytes(value.replaceAll("-", "+").replaceAll("_", "/") + "===".slice((value.length + 3) % 4));
-
-// A download address lives five minutes (DOWNLOAD_LINK_MS). It is signed with its own key, derived
-// from ODP_MANAGED_ENCRYPTION_KEY with HKDF under a label of its own, so the key that signs links is
-// never the key that encrypts members' passwords (it needs no secret of its own). Addresses signed
-// earlier with the encryption key itself stop working; none of them outlived five minutes anyway.
+// A download address lives five minutes (DOWNLOAD_LINK_MS). It is signed with its own key (derived-key.ts).
 const DOWNLOAD_LINK_MS = 5 * 60_000;
 const DOWNLOAD_LINK_LABEL = "cherishly odp-managed download link signing v1";
 
@@ -1469,25 +1689,8 @@ export async function tokenUser(token: string, now = Date.now()): Promise<string
   }
 }
 
-async function downloadSigningKey(): Promise<CryptoKey> {
-  const raw = Deno.env.get("ODP_MANAGED_ENCRYPTION_KEY");
-  if (!raw) throw new Error("Managed identity encryption key is unavailable");
-  const secret = fromBytes(raw);
-  if (secret.length !== 32) throw new Error("Managed identity encryption key is unavailable");
-  const base = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveKey"]);
-  return await crypto.subtle.deriveKey(
-    {
-      name: "HKDF",
-      hash: "SHA-256",
-      salt: new Uint8Array(32),
-      info: new TextEncoder().encode(DOWNLOAD_LINK_LABEL),
-    },
-    base,
-    { name: "HMAC", hash: "SHA-256", length: 256 },
-    false,
-    ["sign", "verify"],
-  );
-}
+const downloadSigningKey = () =>
+  derivedKey(DOWNLOAD_LINK_LABEL, { name: "HMAC", hash: "SHA-256", length: 256 }, ["sign", "verify"]);
 
 async function listOwnerRecords(did: string, token: string, collection: string): Promise<Value[]> {
   const records: Value[] = [];
@@ -1603,6 +1806,11 @@ async function runAssistantOperation(
       ].includes(operation)
     )
       result = await assistantMedia(auth, admin, actor, keyValue, operation, args, url, publicKey);
+    else if (operation === "change")
+      result = {
+        ok: true,
+        value: await assistantChange(auth, admin, actor, keyValue, args, url, publicKey),
+      };
     else if (operation === "home-settings")
 {
       const row = await loadManagedAccount(admin, actor.user_id);
@@ -1647,9 +1855,11 @@ async function runAssistantOperation(
       const token = await withAssistantProfile(admin, actor, keyValue, () =>
         downloadToken(actor.user_id),
       );
+      // people open this one: inside a container the functions reach the API at an address nobody else can
+      const api = setting("ODP_PUBLIC_API_URL")?.replace(/\/+$/, "") ?? url;
       result = {
         ok: true,
-        url: `${url}/functions/v1/odp-managed?download=${encodeURIComponent(token)}`,
+        url: `${api}/functions/v1/odp-managed?download=${encodeURIComponent(token)}`,
         expires_at: new Date(Date.now() + DOWNLOAD_LINK_MS).toISOString(),
       };
     } else throw new AssistantRefusal(400, "bad_input", "Unknown profile home operation.");
@@ -1670,16 +1880,20 @@ async function runAssistantOperation(
   }
 }
 
-export async function handle(request: Request): Promise<Response> {
-  const again = request.clone();
-  const first = await handleOnce(request);
-  // A takeover moved the member to another home while this request ran: it is run once more there.
-  if (first.status === 409 && (await first.clone().json().catch(() => ({})) as { code?: string }).code === "home_changed")
-    return await handleOnce(again);
-  return first;
+/** The database as anybody may use it (`auth` checks who asks) and as only this server may. */
+function functionClients() {
+  const url = Deno.env.get("SUPABASE_URL");
+  const publishable = JSON.parse(Deno.env.get("SUPABASE_PUBLISHABLE_KEYS") ?? "{}") as Record<string, string>;
+  const secret = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}") as Record<string, string>;
+  const publicKey = publishable.default ?? Deno.env.get("SUPABASE_ANON_KEY");
+  const adminKey = secret.default ?? Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!url || !publicKey || !adminKey) throw new Error("Supabase function keys are unavailable");
+  const auth = createClient(url, publicKey, { auth: { persistSession: false } });
+  const admin = createClient(url, adminKey, { auth: { persistSession: false } });
+  return { url, publicKey, auth, admin };
 }
 
-async function handleOnce(request: Request): Promise<Response> {
+export async function handle(request: Request): Promise<Response> {
   const stagingOrigin = Deno.env.get("ODP_MANAGED_STAGING_ORIGIN");
   const permittedStagingOrigin = stagingOrigin && /^https:\/\/[a-z0-9.-]+(?::\d+)?$/.test(stagingOrigin) ? stagingOrigin : null;
   const origin = request.headers.get("origin");
@@ -1689,23 +1903,38 @@ async function handleOnce(request: Request): Promise<Response> {
   const answer = (status: number, value: unknown) => new Response(JSON.stringify(value), { status, headers });
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
   if (request.method !== "POST" && request.method !== "GET") return answer(405, { error: "Method not allowed" });
+  if (request.method === "POST" && request.headers.has(CALL_HEADER))
+    return await answerAccountCall(request, functionClients, headers);
+  let input: Input = {};
+  if (request.method === "POST") {
+    const body = await readJsonObject(request, MANAGED_JSON_BYTES);
+    if ("error" in body) return answer(body.status, { error: body.error });
+    if (body.value.operation !== undefined && typeof body.value.operation !== "string")
+      return answer(400, { error: "Unknown operation" });
+    input = body.value as Input;
+  }
+  const first = await handleOnce(request, input, answer);
+  // A takeover moved the member to another home while this request ran. Retry the parsed input
+  // there without keeping a second copy of the incoming stream.
+  if (first.status === 409 && (await first.clone().json().catch(() => ({})) as { code?: string }).code === "home_changed")
+    return await handleOnce(request, input, answer);
+  return first;
+}
+
+async function handleOnce(
+  request: Request,
+  input: Input,
+  answer: (status: number, value: unknown) => Response,
+): Promise<Response> {
   try {
     const bearer = request.headers.get("authorization")?.replace(/^Bearer /i, "") ?? "";
-    const url = Deno.env.get("SUPABASE_URL");
-    const publishable = JSON.parse(Deno.env.get("SUPABASE_PUBLISHABLE_KEYS") ?? "{}") as Record<string, string>;
-    const secret = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}") as Record<string, string>;
-    const publicKey = publishable.default ?? Deno.env.get("SUPABASE_ANON_KEY");
-    const adminKey = secret.default ?? Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-    if (!url || !publicKey || !adminKey) throw new Error("Supabase function keys are unavailable");
-    const auth = createClient(url, publicKey, { auth: { persistSession: false } });
-    const admin = createClient(url, adminKey, { auth: { persistSession: false } });
+    const { url, publicKey, auth, admin } = functionClients();
     if (request.method === "GET") {
       const token = new URL(request.url).searchParams.get("download") ?? "";
       const userId = await tokenUser(token);
       if (!userId) return answer(404, { error: "This download address has expired." });
       return await profileDownload(admin, userId);
     }
-    const input = await request.json().catch(() => ({})) as Input;
     if (input.operation === "migrate-owner") return await operatorMigration(admin, bearer, input.householdId, answer);
     if (input.operation === "copy-chats") return await answerCopyChats(admin, auth, bearer, chatCopyDeps(admin), answer);
     if (input.operation === "assistant-interests") return await changeAssistantInterests(admin, input, answer);
@@ -1738,12 +1967,16 @@ async function handleOnce(request: Request): Promise<Response> {
       .select("person_id, age, adult_confirmed_at, consent_at").eq("user_id", user.id).single();
     if (accountError || !account || account.age < 18 || !account.adult_confirmed_at || !account.consent_at)
       return answer(403, { error: `You need an adult account on ${appName()}` });
+    const deleting = input.operation === "delete-everything";
+    if (deleting && account.person_id !== input.personId)
+      return answer(409, { code: "profile_changed", error: "Your profile changed. Open your account and try again." });
     const config = homeConfig();
     const ownRow = await loadManagedAccount(admin, user.id);
     // Set when only the member's own browser can act on their account (issue #331).
     const own = await ownAccountOf(admin, user.id, ownRow);
+    const operation = deleting ? "retire" : input.operation;
     // Everything below talks to the member's own home, which is the one their account was created on.
-    return await withHome((ownRow ? homeById(config, ownRow.home) : config.primary).endpoints, async () => {
+    const work = withHome((ownRow ? homeById(config, ownRow.home) : config.primary).endpoints, async () => {
     if (["intimate-settings", "save-intimate-settings", "intimate-view", "intimate-retire"].includes(input.operation ?? "")) {
       const open = intimateOwnerSession(admin, user, bearer);
       try {
@@ -1763,7 +1996,7 @@ async function handleOnce(request: Request): Promise<Response> {
         return answer(200, result);
       } catch (error) { return intimateResponseError(error, answer, input.operation === "intimate-settings"); }
     }
-    if (!["session", "owner-session", "status", "export", "home-settings", "set-backup", "leave-look", "leave", "retire", "retire-sharing", "profile-sharing", "set-profile-sharing"].includes(input.operation ?? ""))
+    if (!["session", "owner-session", "status", "export", "home-settings", "set-backup", "leave-look", "leave", "retire", "retire-sharing", "profile-sharing", "set-profile-sharing"].includes(operation ?? ""))
       return answer(400, { error: "Unknown operation" });
     if (input.operation === "status") {
       return answer(200, { managed: Boolean(ownRow?.did) && !own, did: own?.did ?? ownRow?.did ?? null });
@@ -1778,11 +2011,18 @@ async function handleOnce(request: Request): Promise<Response> {
     }
     if (input.operation === "leave-look" || input.operation === "leave")
       return await answerLeaving(admin, config, user, bearer, ownRow, own, input.operation === "leave-look", answer);
-    if (own && input.operation !== "retire") throw own;
+    if (own && operation !== "retire") throw own;
+    // A tab from before 0.15.2 asks for the account's token, which no browser gets any more (account-call.ts).
+    // Its code shows the server's own words for this one code only.
+    if (operation === "session" || (operation === "owner-session" && input.handle !== true))
+      return answer(409, { code: "address_taken", error: `Reload ${appName()} to go on.` });
 
     const { data: person, error: personError } = await admin.from("people")
       .select("household_id, joined").eq("id", account.person_id).maybeSingle();
     if (personError) throw personError;
+    const deleteHousehold = deleting && person?.joined && person.household_id === input.householdId ? person.household_id : null;
+    if (deleting && (!deleteHousehold || !(await onlyJoinedMember(admin, deleteHousehold, account.person_id))))
+      return answer(409, { code: "profile_changed", error: "Your profile changed. Open your account and try again." });
     let link: OwnerLink | null = null;
     // Account deletion by the last joined member of a household whose profile link someone else
     // made (who has since left, or whose account is gone and the link's author with it). Their own
@@ -1793,7 +2033,7 @@ async function handleOnce(request: Request): Promise<Response> {
         .select(LINK_COLUMNS).eq("household_id", person.household_id).maybeSingle();
       if (linkError) throw linkError;
       link = linked as OwnerLink | null;
-      if (input.operation === "retire" && link && link.author_user_id !== user.id && person.joined === true)
+      if (operation === "retire" && link && link.author_user_id !== user.id && person.joined === true)
         lastMemberRetire = await onlyJoinedMember(admin, person.household_id, account.person_id);
       const { data: existingManaged, error: managedError } = await admin.from("odp_managed_accounts")
         .select("did").eq("user_id", user.id).maybeSingle();
@@ -1802,20 +2042,48 @@ async function handleOnce(request: Request): Promise<Response> {
         return answer(409, { error: "This profile already has a portable identity" });
     }
     const mayRetire = !link || link.author_user_id === user.id || lastMemberRetire;
+    if (deleting && own && (link?.author_user_id !== user.id || !own.did || link.did !== own.did || input.clearedOwnDid !== own.did))
+      return answer(409, { code: "no_permission", error: "Allow this device to clear your dating account first." });
+    if (deleting && !own && input.clearedOwnDid != null)
+      return answer(409, { code: "profile_changed", error: "Your dating account changed. Open your account and try again." });
+
+    let memberClient: SupabaseClient | undefined;
+    const asPerson = () => memberClient ??= createClient(url, publicKey, {
+      auth: { persistSession: false },
+      global: { headers: { Authorization: `Bearer ${bearer}` } },
+    });
+    const retired = (result: { ok: true; did: string | null; copyLeft?: boolean }) => {
+      if (!deleteHousehold) return answer(200, result);
+      if (result.copyLeft)
+        return answer(409, { code: "backup_left", error: "The backup copy could not be deleted yet. Try again in a few minutes." });
+      return finishDeleteEverything(admin, asPerson(), deleteHousehold, account.person_id, answer);
+    };
 
     const current = ownRow;
-    if (input.operation === "retire") {
+    if (operation === "retire") {
       if (!mayRetire) return answer(403, { error: "Only the profile owner can retire it" });
+      // The legacy, Telegram and admin paths use "retire" too. Recheck sole membership under
+      // the same lock that accepts a join before allowing any of them to change a dating home.
+      if (person?.household_id) {
+        const { data: reserved, error } = await asPerson().rpc("begin_solo_account_deletion", {
+          p_household_id: person.household_id,
+        });
+        if (error?.hint === "profile_changed")
+          return answer(409, { code: "profile_changed", error: "Your profile changed. Open your account and try again." });
+        if (error) throw error;
+        if (reserved !== true) throw new Error("Could not reserve the profile for deletion");
+      }
       let ownSpaces: string[];
       try { ownSpaces = await retireIntimateSettings(admin, user.id, own ? null : intimateOwnerSession(admin, user)); }
       catch (error) { return intimateResponseError(error, answer); }
       if (own) {
         const left = await forgetOwnAccount(admin, config, ownRow, link && link.author_user_id === user.id ? link : null, "empty");
+        if (deleting) return retired({ ok: true, did: own.did, ...left });
         return answer(200, { ok: true, did: own.did, own: own.code, ownSpaces, ...left });
       }
       if (current) await holdCopies(admin, user.id);
     }
-    if (!current && input.operation === "retire") return answer(200, { ok: true, did: null });
+    if (!current && operation === "retire") return retired({ ok: true, did: null });
     if (!current && input.operation === "retire-sharing") return answer(409, { error: `This profile is not managed by ${appName()}` });
     if (!current && input.operation === "export") return answer(404, { error: "No portable account to export" });
     if (!current && !user.email) return answer(403, { error: "Confirm your email address before creating a profile" });
@@ -1856,23 +2124,13 @@ async function handleOnce(request: Request): Promise<Response> {
         recoveryKey: credentials.recoveryKey, recoveryDid: credentials.recoveryDid,
       });
     }
-    const spaceUri = ownerSpaceUri(did);
-    // Keep older browser versions working during deployment. Once moved, only the new client
-    // may obtain a session from this app. This operation never starts a migration.
-    if (input.operation === "session") {
-      if (link?.space_uri) return answer(409, { error: `Reload ${appName()} to open your profile in its own Space.` });
-      await admitMember(bearer, accessJwt);
-      return answer(200, { ok: true, did, accessJwt });
-    }
-    if (input.operation === "retire" || input.operation === "retire-sharing") {
+    if (operation === "retire" || operation === "retire-sharing") {
       if (!mayRetire) return answer(403, { error: "Only the profile owner can retire it" });
-      if (input.operation === "retire") {
+      if (operation === "retire") {
         await emptyAccount(admin, config, session, link, bearer);
-        return answer(200, { ok: true, did });
+        return retired({ ok: true, did });
       }
-      // The backup copy goes with the profile.
-      await removeAllCopies(admin, config, managed, credentials, did, accessJwt);
-      if (!(await retireProfileSharing(admin, managed, link, did, accessJwt, bearer))) return answer(409, { error: SHARING_BUSY });
+      if (!(await retireProfileSharing(admin, config, session, link, bearer))) return answer(409, { error: SHARING_BUSY });
       return answer(200, { ok: true, did });
     }
     if (link) await moveExistingOwner(admin, link, did, user.id, accessJwt);
@@ -1889,14 +2147,22 @@ async function handleOnce(request: Request): Promise<Response> {
       if (input.operation === "set-profile-sharing" && !link)
         return answer(409, { error: "Publish the profile before sharing it with other apps." });
       const result = await updateSharing(admin, managed, did, accessJwt, bearer, input, Boolean(link));
-      if ("busy" in result) return answer(409, { error: "Your profile sharing is updating. Try again in a moment." });
+      if (!result) return answer(409, { error: SHARING_BUSY });
       if ("invalid" in result) return answer(400, { error: "Choose the connected apps you want to use." });
       if ("notPublished" in result) return answer(409, { error: "Publish the profile before sharing it with other apps." });
       if (sharingSettings) return answer(200, { ok: true, ...result });
     }
     if (!native.allowedApps.includes(currentHome().clientId)) return answer(409, { error: `This Space does not allow ${appName()}.` });
-    return answer(200, { ok: true, did, accessJwt, spaceUri, pdsUrl: currentHome().pdsUrl });
+    const { id: home, pdsUrl } = currentHome();
+    const opened = await newHandle({ user: user.id, did, home, token: accessJwt });
+    return answer(200, { ok: true, did, ...opened, spaceUri: ownerSpaceUri(did), pdsUrl });
     });
+    if (deleting) {
+      // Keep finishing after the browser goes away while reporting errors to a tab that stays open.
+      const runtime = (globalThis as { EdgeRuntime?: { waitUntil?: (work: Promise<unknown>) => void } }).EdgeRuntime;
+      runtime?.waitUntil?.(work.catch(() => undefined));
+    }
+    return await work;
   } catch (error) {
     if (error instanceof OwnAccount) return answer(409, error.reply);
     if (error instanceof NotYet) return answer(409, { code: error.code, error: error.message });

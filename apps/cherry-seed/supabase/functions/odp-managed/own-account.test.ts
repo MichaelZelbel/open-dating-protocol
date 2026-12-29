@@ -15,6 +15,8 @@ const TO_THE_MEMBER =
 const TO_AN_ASSISTANT =
   "The owner chose their own password for this dating account, so they need to open Cherishly and allow it again before you can change the profile.";
 
+/** How the app asks for the account today (account-call.ts). */
+const NOW = { handle: true };
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 
@@ -147,6 +149,7 @@ async function inWorld(
         return json([]);
       }
       if (table === "rpc/suspend_intimate_space_settings") return json("claim-intimate");
+      if (table === "rpc/begin_solo_account_deletion") return json(true);
       if (table === "rpc/prepare_intimate_space_settings")
         return json({
           owner_did: DID,
@@ -280,7 +283,7 @@ Deno.test("another app's functions speak of that app, never of Cherishly", async
 
 Deno.test("an account connected while the first one was being made wins", async () => {
   await inWorld({ connectedMeanwhile: true }, async (ask, world) => {
-    const answer = await ask("owner-session");
+    const answer = await ask("owner-session", NOW);
     assertEquals(answer.status, 409);
     assertEquals((answer.body as { code: string }).code, "own_account");
     assertEquals(world.seen, ["new account row"], "nothing was made at the home");
@@ -292,7 +295,7 @@ Deno.test("a busy home is not taken for a home without the account", async () =>
   const managed = { ...(await keptByCherishly()), did: null, handle: `c-${ID.replaceAll("-", "").slice(0, 16)}.${HOME}` };
   const signIn = () => json({ error: "RateLimitExceeded" }, 429);
   await inWorld({ managed, signIn }, async (ask, world) => {
-    assertEquals(await ask("owner-session"), {
+    assertEquals(await ask("owner-session", NOW), {
       status: 429,
       body: {
         code: "too_many_requests",
@@ -314,12 +317,12 @@ Deno.test("an owner's own password is noticed once and never tried again", async
         status: 409,
         body: { code: "own_password", did: DID, error: TO_THE_MEMBER },
       };
-      assertEquals(await ask("owner-session"), expected);
+      assertEquals(await ask("owner-session", NOW), expected);
       assertEquals(world.seen, ["createSession", "getRepoStatus", "changed own_password_at"]);
       assertEquals(typeof world.managed?.own_password_at, "string");
       assertEquals(typeof world.managed?.encrypted_secret, "string", "the stored row stays");
       world.seen.length = 0;
-      assertEquals(await ask("owner-session"), expected);
+      assertEquals(await ask("owner-session", NOW), expected);
       assertEquals(world.seen, [], "the old password is not tried again");
       // connected again: the account is the member's own from now on
       world.connected = DID;
@@ -370,7 +373,7 @@ Deno.test(
     for (const [name, setup] of cases) {
       await inWorld({ managed: await keptByCherishly(), ...setup }, async (ask, world) => {
         const status = name === "too many tries" ? 429 : 503;
-        assertEquals((await ask("owner-session")).status, status, name);
+        assertEquals((await ask("owner-session", NOW)).status, status, name);
         assertEquals(world.managed?.own_password_at, null, name);
       });
     }
@@ -390,7 +393,7 @@ Deno.test(
     await inWorld(
       { managed: await keptByCherishly(), signIn: () => json({ error: "RateLimitExceeded" }, 429) },
       async (ask) => {
-        assertEquals(await ask("owner-session"), busy);
+        assertEquals(await ask("owner-session", NOW), busy);
         assertEquals(await ask("assistant-list-media", { key: "assistant-key" }), busy);
         assertEquals(await ask("assistant-interests", { key: "assistant-key" }), busy);
       },

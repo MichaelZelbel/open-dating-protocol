@@ -16,6 +16,8 @@ const world = vi.hoisted(() => ({
   /** the profiles this app's own database shows */
   here: [] as unknown[],
   gate: false,
+  /** the choices a part of the build adds at the top of "Where is your account?" */
+  choices: [] as React.ComponentType<{ go: (to: { known: string }) => void; busy: boolean }>[],
   goToHome: vi.fn(),
   finishReturn: vi.fn(),
   bind: vi.fn(),
@@ -57,6 +59,7 @@ vi.mock("@/lib/cherishly/client", () => ({
 vi.mock("@/extensions/registry", async (original) => ({
   ...(await original<object>()),
   profileGates: () => (world.gate ? [() => <p>Cherishly is not open yet.</p>] : []),
+  connectChoices: () => world.choices,
 }));
 vi.mock("@/lib/open-dating/auth", () => ({
   LAB_ENABLED: false,
@@ -143,6 +146,7 @@ beforeEach(() => {
     listings: [],
     here: [],
     gate: false,
+    choices: [],
   });
   world.finish.mockResolvedValue({ ok: true });
 });
@@ -182,6 +186,32 @@ describe("choosing where the account is", () => {
     expect(world.goToHome).toHaveBeenCalledWith({ known: "https://pds.example.org" }, "login-one");
     // looking around made no account
     expect(world.opened).not.toHaveBeenCalled();
+  });
+
+  it("is as before without a part that adds a choice: the known homes come first", async () => {
+    render(<ConnectAccount />);
+    await screen.findByText("Where is your account?");
+    const names = [...document.querySelectorAll(".pl-homes > button")].map((b) => b.textContent);
+    expect(names[0]).toContain("Open Dating Protocol");
+    expect(screen.queryByText(/My Bluesky account/)).toBeNull();
+  });
+
+  it("puts a choice a part adds first, and it leaves for the connect step when pressed", async () => {
+    world.choices = [
+      ({ go, busy }) => (
+        <button type="button" disabled={busy} onClick={() => go({ known: DID })}>
+          My Bluesky account
+        </button>
+      ),
+    ];
+    render(<ConnectAccount />);
+    await screen.findByText("Where is your account?");
+    const first = document.querySelector(".pl-homes")!.firstElementChild!;
+    expect(first.textContent).toBe("My Bluesky account");
+    // nothing is connected by looking
+    expect(world.goToHome).not.toHaveBeenCalled();
+    press("My Bluesky account");
+    expect(world.goToHome).toHaveBeenCalledWith({ known: DID }, "login-one");
   });
 
   it("takes an address or a handle for somewhere else, and says when it leads nowhere", async () => {
@@ -266,6 +296,7 @@ describe("coming back from the home", () => {
     expect(world.finish).not.toHaveBeenCalled();
     expect(world.notify).toHaveBeenCalledWith(
       "We filled in what your profile says. Please answer the rest.",
+      "stays",
     );
     expect(window.localStorage.getItem(DRAFT_KEY)).toContain("Kira");
   });

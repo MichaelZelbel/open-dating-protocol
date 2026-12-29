@@ -141,9 +141,32 @@ async function readCapped(body, maxBytes) {
   return Buffer.concat(parts)
 }
 
+// Text that somebody else wrote, for one line of a log, an error or a status: cut short, and without the characters
+// that start a new line, turn the direction of the text or steer a terminal.
+export const logText = (text, max = 300) => String(text).slice(0, max)
+  .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => `\\u${char.codePointAt(0).toString(16).padStart(4, '0')}`)
+// The name of an error (`RepoNotFound`) in an answer that is otherwise not looked at.
+const errorName = bytes => {
+  try {
+    const { error } = JSON.parse(bytes.toString('utf8'))
+    return typeof error === 'string' && /^[A-Za-z]{1,60}$/.test(error) ? error : undefined
+  } catch { return undefined }
+}
+
+// One request. `deadline` is a point in time for a whole series of them: none may go on after it. To run into it says
+// that the series takes too long, not that the server is down.
+export async function jfetch(url, { deadline = Infinity, timeout = 15000, ...options } = {}) {
+  const left = deadline - Date.now()
+  const tooSlow = () => new HttpError(504, 'The home is too slow: the copy was not finished in the time one member gets', 'SyncTooSlow')
+  if (left <= 0) throw tooSlow()
+  try { return await request(url, { ...options, timeout: Math.min(timeout, left) }) } catch (error) {
+    throw left < timeout && error.name === 'TimeoutError' ? tooSlow() : error
+  }
+}
+
 // JSON by default; `raw` returns bytes. Every body is read with a size cap because the
 // answering server may be hostile. `guard` pins the connection to public addresses.
-export async function jfetch(url, { method, body, headers, token, raw, timeout = 15000, maxBytes, guard = false, redactError = false } = {}) {
+async function request(url, { method, body, headers, token, raw, timeout, maxBytes, guard = false, redactError = false }) {
   const h = new Headers(headers)
   if (token) h.set('authorization', `Bearer ${token}`)
   let payload
@@ -166,7 +189,7 @@ export async function jfetch(url, { method, body, headers, token, raw, timeout =
     throw Object.assign(answeredBy(new HttpError(429, `${new URL(url).pathname}: HTTP 429, too many requests`, 'RateLimitExceeded')), { retryAfterMs: retryAfterMs(response.headers) })
   }
   if (raw) {
-    if (!response.ok) throw answeredBy(new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status}`))
+    if (!response.ok) throw answeredBy(new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status}`, errorName(bytes)))
     return { bytes, headers: response.headers }
   }
   const text = bytes.toString('utf8')
@@ -175,7 +198,7 @@ export async function jfetch(url, { method, body, headers, token, raw, timeout =
   if (!response.ok) {
     const status = `${new URL(url).pathname}: HTTP ${response.status}`
     if (redactError) throw answeredBy(new HttpError(response.status, status))
-    throw answeredBy(new HttpError(response.status, `${status} ${data?.error ?? ''} ${data?.message ?? ''}`.trim(), data?.error))
+    throw answeredBy(new HttpError(response.status, `${status} ${logText(data?.error ?? '', 60)} ${logText(data?.message ?? '')}`.trim(), data?.error))
   }
   return data
 }

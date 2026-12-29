@@ -59,6 +59,27 @@ services:
   migrate:
     environment:
       CHERRY_SEED_CHAT_COPIES_KEY: ${CS_CHAT_COPIES_KEY:?Run deploy/self-host/install-cherry-seed.sh}
+      # Members' reports go to the support address, so there is always one: the sender's until the installer ran again.
+      APP_SUPPORT_EMAIL: ${CS_SUPPORT_EMAIL:-${CS_SMTP_FROM}}
+      APP_MAIL_OUTBOX: "true"
+  # Sends the app's own mails (a member's report, a like, a match, a message) through the same mail account as
+  # GoTrue's. The database has no route out, so it keeps them in an outbox that this job empties.
+  mail:
+    image: cherry-seed-migrate:${CS_APP_IMAGE_TAG:-local}
+    command: [node, scripts/send-mail.mjs]
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    environment:
+      DATABASE_URL: postgres://supabase_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      APP_NAME: ${CS_NAME}
+      SMTP_HOST: ${CS_SMTP_HOST}
+      SMTP_PORT: ${CS_SMTP_PORT}
+      SMTP_USER: ${CS_SMTP_USER}
+      SMTP_PASS: ${CS_SMTP_PASS}
+      SMTP_FROM: ${CS_SMTP_FROM}
+    networks: [internal, warm]
   auth:
     restart: unless-stopped
     logging: *logging

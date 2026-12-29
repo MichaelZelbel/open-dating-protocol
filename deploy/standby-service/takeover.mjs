@@ -2,10 +2,10 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { HttpError, assertPublicHttps, b64u, classifyConnectionError, contentDigest, jfetch, recordedDownSince, spacePolicy, stable, takeoverAllowedApps, unwrapSecret, wrapSecret } from './common.mjs'
-import { keypairFromHex, newRotationKey, pdsEndpoint, plcData, plcDocument, updatePlc } from './plc.mjs'
+import { identityDeleted, keyOnIdentity, keypairFromHex, newRotationKey, pdsEndpoint, plcData, plcDocument, updatePlc } from './plc.mjs'
 import { seal } from './seal.mjs'
 import { CHAT_SPACE, DATING_SPACE, MAX_CHAT_BYTES, MAX_CHAT_PAGES, MAX_CHAT_RECORDS, chatSpace, ownerSpace, readSpaceRecords } from './space-read.mjs'
-import { chatsWaiting, currentCopyPath, hasChatCopy, readChats, readCopy, sealedNames } from './store.mjs'
+import { chatsWaiting, copyDamage, currentCopyPath, destroyCopy, giveToOwner, hasChatCopy, holdsCopy, installFolder, readChats, readCopy, readCopyManifest, sealedNames } from './store.mjs'
 import { assessCopy, checkTakeoverAllowed, describeCopy, probeSeveralTimes, withMemberLock } from './takeover-guard.mjs'
 
 const xrpc = (base, method) => `${base}/xrpc/${method}`
@@ -117,6 +117,8 @@ export async function takeoverPlan(ctx, did, { force = false, acceptOldCopy = fa
   const resuming = e.status !== 'active'
   const here = originOf(pdsEndpoint(doc)) === originOf(config.publicPds)
   if (!resuming && here) throw new HttpError(409, 'The identity already lives on this home', 'AlreadyHere')
+  // The recorded outage is one of the home where the last check found the member. It says nothing about another home.
+  if (!resuming && e.primary_pds && originOf(e.primary_pds) !== originOf(pdsEndpoint(doc))) e.primary_down_since = null
   if (!here) {
     // Everything up to the moment the identity points here. The member may have used the recovery key meanwhile.
     if (reached(state, 'identity')) throw new HttpError(409, `The identity was moved here and now lives at ${originOf(pdsEndpoint(doc))}: the member moved it on. ${chatsOnly ? 'The chats of the copy cannot be restored here any more; the app can give them up.' : 'Use abort to tidy up here.'}`, 'MovedAway')
@@ -148,7 +150,7 @@ export async function takeoverPlan(ctx, did, { force = false, acceptOldCopy = fa
   if (!known.has(e.app_id)) throw new HttpError(409, 'The enrolling app is not registered at this home', 'AppNotRegistered')
   // The enrolling app always keeps access, so the list is never empty (see spacePolicy).
   const allowedApps = takeoverAllowedApps(known, e.app_id, shared)
-  return { e, state, chatsOnly, doc, data, reachable, probe, copy: verdict.copy, downForMs: verdict.downForMs, allowedApps, skippedApps, handles: newHandles(e.handle, did, config.pdsHostname) }
+  return { e, state, chatsOnly, doc, data, here, reachable, probe, copy: verdict.copy, downForMs: verdict.downForMs, allowedApps, skippedApps, handles: newHandles(e.handle, did, config.pdsHostname) }
 }
 
 async function assertNoAccount(config, did) {
@@ -166,11 +168,11 @@ export function takeover(ctx, did, options = {}) {
   return withMemberLock(ctx.config.dataDir, did, () => takeoverLocked(ctx, did, options))
 }
 
-async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, skipChats = false, skipPublicRepo = false, resetPassword = false, log = () => {} } = {}) {
+async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, skipChats = false, skipPublicRepo = false, skipMedia = [], resetPassword = false, log = () => {} } = {}) {
   const { config, store } = ctx
   const plan = await takeoverPlan(ctx, did, { force, acceptOldCopy })
   log(describeCopy(plan.copy))
-  const { e, state, chatsOnly } = plan
+  const { e, state, chatsOnly, here } = plan
   const earlier = chatsOnly ? JSON.parse(e.takeover_result) : null
   const signer = await keypairFromHex(unwrapSecret(config.keySecret, e.rotation_key))
   // While only the chats are left, the member stays `taken-over`: the app has the account and may use it.
@@ -178,33 +180,61 @@ async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, 
   const done = step => reached(state, step)
   // A run of an earlier version that skipped the chats kept no password: with --reset-password the account gets a new one.
   if (chatsOnly && !state.password) Object.assign(state, { password: wrapSecret(config.keySecret, b64u(randomBytes(24))), handle: earlier.handle, restored: earlier.restored, memberEmail: earlier.memberEmail })
+  const live = store.dir(did)
+  const dir = `${live}.takeover`
+  assertKnownMedia(fs.existsSync(dir) ? dir : live, skipMedia)
   // Stop the poller from touching this member's copy, then work from a private snapshot so
   // a sync that was already running cannot swap files under the restore.
   if (e.status === 'active') save({ originalPds: originOf(pdsEndpoint(plan.doc)) })
   else log(`Going on after step "${state.step}"`)
-  const live = store.dir(did)
-  const dir = `${live}.takeover`
-  if (!fs.existsSync(dir)) {
+  // A file that was named once stays left behind, also when this run stops later.
+  const leftBehind = [...new Set([...(state.skipMedia ?? []), ...skipMedia])]
+  if (leftBehind.length > (state.skipMedia?.length ?? 0)) save({ skipMedia: leftBehind })
+  const chatsExpected = e.chat_records > 0
+  // This command runs as root, and the service has to delete the snapshot later. One of an earlier version is still root's.
+  if (fs.existsSync(dir)) giveToOwner(config.dataDir, dir)
+  else {
     // Copy aside and rename, so an interrupted copy is never mistaken for a snapshot.
     // A sync that was already running can still swap the live directory for a moment, so retry.
     for (let attempt = 1; ; attempt += 1) {
+      let whole = false
       try {
         fs.rmSync(`${dir}.partial`, { recursive: true, force: true })
         fs.cpSync(currentCopyPath(live), `${dir}.partial`, { recursive: true })
         // A sync swapping the directory mid-copy can mix two generations without an error.
-        const copied = readCopy(`${dir}.partial`)
-        if (contentDigest(copied.records) !== copied.manifest.digest || copied.manifest.blobs.some(b => !fs.existsSync(path.join(`${dir}.partial`, 'blobs', b.cid)))) throw new Error('The copy changed while it was snapshotted')
-        const copiedChats = readChats(`${dir}.partial`)
-        if (copiedChats && contentDigest(copiedChats.records) !== copiedChats.manifest.digest) throw new Error('The chat copy changed while it was snapshotted')
-        break
-      } catch (error) {
-        if (attempt === 4) throw error
-        await new Promise(resolve => setTimeout(resolve, 500))
-      }
+        const damage = copyDamage(`${dir}.partial`, { chatsExpected })
+        whole = !damage.records && !damage.chats && !damage.media.length
+      } catch (error) { if (attempt === 4) throw error }
+      // Still not whole at the fourth try: the copy itself is damaged, and the check below says what to do.
+      if (whole || attempt === 4) break
+      await new Promise(resolve => setTimeout(resolve, 500))
     }
-    fs.renameSync(`${dir}.partial`, dir)
+    giveToOwner(config.dataDir, `${dir}.partial`)
+    installFolder(`${dir}.partial`, dir)
   }
-  const { records, manifest } = readCopy(dir)
+  // Every byte is read before anything outside this standby changes: once the identity has moved there is no way back.
+  const damage = copyDamage(dir, { chatsExpected })
+  const moved = () => here || done('identity')
+  if (damage.records || damage.chats) {
+    if (moved()) log(`The ${damage.records ? 'profile' : 'chat'} records of the copy are damaged or missing; what can be read goes back`)
+    else if (damage.records) throw new HttpError(409, `The profile records of the copy are damaged, so this standby cannot take the member over. ${whatIsSafe(state, false)} ${howToUndo(did)}`, 'CopyDamaged')
+    else if (!skipChats) throw new HttpError(409, `The chats in the copy are damaged or missing (${e.chat_records} records were copied). ${whatIsSafe(state, false)} To hand the account over without the chats: node takeover-cli.mjs run ${did} --skip-chats. ${howToUndo(did)}`, 'CopyDamaged')
+  }
+  const { records: copied, manifest } = readCopy(dir)
+  const records = leaveMediaOut(withoutPublished(copied), leftBehind)
+  const [blobs, left] = [false, true].map(isLeft => manifest.blobs.filter(item => leftBehind.includes(item.cid) === isLeft))
+  // `files` are entries of the manifest that cannot go back, and `reasonOf` says why for each of them.
+  const mediaError = (files, reasonOf) => {
+    const [what, without] = files.length === 1 ? ['A media file', 'this file'] : [`${files.length} media files`, 'these files']
+    return new HttpError(409, `${what} of the copy cannot be put back: ${files.map(item => `${describeMedia(item, copied)} ${reasonOf(item)}`).join('; ')}. ${whatIsSafe(state, moved())} To go on without ${without}: node takeover-cli.mjs run ${did} ${files.map(item => `--skip-media ${item.cid}`).join(' ')}.${moved() ? '' : ` ${howToUndo(did)}`}`, 'MediaNotUsable')
+  }
+  const checkMedia = async () => {
+    const limit = await blobLimit(config)
+    const damaged = item => damage.media.some(({ cid }) => cid === item.cid)
+    const unusable = blobs.filter(item => damaged(item) || item.size > limit)
+    if (unusable.length) throw mediaError(unusable, item => (damaged(item) ? 'is damaged' : `is too large, this home takes at most ${limit} bytes (PDS_BLOB_UPLOAD_LIMIT)`))
+  }
+  if (!moved()) await checkMedia()
 
   if (!done('temp-key')) {
     // The old home cannot sign for the identity, so first point the identity's signing key
@@ -300,9 +330,12 @@ async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, 
   }
   // Once the member has been in the account, what is there may be newer than the copy: then only what is missing goes in.
   if (!done('restored')) {
+    if (here) await checkMedia()
+    for (const item of left) log(`LEFT BEHIND: ${describeMedia(item, copied)}. The record goes back without it. Until the app deletes the copy, the file is ${path.join(live, 'blobs', item.cid)}`)
     const active = await signIn()
-    const restored = await restore(ctx, { did, auth: memberHeaders(config, active), dir, records, manifest, allowedApps: plan.allowedApps, merge: Boolean(state.passwordReset), log })
-    save({ step: 'restored', restored: { ...restored, publicRepo: state.publicRepo, ...(state.publicRepoSkipped ? { publicRepoSkipped: true } : {}) } })
+    const restored = await restore(ctx, { did, auth: memberHeaders(config, active), dir, records, blobs, mediaError, allowedApps: plan.allowedApps, merge: Boolean(state.passwordReset), log })
+    const skippedMedia = left.map(({ cid, mime, size }) => ({ cid, mime, size, records: filesUsedBy(copied, cid) }))
+    save({ step: 'restored', restored: { ...restored, ...(skippedMedia.length ? { skippedMedia } : {}), publicRepo: state.publicRepo, ...(state.publicRepoSkipped ? { publicRepoSkipped: true } : {}) } })
   }
   // The chats come back after the profile, so a failure here leaves a takeover that can be run again (it resumes at
   // this step) without touching what is already restored.
@@ -330,6 +363,53 @@ async function takeoverLocked(ctx, did, { force = false, acceptOldCopy = false, 
   else try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* the snapshot is removed again on acknowledgement */ }
   log(`Takeover complete: ${did} now lives at ${config.publicPds} as ${handle}`)
   return { ...result, sealedCredentials: undefined }
+}
+
+// The largest file this home takes, as it says itself. A home that does not say is not held back for that.
+async function blobLimit(config) {
+  try {
+    const { blobUploadLimit } = await jfetch(xrpc(config.pds, 'com.atproto.server.describeServer'), { headers: homeHeaders(config) })
+    return blobUploadLimit > 0 ? blobUploadLimit : Infinity
+  } catch { return Infinity }
+}
+
+// A mistyped file name must not start a takeover, so it is refused before anything else.
+function assertKnownMedia(dir, cids) {
+  if (!cids.length) return
+  let blobs
+  try { ({ blobs } = readCopyManifest(dir)) } catch { return /* a damaged copy is reported by the check that follows */ }
+  const unknown = cids.filter(cid => !blobs.some(item => item.cid === cid))
+  if (unknown.length) throw new HttpError(400, `The copy has no media file ${unknown.join(', ')}. Nothing was changed.`, 'UnknownMedia')
+}
+
+const isFile = value => value?.$type === 'blob' && typeof value.ref?.$link === 'string'
+const filesIn = value => (isFile(value) ? [value.ref.$link] : value && typeof value === 'object' ? Object.values(value).flatMap(filesIn) : [])
+const filesUsedBy = (records, cid) => records.filter(record => filesIn(record.value).includes(cid)).map(keyOf)
+const describeMedia = ({ cid, mime, size }, records) => `${cid} (${mime}, ${size} bytes) of ${filesUsedBy(records, cid).join(', ') || 'no record'}`
+
+// For the messages of a run that cannot go on: what the operator can rely on, and the way back while there is one.
+const whatIsSafe = (state, moved) => (moved ? 'The member\'s account is live at this home, and everything done so far is saved.'
+  : state.tempDid ? 'The identity has not moved yet.' : 'Nothing was changed outside this standby.')
+const howToUndo = did => `To undo: node takeover-cli.mjs abort ${did}. If the old home answers again, the standby then makes its copy anew.`
+
+// The records without the media files that are left behind. This is needed because the home refuses a single record that
+// names a file it does not hold, and because a record with a dead file in it could never be backed up or moved again.
+// In a list the entry goes with its file (a picture with its description, a video with its poster), except captions,
+// which a video can do without. A list with nothing left goes too, and so does the `...Kind` beside a file.
+export function leaveMediaOut(records, cids) {
+  const without = (value, inList) => {
+    if (isFile(value)) return cids.includes(value.ref.$link) ? undefined : value
+    if (Array.isArray(value)) {
+      const kept = value.map(item => without(item, true)).filter(item => item !== undefined)
+      return kept.length || !value.length ? kept : undefined
+    }
+    if (!value || typeof value !== 'object') return value
+    const kept = Object.entries(value).map(([key, item]) => [key, without(item, false)])
+    const lost = kept.filter(([, item]) => item === undefined).map(([key]) => key)
+    if (inList && lost.some(key => isFile(value[key]) && key !== 'captions')) return undefined
+    return Object.fromEntries(kept.filter(([key]) => !lost.includes(key) && !lost.some(name => key === `${name}Kind`)))
+  }
+  return cids.length ? records.map(record => ({ ...record, value: without(record.value, false) })) : records
 }
 
 // Make the account at this home, still deactivated. Everything that proves it is this run's own account is saved before
@@ -397,8 +477,8 @@ async function abortLocked(ctx, did) {
   const e = store.get(did)
   if (!e || e.status !== 'takeover-running') throw new HttpError(409, 'No unfinished takeover for this identity', 'NotRunning')
   const state = readState(e)
-  const data = await plcData(config.plcUrl, did)
-  const { endpoint, signingKey } = entryOf(data)
+  const data = await plcData(config.plcUrl, did).catch(error => { if (!identityDeleted(error)) throw error; return null })
+  const { endpoint, signingKey } = entryOf(data ?? {})
   // The identity operation may have been accepted just before the process stopped, so `public` counts as well.
   if (originOf(endpoint) === originOf(config.publicPds) && reached(state, 'public')) {
     throw new HttpError(409, 'The identity already moved here; resume with run instead', 'TooLate')
@@ -407,7 +487,8 @@ async function abortLocked(ctx, did) {
   const before = homeBefore(e, state)
   const moved = Boolean(before) && originOf(endpoint) !== before
   let signingKeyRestored = Boolean(state.originalSigningKey) && signingKey === state.originalSigningKey
-  if (state.tempDid && signingKey === state.tempDid && !moved && data.rotationKeys.includes(e.rotation_did)) {
+  if (!data) notes.push('The identity was deleted, so there is nothing to give back. remove deletes what this standby holds for this member.')
+  else if (state.tempDid && signingKey === state.tempDid && !moved && data.rotationKeys.includes(e.rotation_did)) {
     const signer = await keypairFromHex(unwrapSecret(config.keySecret, e.rotation_key))
     await updatePlc(config.plcUrl, did, signer, current => ({ ...unchanged(current, e, state), verificationMethods: { ...current.verificationMethods, atproto: state.originalSigningKey } }))
     signingKeyRestored = true
@@ -419,8 +500,45 @@ async function abortLocked(ctx, did) {
   const account = state.attempted || reached(state, 'account') ? await removeOwnAccount(config, did, state, notes) : 'none'
   for (const leftover of [`${store.dir(did)}.takeover`, `${store.dir(did)}.takeover.partial`]) fs.rmSync(leftover, { recursive: true, force: true })
   // A recorded outage belongs to the home the member has left.
-  store.update(did, { status: 'active', takeover_state: null, ...(moved ? { primary_down_since: null, primary_down_seen_at: null } : {}) })
+  // Without a known revision the next check reads everything again, and fetches a file again that was damaged here.
+  store.update(did, { status: 'active', takeover_state: null, last_rev: null, ...(moved ? { primary_down_since: null, primary_down_seen_at: null } : {}) })
   return { aborted: true, signingKeyRestored, account, notes }
+}
+
+// Delete everything this standby holds for a member, for the case that their app cannot do it. `force`: also when an app
+// may still count on it. The service goes on running meanwhile. It writes no copy for a member marked `removing`, and
+// the mark stays until everything is gone, so a removal that failed can be repeated.
+export function removeMember(ctx, did, options) {
+  return withMemberLock(ctx.config.dataDir, did, () => removeLocked(ctx, did, options))
+}
+
+async function removeLocked({ config, store }, did, { force = false } = {}) {
+  const e = store.get(did)
+  const dir = store.dir(did)
+  if (!e && !holdsCopy(dir)) throw new HttpError(404, 'This standby holds nothing for this identity', 'NotEnrolled')
+  if (e?.status === 'takeover-running') throw new HttpError(409, `A takeover of this member is not finished. Undo it first with abort ${did}, or finish it with run ${did}.`, 'TakeoverRunning')
+  const goneForGood = `Only if that app is gone for good: remove ${did} --force deletes it all the same.`
+  if (e?.status === 'taken-over' && !force) {
+    throw new HttpError(409, `This account was taken over, and its app has not confirmed yet that it has everything. ${chatsWaiting(e, dir) ? 'The chats were not restored, so the copy here is the only one. ' : ''}The app deletes the copy itself when it confirms. ${goneForGood}`, 'NotAcknowledged')
+  }
+  const keyStays = Boolean(e) && e.status !== 'taken-over' && await keyOnIdentity(config.plcUrl, e)
+  if (keyStays && !force) throw new HttpError(409, `The identity still carries the key of this standby, so the member's app counts on this backup. The app ends it: it takes the key off the identity and then removes the backup. ${goneForGood}`, 'KeyStillInPlc')
+  if (e) store.update(did, { status: 'removing' })
+  let deleted
+  try {
+    deleted = destroyCopy(dir)
+    // The service may have been writing a copy at the moment of the mark. Then something is there again a little later.
+    for (;;) {
+      await new Promise(resolve => setTimeout(resolve, 500))
+      if (!holdsCopy(dir)) break
+      destroyCopy(dir)
+    }
+  } catch (error) {
+    throw new HttpError(500, `The copy could not be deleted completely (${error.message}). Nothing new is copied for this member; run the same command again.`, 'DeleteFailed')
+  }
+  store.remove(did)
+  store.recordRemoval(did)
+  return { removed: true, did, deleted, ...(keyStays ? { note: `The identity still lists the key ${e.rotation_did}. This standby has deleted it, so nobody can use it any more; the member's recovery key can take it off the list.` } : {}) }
 }
 
 // Delete the account of an aborted takeover, but only when it is surely this run's own and was never in use: the
@@ -485,11 +603,16 @@ async function ensureRestoreSpace(pds, { space, spaceType, skey, policy, headers
   }
 }
 
-// Every record this home holds in one of the member's Spaces.
-const heldRecords = (config, { space, did, headers, redactError, log }) => readSpaceRecords(cursor => {
+// The records a home writes itself from a Space's policy and member list. The old home's are in the copy, but this home
+// takes them from nobody: it writes its own when the policy asks for it. A restore neither writes nor compares them.
+const PUBLISHED_COLLECTIONS = ['com.atproto.space.policy', 'com.atproto.memberspace.member']
+const withoutPublished = records => records.filter(record => !PUBLISHED_COLLECTIONS.includes(record.collection))
+
+// Every record this home holds in one of the member's Spaces, except those it writes itself.
+const heldRecords = async (config, { space, did, headers, redactError, log }) => withoutPublished(await readSpaceRecords(cursor => {
   const query = new URLSearchParams({ space, repo: did, limit: '100', ...(cursor ? { cursor } : {}) })
   return homeFetch(`${xrpc(config.pds, 'com.atproto.space.listRecords')}?${query}`, { headers, redactError, log })
-}, MAX_CHAT_RECORDS, { maxPages: MAX_CHAT_PAGES, maxBytes: MAX_CHAT_BYTES })
+}, MAX_CHAT_RECORDS, { maxPages: MAX_CHAT_PAGES, maxBytes: MAX_CHAT_BYTES }))
 const keyOf = record => `${record.collection}/${record.rkey}`
 const same = (a, b) => contentDigest([a]) === contentDigest([b])
 
@@ -519,10 +642,11 @@ export async function restoreChats(ctx, { did, auth, dir, log, chatState = null,
       log(`Chat Space archive not imported, restoring the records one by one: ${String(error.message).slice(0, 120)}`)
     }
   }
+  const records = withoutPublished(copy.records)
   const held = new Map((await list()).map(r => [keyOf(r), r]))
   let written = 0
   let kept = 0
-  for (const record of copy.records) {
+  for (const record of records) {
     const there = held.get(keyOf(record))
     if (there && same(there, record)) continue
     if (there && merge) { kept += 1; continue }
@@ -538,7 +662,7 @@ export async function restoreChats(ctx, { did, auth, dir, log, chatState = null,
     }
     written += 1
   }
-  const expected = new Set(copy.records.map(keyOf))
+  const expected = new Set(records.map(keyOf))
   let removed = 0
   for (const [key, item] of held) {
     if (merge || expected.has(key)) continue
@@ -548,8 +672,8 @@ export async function restoreChats(ctx, { did, auth, dir, log, chatState = null,
   // Complete or visible failure: the new Space must hold exactly the copy, or with `merge` every record of the copy.
   let final = await list()
   if (merge) final = final.filter(record => expected.has(keyOf(record)))
-  if (final.length !== copy.records.length || (!merge && contentDigest(final) !== contentDigest(copy.records))) {
-    throw new Error(`The restored chat Space does not match the copy (${final.length} records, expected ${copy.records.length}); run the takeover again`)
+  if (final.length !== records.length || (!merge && contentDigest(final) !== contentDigest(records))) {
+    throw new Error(`The restored chat Space does not match the copy (${final.length} records, expected ${records.length}); run the takeover again`)
   }
   log(`Chat Space restored: ${final.length} records${merge ? `, ${kept} of them kept as the member changed them` : ''}`)
   // The age of what came back, so nobody calls an old copy fresh: `copyState` is `failed` when the last attempt to
@@ -558,7 +682,7 @@ export async function restoreChats(ctx, { did, auth, dir, log, chatState = null,
 }
 
 // `merge` as in restoreChats.
-async function restore(ctx, { did, auth, dir, records, manifest, allowedApps, merge = false, log }) {
+async function restore(ctx, { did, auth, dir, records, blobs, mediaError, allowedApps, merge = false, log }) {
   const { config } = ctx
   const out = { records: 0, blobs: 0 }
   const space = ownerSpace(did)
@@ -582,11 +706,17 @@ async function restore(ctx, { did, auth, dir, records, manifest, allowedApps, me
   }
   // Blobs go up right before the records that reference them: the alpha PDS collects a
   // blob that no record references.
-  for (const item of manifest.blobs) {
-    const { blob } = await homeFetch(xrpc(config.pds, 'com.atproto.repo.uploadBlob'), {
-      headers: { ...auth, 'content-type': item.mime }, body: fs.readFileSync(path.join(dir, 'blobs', item.cid)), timeout: 60000, log,
-    })
-    if (blob.ref.$link !== item.cid) throw new Error(`Blob ${item.cid} came back as ${blob.ref.$link}`)
+  for (const item of blobs) {
+    let answer
+    try {
+      answer = await homeFetch(xrpc(config.pds, 'com.atproto.repo.uploadBlob'), {
+        headers: { ...auth, 'content-type': item.mime }, body: fs.readFileSync(path.join(dir, 'blobs', item.cid)), timeout: 60000, log,
+      })
+    } catch (error) {
+      if (error.code === 'RateLimited') throw error
+      throw mediaError([item], () => `was not taken by this home (${error.message}); run again to try once more`)
+    }
+    if (answer.blob.ref.$link !== item.cid) throw mediaError([item], () => `came back from this home as ${answer.blob.ref.$link}`)
     out.blobs += 1
   }
   const first = ['com.opendatingprotocol.profile']

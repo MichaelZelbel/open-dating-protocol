@@ -120,3 +120,30 @@ test('the local file has no restart policy and no rate limit header (no mail, no
   assert.equal(db.restart, undefined)
   assert.equal(auth.environment.GOTRUE_RATE_LIMIT_HEADER, undefined)
 })
+
+test("the database and the pages get this app's own name, addresses and id", () => {
+  const { migrate, app, functions } = renderServices([])
+  assert.equal(migrate.environment.APP_ID, functions.environment.ODP_APP_ID)
+  assert.equal(migrate.environment.APP_NAME, app.environment.APP_NAME)
+  assert.equal(migrate.environment.APP_SITE_URL, functions.environment.ODP_APP_ORIGIN)
+  assert.equal(app.environment.ODP_APP_ORIGIN, functions.environment.ODP_APP_ORIGIN)
+  // A link a member opens never holds an address inside Docker.
+  assert.equal(functions.environment.ODP_PUBLIC_API_URL, app.environment.APP_SUPABASE_URL)
+  assert.equal(migrate.environment.APP_MAIL_OUTBOX, undefined, 'without a mail server nothing is kept for sending')
+})
+
+test("production: the app's own mails go out through the mail account of the sign-up mails, and reports always have an address", () => {
+  const mailbox = { CS_SMTP_HOST: 'smtp.example.org', CS_SMTP_PORT: '465', CS_SMTP_USER: 'u', CS_SMTP_PASS: 'p', CS_SMTP_FROM: 'hello@example.org' }
+  const before = renderServices(['-f', 'compose.production.yaml'], mailbox)
+  assert.equal(before.migrate.environment.APP_MAIL_OUTBOX, 'true')
+  assert.equal(before.migrate.environment.APP_SUPPORT_EMAIL, 'hello@example.org', 'an instance from before the setting existed')
+  const { migrate, mail, auth, app } = renderServices(['-f', 'compose.production.yaml'], { ...mailbox, CS_SUPPORT_EMAIL: 'help@example.org' })
+  assert.equal(migrate.environment.APP_SUPPORT_EMAIL, 'help@example.org')
+  assert.equal(app.environment.APP_SUPPORT_EMAIL, 'help@example.org')
+  assert.equal(mail.image, migrate.image)
+  for (const [ours, theirs] of [['HOST', 'HOST'], ['PORT', 'PORT'], ['USER', 'USER'], ['PASS', 'PASS'], ['FROM', 'ADMIN_EMAIL']]) {
+    assert.equal(mail.environment[`SMTP_${ours}`], auth.environment[`GOTRUE_SMTP_${theirs}`], ours)
+  }
+  assert.deepEqual(Object.keys(mail.networks).sort(), ['internal', 'warm'])
+  assert.equal(mail.ports, undefined)
+})

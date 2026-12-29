@@ -55,7 +55,8 @@ git checkout and delete them once the account is verified on the new home. The s
 ## The order
 
 1. Ask the member not to use the account until the move is done.
-2. `plan`, then `run`. If a step stops, read why, and run the same command again: it goes on where it stopped.
+2. `plan`, then `run`. If a step stops, read why, and run the same command again: it goes on where it stopped. That also
+   works when the old home dies after the identity has moved: the rest needs only the export.
 3. Let the member's app sign in at the new home, save the intimate tags again and set up the backup home again.
 4. `node migrate.mjs verify ...` and read its result.
 5. `node migrate.mjs deactivate-source ...` with the same `--did`, `--source`, `--dest` and `--export-dir`. It repeats the
@@ -67,7 +68,7 @@ git checkout and delete them once the account is verified on the new home. The s
 Each step can also be run alone, and a step can be repeated after an interruption; progress is recorded in
 `<export-dir>/migration-state.json`.
 
-1. `export`: public repository, each Space's private data, policy, records and blobs, from the source. Everything that
+1. `export`: public repository, each Space's private data, policy, records and blobs, from the source. What
    would stop the import later stops here, before anything has moved: a missing `--allowed-app`, a damaged file, an
    alpha address inside a record, a Space that would stay behind.
 2. `create-account` (needs `--handle` and `--email`): the same-DID account on the destination, deactivated,
@@ -75,7 +76,9 @@ Each step can also be run alone, and a step can be repeated after an interruptio
 3. `switch-identity`: one PLC update signed with the recovery key. The destination's signing and
    key-agreement keys and the new handle replace the old ones; the recovery key stays first in the rotation list.
    Right before, the export is checked again and compared with the source: if anything was written, added, deleted or
-   shared differently there since the export, the step stops and asks for a new `export`.
+   shared differently there since the export, the step stops and asks for a new `export`. It also stops when a photo or
+   video is larger than the new home takes, and names the file: the operator there raises `PDS_BLOB_UPLOAD_LIMIT`, or the
+   member replaces the file at the old home.
 4. `activate`.
 5. `import-spaces`: for each Space, create it with its policy, import its private records, then upload the
    blobs. **This is after activation on purpose**: a home refuses to create a Space on a deactivated account.
@@ -115,9 +118,13 @@ A SPACE is written as `profile`, `chats`, `TYPE/KEY` or its whole address `at:sp
   `--leave-space public` means what was written to the public repository after it was imported.
 - `--overwrite-destination SPACE` (repeat), or `public` for the public repository: import again and destroy what was
   written there since.
-- `--source-gone`: the source does not answer any more, for good. `switch-identity` then moves with the export as it
-  is. Without it the step stops, because nobody can tell whether the account was used after the export.
-- `--keep-rotation-key DIDKEY` (repeat): keep a rotation key in the identity, for example a backup home's.
+- `--source-gone`: the source is gone for good. It needs an export and the account that `create-account` made: `node migrate.mjs
+  switch-identity --source-gone ...` moves with the export as it is, and `run` does the rest. Without the option the step
+  stops, because nobody can tell whether the account was used after the export. "Gone" means no connection, no answer in
+  time, or a web server that answers in its place (502, 503, 504, or a page that is not JSON). A home that answers with an
+  error of its own is not gone, and the option does not hide that.
+- `--keep-rotation-key DIDKEY` (repeat): keep a rotation key that the identity has now, for example a backup home's. A key
+  it does not have is refused, so a typing mistake gives nobody power over the identity.
 - `--accept-state-loss`: move although the Space has a member list or other writers, which are lost.
 - `--source-alpha`: the source home still runs the Spaces alpha. The alpha writes a Space address with the
   word `space` after the authority; the tool then asks that home in its own form and reads every answer as a
