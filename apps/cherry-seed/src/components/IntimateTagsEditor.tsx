@@ -10,7 +10,22 @@ function errorText() {
   return `Could not reach ${appName()}. Try again.`;
 }
 
-export function IntimateTagsEditor({ onSaved }: { onSaved: () => void }) {
+const sameList = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((part) => b.includes(part));
+
+const sameSettings = (a: IntimateTagSettings, b: IntimateTagSettings) =>
+  a.show === b.show &&
+  a.visibility === b.visibility &&
+  sameList(a.tags, b.tags) &&
+  sameList(a.appIds, b.appIds);
+
+type Props = {
+  onSaved: () => void;
+  /** whether a choice here is waiting for its own save button */
+  onUnsaved?: ((unsaved: boolean) => void) | undefined;
+};
+
+export function IntimateTagsEditor({ onSaved, onUnsaved }: Props) {
   const [opened, setOpened] = useState(false);
   return (
     <details
@@ -21,13 +36,13 @@ export function IntimateTagsEditor({ onSaved }: { onSaved: () => void }) {
     >
       <summary>Your intimate tags (optional)</summary>
       <div className="pl-details-body">
-        {opened ? <IntimateSettings onSaved={onSaved} /> : null}
+        {opened ? <IntimateSettings onSaved={onSaved} onUnsaved={onUnsaved} /> : null}
       </div>
     </details>
   );
 }
 
-function IntimateSettings({ onSaved }: { onSaved: () => void }) {
+function IntimateSettings({ onSaved, onUnsaved }: Props) {
   const [settings, setSettings] = useState<IntimateTagSettings | null>(null);
   const [original, setOriginal] = useState<IntimateTagSettings | null>(null);
   const [apps, setApps] = useState<ConnectedApp[]>([]);
@@ -59,6 +74,12 @@ function IntimateSettings({ onSaved }: { onSaved: () => void }) {
     };
   }, [attempt]);
 
+  const changed = Boolean(settings && original && !sameSettings(original, settings));
+  useEffect(() => {
+    onUnsaved?.(changed);
+    return () => onUnsaved?.(false);
+  }, [changed, onUnsaved]);
+
   if (!settings) {
     return failure ? (
       <div className="pl-interest-choices">
@@ -88,7 +109,6 @@ function IntimateSettings({ onSaved }: { onSaved: () => void }) {
     setFailure("");
     setSettings({ ...settings, ...partial });
   };
-  const changed = original !== settings;
   const note = changed ? "Save here to keep your intimate changes." : "";
   const needsApp = settings.visibility === "matches" && settings.appIds.length === 0;
   const save = async () => {
@@ -123,9 +143,9 @@ function IntimateSettings({ onSaved }: { onSaved: () => void }) {
     <fieldset className="pl-fieldset pl-intimate-content" disabled={busy}>
       <legend className="pl-sr">Intimate settings</legend>
       <p className="pl-lede-sm">
-        These optional tags live in a private Space you own. They start hidden. You can choose who
-        sees them and where. To see someone else's tags, turn on viewing and share at least one tag
-        yourself.
+        These optional tags are kept privately in your own account. They start hidden. You can
+        choose who sees them and where. To see someone else's tags, turn on viewing and share at
+        least one tag yourself.
       </p>
       <div className="pl-intimate-access">
         <label className="pl-check">
@@ -186,6 +206,7 @@ function IntimateSettings({ onSaved }: { onSaved: () => void }) {
       <div className="pl-interest-choices">
         <button
           type="button"
+          id="save-intimate"
           className="pl-btn pl-btn-ghost"
           disabled={busy || !changed || needsApp}
           onClick={() => void save()}

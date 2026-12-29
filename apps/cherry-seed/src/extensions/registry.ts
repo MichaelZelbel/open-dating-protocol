@@ -13,6 +13,8 @@ import type {
   NoProfileProps,
   SignInMode,
   SignInNotes,
+  ProfileGateProps,
+  StoredEntry,
 } from "./types";
 
 const found = import.meta.glob<Extension>("../closed/**/*.extension.{ts,tsx}", {
@@ -57,6 +59,13 @@ export const accountSections = (): ComponentType[] =>
 
 export const everywhere = (): ComponentType[] => extensions.flatMap((e) => e.everywhere ?? []);
 
+/** The rows of the cookie policy: the app's own, and what the parts of this build keep in the browser. */
+export const storedEntries = (own: StoredEntry[]): StoredEntry[] => [
+  ...new Map(
+    [...own, ...extensions.flatMap((e) => e.stored ?? [])].map((r) => [r.name, r]),
+  ).values(),
+];
+
 /** What the parts add to the user data of a new account (see Extension.signUpData). Never throws. */
 export function signUpData(): Record<string, string> {
   const data: Record<string, string> = {};
@@ -72,6 +81,11 @@ export function signUpData(): Record<string, string> {
 
 export const signInButtons = (): ComponentType<{ next: string }>[] =>
   extensions.flatMap((e) => e.signInButtons ?? []);
+
+export const connectChoices = (): ComponentType<{
+  go: (to: { known: string }) => void;
+  busy: boolean;
+}>[] => extensions.flatMap((e) => e.connectChoices ?? []);
 
 /** The first part's words beside the sign-in form, or null when no part has any (the page's own). */
 export function signInNotes(
@@ -113,7 +127,7 @@ export async function runAfterSaveForKey(client: SupabaseClient, key: string): P
   await Promise.all(extensions.map((e) => e.afterSaveForKey?.(client, key)));
 }
 
-export const profileGates = (): ComponentType<{ children: ReactNode }>[] =>
+export const profileGates = (): ComponentType<ProfileGateProps>[] =>
   extensions.flatMap((e) => (e.profileGate ? [e.profileGate] : []));
 
 export const extensionTools = (): AssistantTool[] =>

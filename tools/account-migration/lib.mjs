@@ -185,14 +185,16 @@ async function request(url, { method, body, headers, token, raw, timeout = 30000
   if (response.status === 429) throw new HttpError(429, limitReached(new URL(url), response.headers))
   if (!response.ok) {
     const text = bytes.toString('utf8')
-    let parsed
-    try { parsed = JSON.parse(text) } catch { parsed = { message: text.slice(0, 300) } }
-    throw new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status} ${parsed.error ?? ''} ${parsed.message ?? ''}`.trim(), parsed)
+    const parsed = parseJson(text)
+    throw new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status} ${parsed?.error ?? ''} ${parsed ? parsed.message ?? '' : text.slice(0, 300)}`.trim(), parsed)
   }
   if (raw) return { bytes, headers: response.headers }
   const text = bytes.toString('utf8')
-  return text ? JSON.parse(text) : undefined
+  const parsed = parseJson(text)
+  if (text && parsed === undefined) throw new HttpError(response.status, `${new URL(url).pathname}: HTTP ${response.status}, but the answer is not JSON`)
+  return parsed
 }
+const parseJson = text => { try { return JSON.parse(text) } catch { return undefined } }
 
 function limitReached(url, headers) {
   const seconds = Number(headers.get('retry-after'))
@@ -232,7 +234,16 @@ const bypassHeaders = config => config.destBypassKey ? { 'x-ratelimit-bypass': c
 const atDestination = config => signIn(config.dest, config.did, need(config.destPassword, 'ODP_MIGRATE_DEST_PASSWORD'), config.did, bypassHeaders(config))
 
 /** Whether a home says no. A home that fails or is over its limit has said nothing. */
-const refused = error => error instanceof HttpError && error.status < 500 && error.status !== 429
+const refused = error => error instanceof HttpError && error.status >= 400 && error.status < 500 && error.status !== 429
+/**
+ * Whether nobody is there: no connection, no answer in time (this is how fetch reports the two), or only something in
+ * front of the home answers, a web server that does not reach it or that sends a page where a home sends JSON. An
+ * answer with the name of an error is the home's own (every XRPC error has one), whatever its status: it is there.
+ */
+const noAnswer = error => error.message === 'fetch failed' || error.name === 'TimeoutError'
+  || (error instanceof HttpError && error.status !== 429 && typeof error.body?.error !== 'string'
+    && (error.body === undefined || [502, 503, 504].includes(error.status)))
+const silence = (config, error) => `The old home does not answer (${config.source}: ${error instanceof HttpError ? `HTTP ${error.status}${error.body === undefined ? ' without an answer of a home' : ''}` : error.message})`
 
 // ---- configuration ------------------------------------------------------------------
 
@@ -591,6 +602,12 @@ function plannedPolicy(config, manifest, space) {
 
 /** 1. Read everything from the source home while the account is still active there. */
 export async function exportAccount(config) {
+  try { await readSource(config) } catch (error) {
+    if (!noAnswer(error)) throw error
+    throw new Error(`${silence(config, error)}. Nothing was changed, and an earlier export stays as it is. Run the same command again when that home is back. If it is gone for good, an account that create-account has already made at the new home can still move with the earlier export: run switch-identity --source-gone, then run.`)
+  }
+}
+async function readSource(config) {
   const { log } = config
   loadState(config) // stops here already when the folder belongs to another move
   settleExport(config)
@@ -726,6 +743,18 @@ function publicImported(config, manifest) {
   return Boolean(imported) && (imported.rev === undefined || imported.rev === manifest.repoRev || [...config.leave, ...manifest.left].includes('public'))
 }
 
+const inWords = bytes => bytes < 1e6 ? `${bytes} bytes` : `${(bytes / 1e6).toFixed(1)} MB (${bytes} bytes)`
+const raiseLimit = bytes => `The operator of the new home can raise that limit (PDS_BLOB_UPLOAD_LIMIT, at least ${bytes}, then restart the home); then run the same command again, and it goes on where it stopped.`
+/** The import sends the files after the identity has moved, so what the new home will not take has to be known before. */
+async function refuseTooLargeFiles(config, manifest, dest) {
+  const { blobUploadLimit: limit } = await dest.get('com.atproto.server.describeServer')
+  if (!limit) return
+  const large = manifest.spaces.filter(item => !config.leave.includes(item.uri)).flatMap(item =>
+    readJson(path.join(exportedSpaceDir(config, item), 'blobs.json')).filter(blob => blob.size > limit).map(blob => ({ ...blob, space: shortName(item.uri, config.did) })))
+  if (!large.length) return
+  throw new Error(`The new home takes files of at most ${inWords(limit)}, and ${large.length} file(s) of the account are larger: ${large.map(({ cid, mime, size, space }) => `${cid} (${mime}, ${inWords(size)}, in ${space})`).join(', ')}. The identity was not moved. ${raiseLimit(Math.max(...large.map(({ size }) => size)))} Or replace the file at the old home with the app, then run export, create-account and switch-identity again.`)
+}
+
 /** The files the public repository uses are not in its archive. The new home says which it lacks. */
 async function movePublicFiles(config, source, dest) {
   let moved = 0
@@ -740,7 +769,10 @@ async function movePublicFiles(config, source, dest) {
   if (moved) config.log(`moved ${moved} public file(s)`)
 }
 async function uploadBlob(dest, bytes, mime, cid) {
-  const uploaded = await dest.send('com.atproto.repo.uploadBlob', bytes, mime)
+  const uploaded = await dest.send('com.atproto.repo.uploadBlob', bytes, mime).catch(error => {
+    if (error.status !== 413) throw error
+    throw new Error(`The new home does not take the file ${cid}: its ${inWords(bytes.length)} are more than it allows for one file. ${raiseLimit(bytes.length)} If the identity has moved already, switch-back takes it to the old home again.`)
+  })
   if (uploaded.blob?.ref?.$link !== cid) throw new Error(`Blob ${cid} came back with a different identifier`)
 }
 
@@ -773,6 +805,9 @@ export async function switchIdentity(config) {
         throw new Error(`The destination recommends no usable handle (${JSON.stringify(names)}); fix the handle on the destination first`)
       }
       const keptKeys = config.keepRotationKeys ?? []
+      // Kept, not added: a mistyped key, or one that was taken off the identity, must not get power over it.
+      const unknownKeys = keptKeys.filter(key => !data.rotationKeys.includes(key))
+      if (unknownKeys.length) throw new Error(`--keep-rotation-key names ${unknownKeys.join(', ')}, which is not a rotation key of this identity, so it cannot be kept. The identity was not moved. Its keys now: ${data.rotationKeys.join(', ')}. Correct the option or leave it out, then run the same command again.`)
       const droppedKeys = data.rotationKeys.filter(key => key !== recoveryDid && !recommended.rotationKeys.includes(key) && !keptKeys.includes(key))
       if (droppedKeys.length) log(`replacing: rotation key(s) ${droppedKeys.join(', ')} are not carried over (the old home's key must go; keep another party's key such as a standby home's with --keep-rotation-key)`)
       const droppedNames = (data.alsoKnownAs ?? []).filter(name => !names.includes(name))
@@ -838,14 +873,14 @@ async function checkBeforeSwitch(config, dest) {
   checkExport(config, manifest)
   if (!publicImported(config, manifest)) throw new Error('The public repository of this export is not on the new home yet; run create-account first')
   await refuseEarlierTime(config, dest)
+  await refuseTooLargeFiles(config, manifest, dest)
   let changes
   try {
     changes = await sourceChanges(config, manifest, await atSource(config))
   } catch (error) {
-    // How fetch reports an address that does not answer, and one that answers too late.
-    if (error.message !== 'fetch failed' && error.name !== 'TimeoutError') throw error
-    if (!config.sourceGone) throw new Error(`The old home does not answer (${config.source}), so nobody can tell whether the account was used after the export. The identity was not moved. If that home is gone for good, pass --source-gone to move with the export as it is.`)
-    config.log('WARNING: the old home does not answer; moving with the export as it is')
+    if (!noAnswer(error)) throw error
+    if (!config.sourceGone) throw new Error(`${silence(config, error)}, so nobody can tell whether the account was used after the export. The identity was not moved. If that home is only down for a while, run the same command again later. If it is gone for good, run switch-identity --source-gone to move with the export as it is, then run.`)
+    config.log(`WARNING: ${silence(config, error)}; moving with the export as it is`)
     return
   }
   if (changes.length) throw new Error(`The account was used at the old home after the export (${changes.join('; ')}). The identity was not moved. Run export again, then create-account and switch-identity.`)
@@ -1106,9 +1141,25 @@ export const STEP_FUNCTIONS = {
   'import-spaces': importSpaces,
 }
 
+/**
+ * The steps of `run`. While the old home is there it is always read again, because the account may have been used at it.
+ * Once the identity has moved, the rest needs only the export, so a home that is gone by then stops nothing.
+ */
+async function stepsToRun(config) {
+  const steps = STEPS.slice(0, -1)
+  const exported = (() => { try { return publicImported(config, readManifest(config)) } catch { return false } })()
+  if (!exported || new URL(pdsEndpoint(await plcDocument(config.plcUrl, config.did))).origin !== config.dest) return steps
+  try { await atSource(config) } catch (error) {
+    if (!noAnswer(error)) throw error
+    config.log(`${silence(config, error)}. The identity has moved already and the export is complete, so this goes on with activate`)
+    return steps.slice(steps.indexOf('activate'))
+  }
+  return steps
+}
+
 /** Runs every step in order and stops at the first problem. It never deactivates the source. */
 export async function runAll(config) {
-  for (const name of STEPS.slice(0, -1)) {
+  for (const name of await stepsToRun(config)) {
     config.log(`== ${name}`)
     await STEP_FUNCTIONS[name](config)
   }

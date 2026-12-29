@@ -58,7 +58,7 @@ function sheet(lab, pairs) {
   const [a, b, c, d] = pairs
   const signIn = who => `
     <ol class="steps">
-      <li>Im Fenster von ${esc(who)} (ein Cookie-Hinweis unten: klicke <b>Just the essentials</b>): klicke oben auf <b>Sign in</b> und dann auf <b>I already have a dating profile from another app</b>. Schreibe die Adresse <code>${esc(d.people[0].email)}</code> und klicke <b>Email me a code</b>.</li>
+      <li>Im Fenster von ${esc(who)} (ein Cookie-Hinweis unten: klicke <b>OK</b>): klicke oben auf <b>Sign in</b> und dann auf <b>I already have a dating profile from another app</b>. Schreibe die Adresse <code>${esc(d.people[0].email)}</code> und klicke <b>Email me a code</b>.</li>
       <li>Im Tab <b>Mail</b> (mit F5 neu laden) steht oben eine Zahl aus 6 Ziffern. Schreibe sie in das Feld <b>Code</b> und klicke <b>Sign in</b>. Dann fragt die App nach Vorname und Geburtstag: <b>${esc(who)}</b>, <b>14 3 1990</b>, Haken setzen, <b>Continue</b>.</li>
       <li>Klicke <b>Local home</b>. Auf der Seite „Lab home“ klicke <b>Sign in</b>, dann <b>Forgot?</b>, schreibe wieder die Adresse und klicke <b>Next</b>.</li>
       <li>Im Tab <b>Mail</b> steht ein Code wie <code>ABCDE-FGHIJ</code>. Schreibe ihn in <b>Reset code</b>, als neues Passwort <b>${PASSWORD}</b>, dann <b>Next</b> und <b>Okay</b>. Melde dich mit Adresse und Passwort an und klicke <b>Authorize</b>.</li>

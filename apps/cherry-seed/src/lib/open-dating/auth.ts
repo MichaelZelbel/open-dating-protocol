@@ -5,8 +5,8 @@ import { configuredSpaceUri, SPACE_TYPE } from "../space-address";
 import { SpaceReader } from "./reader";
 import { takeAccountReturn } from "./account-return";
 import { labClientMetadata } from "./client-metadata";
-import { forgetOwnAccount, myDatingAccount, noteOwnAccountOpen, ownAccountRefusal, rememberedOwnAccount, type DatingAccount } from "./own-account";
-import { db } from "@/lib/cherishly/client";
+import { accountShut, forgetOwnAccount, myDatingAccount, noteOwnAccountOpen, ownAccountRefusal, rememberedOwnAccount, type DatingAccount } from "./own-account";
+import { backendKey, backendUrl, db } from "@/lib/cherishly/client";
 import { BRAND } from "@/lib/brand-defaults";
 
 /** A separate local lab uses private PLC and fictional accounts. */
@@ -44,8 +44,12 @@ export function configuredHome(): string | null {
   try { return spaceConfig().pdsUrl; } catch { return null; }
 }
 
-/** `pdsUrl` is the address of the member's own home, as Cherishly's server reports it. */
-type ManagedSession = { did: string; accessJwt: string; spaceUri: string; pdsUrl: string; until: number };
+/**
+ * An account Cherishly's server keeps, open for a few minutes. The browser never gets its token, only a
+ * sealed `handle` with which the server makes a call for it (odp-managed/account-call.ts). `pdsUrl` is
+ * the address of the member's own home.
+ */
+type ManagedSession = { did: string; handle: string; spaceUri: string; pdsUrl: string; until: number };
 
 function homeOrigin(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -57,15 +61,6 @@ function homeOrigin(value: unknown): string | null {
 let managedCache: (ManagedSession & { userId: string }) | null = null;
 let managedFlight: { userId: string; promise: Promise<ManagedSession | DatingAccount | null> } | null = null;
 
-function jwtExpiry(token: string): number {
-  try {
-    const part = token.split(".")[1] ?? "";
-    const padded = part.replaceAll("-", "+").replaceAll("_", "/").padEnd(Math.ceil(part.length / 4) * 4, "=");
-    const value = JSON.parse(atob(padded)) as { exp?: number };
-    return typeof value.exp === "number" ? value.exp * 1000 : 0;
-  } catch { return 0; }
-}
-
 async function managedSession(): Promise<ManagedSession | DatingAccount | null> {
   const { data: userData, error: userError } = await db().auth.getUser();
   const userId = userData.user?.id;
@@ -75,23 +70,43 @@ async function managedSession(): Promise<ManagedSession | DatingAccount | null> 
   if (ownAccount) return ownAccount;
   if (managedFlight?.userId === userId) return managedFlight.promise;
   const promise = (async () => {
-    const { data, error } = await db().functions.invoke("odp-managed", { body: { operation: "owner-session" } });
+    const asked = Date.now();
+    const { data, error } = await db().functions.invoke("odp-managed", { body: { operation: "owner-session", handle: true } });
     const refusal = await ownAccountRefusal(userId, error);
     if (error) return refusal;
-    if (!data?.ok || typeof data.did !== "string" || typeof data.accessJwt !== "string" ||
-      data.spaceUri !== ownProfileSpaceUri(data.did)) return null;
-    // An older server answers without an address: that is the public home.
-    const pdsUrl = data.pdsUrl === undefined ? spaceConfig().pdsUrl : homeOrigin(data.pdsUrl);
-    if (!pdsUrl) return null;
-    const until = Math.min(jwtExpiry(data.accessJwt) - 60_000, Date.now() + 10 * 60_000);
-    const result = { did: data.did as string, accessJwt: data.accessJwt as string, spaceUri: data.spaceUri as string,
-      pdsUrl, until };
-    if (until > Date.now()) managedCache = { ...result, userId };
-    return result;
+    const pdsUrl = homeOrigin(data?.pdsUrl);
+    if (!data?.ok || typeof data.did !== "string" || typeof data.handle !== "string" ||
+      typeof data.expiresIn !== "number" || data.spaceUri !== ownProfileSpaceUri(data.did) || !pdsUrl) return null;
+    // a minute to spare, so that it does not run out on its way
+    managedCache = { did: data.did, handle: data.handle, spaceUri: data.spaceUri, pdsUrl,
+      until: asked + data.expiresIn * 1000 - 60_000, userId };
+    return managedCache;
   })();
   managedFlight = { userId, promise };
   try { return await promise; }
   finally { if (managedFlight?.promise === promise) managedFlight = null; }
+}
+
+/**
+ * Calls to an account the server keeps: the server makes each one, and answers as the home does. A new
+ * handle is asked for when the old one runs out, so saving a big gallery may take longer than one lasts.
+ */
+function managedRequest(did: string): SpaceTransport {
+  return async (path, init) => {
+    const open = managedCache?.did === did && managedCache.until > Date.now() ? managedCache : await managedSession();
+    const { data } = await db().auth.getSession();
+    if (!open || "state" in open || open.did !== did || !data.session)
+      throw new Error(accountShut("Your profile is unavailable right now. Try again."));
+    const headers = new Headers(init?.headers);
+    headers.set("authorization", `Bearer ${data.session.access_token}`);
+    headers.set("apikey", backendKey());
+    headers.set("x-account-handle", open.handle);
+    headers.set("x-account-call", path.replace(/^\/xrpc\//, ""));
+    const response = await fetch(`${backendUrl()}/functions/v1/odp-managed`, { ...init, method: "POST", headers });
+    // The account moved or changed hands: the next call asks the server anew.
+    if (response.status === 401) managedCache = null;
+    return response;
+  };
 }
 
 /**
@@ -132,6 +147,14 @@ async function labSession(): Promise<OAuthSession | undefined> {
   return restored?.session;
 }
 
+/** The listing in this account that the app's own database links to, or null. */
+async function linkedListing(did: string): Promise<string | null> {
+  if (LAB_ENABLED) return null;
+  const { data, error } = await db().rpc("my_odp_link");
+  if (error) throw error;
+  return data?.did === did && typeof data.listing_uri === "string" ? data.listing_uri : null;
+}
+
 /** A permission this browser holds for exactly this account, or null. */
 async function heldPermission(did: string): Promise<OAuthSession | null> {
   try { return await (await oauthClient()).restore(did); }
@@ -155,7 +178,7 @@ export type SpaceConnection = {
 
 export class OwnerSpaceRequired extends Error {
   constructor() {
-    super(`${appName()} could not open a Space you own. Your old profile is still in place. Try again later.`);
+    super(`${appName()} could not open your own dating account. Your old profile is still in place. Try again later.`);
   }
 }
 
@@ -182,12 +205,9 @@ export async function restoreSpace({ makeAccount = true } = {}): Promise<SpaceCo
       did = managed.did;
       spaceUri = managed.spaceUri;
       isManaged = true;
-      const token = managed.accessJwt;
       const base = managed.pdsUrl;
       home = async () => base;
-      fetchHandler = (path: string, init?: RequestInit) => fetch(`${base}${path}`, {
-        ...init, headers: { ...(init?.headers ?? {}), authorization: `Bearer ${token}` },
-      });
+      fetchHandler = managedRequest(did);
     }
   }
   if (!did || !fetchHandler) {
@@ -217,7 +237,10 @@ export async function restoreSpace({ makeAccount = true } = {}): Promise<SpaceCo
   const config = spaceUri ? { ...legacyConfig, spaceUri } : legacyConfig;
   return {
     did: owner,
-    space: new DatingSpace(config, request),
+    space: new DatingSpace(config, request, {
+      origin: settings().appOrigin,
+      linked: () => linkedListing(owner),
+    }),
     ownerSpace: Boolean(spaceUri),
     managed: isManaged,
     request,

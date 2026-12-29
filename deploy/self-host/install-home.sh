@@ -5,6 +5,10 @@ source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 self_host="$source_dir/deploy/self-host"
 # shellcheck source=deploy/self-host/read-secret-file.sh
 source "$self_host/read-secret-file.sh"
+# shellcheck source=deploy/self-host/pds-user.sh
+source "$self_host/pds-user.sh"
+# shellcheck source=deploy/self-host/service-packages.sh
+source "$self_host/service-packages.sh"
 default_settings=/root/odp-home.env
 default_partners=/root/odp-partners.json
 # Exists from the moment this installer generates the partner key until a run has told the operator about it.
@@ -223,8 +227,13 @@ ask_smtp() {
     # In the environment, not on the command line: every user of this server can list command lines.
     { read -r host; read -r port; read -r user; } < <(FAILED_SMTP_URL="$1" python3 - <<'PY'
 import os, urllib.parse
-parts = urllib.parse.urlparse(os.environ['FAILED_SMTP_URL'])
-print(parts.hostname or ''); print(parts.port or ''); print(urllib.parse.unquote(parts.username or ''))
+try:
+    parts = urllib.parse.urlparse(os.environ['FAILED_SMTP_URL'])
+    if '@' in parts.path + parts.query + parts.fragment: raise ValueError
+    found = parts.hostname or '', parts.port or '', urllib.parse.unquote(parts.username or '')
+except ValueError:  # an address that cannot be read has no parts to offer
+    found = '', '', ''
+print(*found, sep='\n')
 PY
 )
   fi
@@ -400,6 +409,26 @@ if [[ -z "${ODP_AUTHORITY_RECOVERY_DID:-}" && -f "$config/authority.env" ]]; the
 fi
 [[ ${#ODP_AUTHORITY_PASSWORD} -ge 32 && "$ODP_AUTHORITY_PASSWORD" != replace-with* ]] ||
   die 'The authority password must be at least 32 characters and not a placeholder.' 2
+# The home's names and port belong to it once it exists: its accounts, its apps and its proxy all carry them. A
+# different one is refused before this run has saved or changed anything; a saved one would stop every later run.
+# home_differs: prints what differs from the home on this server, and succeeds when something does.
+home_differs() {
+  local found
+  [[ -f "$config/pds.env" ]] || return 1
+  found="$(sed -n 's/^PDS_HOSTNAME=//p' "$config/pds.env")"
+  if [[ "$found" != "$ODP_PDS_HOST" ]]; then echo "its account server is $found, not $ODP_PDS_HOST (--pds-host)"; return 0; fi
+  found="$(sed -n 's/^PDS_LOCAL_PORT=//p' "$config/deploy.env")"
+  if [[ "$found" != "$ODP_PDS_PORT" ]]; then echo "its local PDS port is $found, not $ODP_PDS_PORT (--pds-port)"; return 0; fi
+  [[ -f "$config/admission.env" ]] || return 1
+  found="$(sed -n 's#^ODP_ACCOUNTS_ORIGIN=https://##p' "$config/admission.env")"
+  if [[ -n "$found" && "$found" != "$ODP_ACCOUNTS_HOST" ]]; then echo "its invite and admission service is $found, not $ODP_ACCOUNTS_HOST (--accounts-host)"; return 0; fi
+  return 1
+}
+if difference="$(home_differs)"; then
+  echo "This server already has a home, and $difference. That cannot be changed here. Nothing was changed. Run this again with the home's own value; if you did not give the other one, correct it in ${settings_file:-$default_settings}." >&2
+  exit 1
+fi
+pds_refuse_alpha_data "$data/pds"
 # The authority account belongs to the home once it exists. A different value is refused here, before this run has
 # saved or changed anything (a refusal later would leave pds.env and the saved answers already changed).
 if [[ -f "$config/authority.env" ]]; then
@@ -475,7 +504,7 @@ preflight() {
 # The one-app file this installer wrote itself: its address can be corrected by asking again.
 own_partner_file() { [[ "$ODP_PARTNERS_FILE" == "$default_partners" ]]; }
 check_outside_the_server() {
-  local dns_ok mail_ok partner_ok reply origin verify
+  local dns_ok mail_ok partner_ok reply origin verify pds_before accounts_before difference
   while :; do
     dns_ok=true mail_ok=true partner_ok=true
     preflight dns || dns_ok=false
@@ -491,10 +520,14 @@ check_outside_the_server() {
     if ! $dns_ok; then
       read -r -p "Account server name [$ODP_PDS_HOST] (Enter keeps it: add the DNS records first; type a name to change it): " reply
       if [[ "$reply" =~ $domain ]]; then
+        pds_before="$ODP_PDS_HOST" accounts_before="$ODP_ACCOUNTS_HOST"
         ODP_PDS_HOST="$reply"
         read -r -p "Invite and admission service name [$ODP_ACCOUNTS_HOST]: " reply
         [[ ! "$reply" =~ $domain ]] || ODP_ACCOUNTS_HOST="$reply"
-        save_settings
+        if difference="$(home_differs)"; then
+          echo "  This server already has a home, and $difference. The names stay as they were: correct their DNS records."
+          ODP_PDS_HOST="$pds_before" ODP_ACCOUNTS_HOST="$accounts_before"
+        else save_settings; fi
       fi
     fi
     if ! $mail_ok; then
@@ -631,8 +664,6 @@ done
 [[ "$(node -p 'process.versions.node.split(".")[0]')" -ge 24 ]] || { echo 'Node 24 or newer is required.' >&2; exit 1; }
 
 if [[ -f "$config/pds.env" ]]; then
-  [[ "$(sed -n 's/^PDS_HOSTNAME=//p' "$config/pds.env")" == "$ODP_PDS_HOST" ]] || { echo 'Existing PDS hostname differs.' >&2; exit 1; }
-  [[ "$(sed -n 's/^PDS_LOCAL_PORT=//p' "$config/deploy.env")" == "$ODP_PDS_PORT" ]] || { echo 'Existing PDS local port differs.' >&2; exit 1; }
   bash "$source_dir/deploy/self-host/install.sh" --resume
 else
   bash "$source_dir/deploy/self-host/install.sh" --hostname "$ODP_PDS_HOST" --contact "$ODP_CONTACT_EMAIL" --port "$ODP_PDS_PORT"
@@ -640,6 +671,9 @@ fi
 export ODP_PDS_HOST ODP_ACCOUNTS_HOST ODP_CONTACT_EMAIL ODP_EMAIL_FROM ODP_SMTP_URL
 export ODP_AUTHORITY_PASSWORD ODP_AUTHORITY_RECOVERY_DID ODP_AUTHORITY_EMAIL
 export ODP_HOME_APP_ID ODP_HOME_NAME
+# The nightly backup stops the PDS and reads the settings and the data under this lock. Without it, this run could
+# start the server in the middle of a copy.
+pds_take_lock
 python3 - "$config" <<'PY'
 import os,sys
 from pathlib import Path
@@ -691,8 +725,10 @@ fi
 for _ in {1..60}; do curl --silent --fail --max-time 2 "http://127.0.0.1:${ODP_PDS_PORT}/xrpc/_health" >/dev/null && break; sleep 1; done
 curl --silent --show-error --fail "http://127.0.0.1:${ODP_PDS_PORT}/xrpc/_health" >/dev/null
 bash "$source_dir/deploy/self-host/install-authority.sh"
+pds_release_lock
 
 install -d -m 0755 "$app"
+install_service_packages "$source_dir/deploy/authority-service" "$app"
 for file in package.json package-lock.json server.mjs apps-config.mjs authority-session.mjs membership-store.mjs profile-directory.mjs intimate-access.mjs register-client.mjs register-existing-client.mjs; do
   install -m 0644 "$source_dir/deploy/authority-service/$file" "$app/$file"
 done
@@ -702,9 +738,12 @@ install -m 0750 "$source_dir/deploy/authority-service/examples.mjs" "$app/exampl
 install -m 0644 "$source_dir/fixtures/demo-profiles.json" "$app/demo-profiles.json"
 install -m 0644 "$source_dir/fixtures/demo-clip.mp4" "$app/demo-clip.mp4"
 install -m 0755 "$source_dir/deploy/self-host/authority-health-generic.sh" "$app/health.sh"
-(cd "$app" && npm ci --omit=dev --ignore-scripts --silent)
 id odp-admission >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin odp-admission
+# The backup stops the account service while it copies this folder, so it must not be started or written meanwhile.
+pds_take_lock
 install -d -m 0700 -o odp-admission -g odp-admission "$data/admission"
+# After a restore the files carry the account number of the old server.
+chown -hR odp-admission:odp-admission "$data/admission"
 setfacl -m u:odp-admission:--x "$data"
 install -m 0600 -o odp-admission -g odp-admission "$ODP_PARTNERS_FILE" "$data/admission/partners.json"
 export ODP_ADMISSION_DATA="$data/admission" ODP_LOCAL_PORT="$ODP_PDS_PORT"
@@ -764,6 +803,7 @@ PY
     chmod 0600 "$token_file"
   fi
 done
+pds_release_lock
 
 caddy_bin="$(command -v caddy)"
 export ODP_CADDY_BIN="$caddy_bin" ODP_PDS_PORT

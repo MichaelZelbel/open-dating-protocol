@@ -4,9 +4,8 @@
 // like demo-07 but is on no allowlist row is an ordinary linked account and nothing more.
 import { BRAND, type Brand } from "../_shared/brand-defaults.ts";
 import { settingOrBrand } from "../_shared/settings.ts";
-
-/** The client URI Cherishly writes into the listings it creates for its own members. */
-export const CLIENT_URI = "https://cherishly.love";
+import { isOwnListing } from "../_shared/app-origin.ts";
+import { ownOrigin } from "../_shared/origins.ts";
 
 /** The client URI the operator writes into the sample listings (`ODP_SAMPLE_CREATOR`). */
 export const sampleCreator = (brand: Brand = BRAND): string =>
@@ -37,7 +36,7 @@ export function sampleSource(registered: string | null | undefined, linkDid: str
   return { sample: true, purge: false };
 }
 
-/** Which client URI the owner-held listing must declare before it may be shown. */
-export function expectedCreator(sample: boolean): string {
-  return sample ? sampleCreator() : CLIENT_URI;
+/** Whether the listing this app's database links to was signed by the app that has to have made it. */
+export function rightCreator(sample: boolean, createdBy: unknown): boolean {
+  return sample ? createdBy === sampleCreator() : isOwnListing(createdBy, ownOrigin(), true);
 }

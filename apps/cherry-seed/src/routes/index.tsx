@@ -14,6 +14,7 @@ import { FrontClosingSlots, FrontSlots } from "@/extensions/slots";
 import { Hero } from "@/components/Hero";
 import { Dashboard } from "@/components/Dashboard";
 import { useDemo } from "@/state/demo";
+import { StillLoading } from "@/components/StillLoading";
 
 const TITLE = `${appName()}: find your kind of together`;
 const DESCRIPTION =
@@ -63,8 +64,8 @@ function Index() {
         <FinalCall />
       </main>
       {!ready ? (
-        <div className="pl-page pl-auth-hint" aria-busy="true">
-          <p>Opening {appName()}&hellip;</p>
+        <div className="pl-page pl-auth-hint">
+          <StillLoading>Opening {appName()}&hellip;</StillLoading>
         </div>
       ) : null}
     </>

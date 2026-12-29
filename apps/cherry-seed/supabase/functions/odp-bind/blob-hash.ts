@@ -90,7 +90,6 @@ export async function verifiedBytes(
   size: number,
   cid: string,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const digest = rawSha256(cid);
   const reader = body.getReader();
   const bytes = new Uint8Array(size);
   let read = 0;
@@ -107,10 +106,34 @@ export async function verifiedBytes(
     await reader.cancel().catch(() => {});
     throw error;
   }
-  if (read !== size) throw new BlobMismatch("AT host sent less media than its record declares");
+  return verifyBlobBytes(bytes.subarray(0, read), size, cid);
+}
+
+/** Validates bytes already held in memory without copying them. */
+export function verifyBlobBytes(
+  bytes: Uint8Array<ArrayBuffer>,
+  size: number,
+  cid: string,
+): Uint8Array<ArrayBuffer> {
+  if (bytes.length < size)
+    throw new BlobMismatch("AT host sent less media than its record declares");
+  if (bytes.length > size)
+    throw new BlobMismatch("AT host sent more media than its record declares");
+  const digest = rawSha256(cid);
   if (digest && !same(new Uint8Array(createHash("sha256").update(bytes).digest()), digest))
     throw new BlobMismatch("AT host sent media that does not match its address");
   return bytes;
+}
+
+/** Serves bytes that have already passed the blob's size and CID check. */
+export function checkedBlobResponse(
+  bytes: Uint8Array<ArrayBuffer>,
+  headers: Record<string, string>,
+): Response {
+  return new Response(bytes, {
+    status: 200,
+    headers: { ...headers, "content-length": String(bytes.length) },
+  });
 }
 
 /**
@@ -125,10 +148,7 @@ export async function verifiedResponse(
 ): Promise<Response | null> {
   try {
     const bytes = await verifiedBytes(body, size, cid);
-    return new Response(bytes, {
-      status: 200,
-      headers: { ...headers, "content-length": String(bytes.length) },
-    });
+    return checkedBlobResponse(bytes, headers);
   } catch (error) {
     if (error instanceof BlobMismatch) return null;
     throw error;

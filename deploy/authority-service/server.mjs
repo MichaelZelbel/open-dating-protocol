@@ -10,7 +10,7 @@ import { createSpaceSigHeaders, isP256DidKey, parseSpaceToken, verifySpaceToken,
 import { appSettingsReader, feedTokenPolicy, notifyWebhooks, originPolicy } from './apps-config.mjs'
 import { membershipStore } from './membership-store.mjs'
 import { authoritySessions, isAuthRefusal } from './authority-session.mjs'
-import { ownerProfileSpace, profileAppRegistry, profileDirectory, ProfileDirectoryError, resolveProfileSharing } from './profile-directory.mjs'
+import { keepFeedNumbersRising, ownerProfileSpace, profileAppRegistry, profileDirectory, ProfileDirectoryError, resolveProfileSharing } from './profile-directory.mjs'
 import { checkIntimateAccess, intimateAccessMethod, intimateAccessReplayStore, intimateManager, intimateSpaceOwner, IntimateAccessError } from './intimate-access.mjs'
 
 const config = {
@@ -74,6 +74,7 @@ const claimIntimateProof=intimateAccessReplayStore(db)
 db.exec(`CREATE TABLE IF NOT EXISTS feed_clients (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS writer_state (did TEXT PRIMARY KEY, repo_rev TEXT, space_rev TEXT, active INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS writer_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, did TEXT NOT NULL, repo_rev TEXT, space_rev TEXT, removed INTEGER NOT NULL, changed_at INTEGER NOT NULL);`)
+keepFeedNumbersRising(db,['writer_events','owner_profile_events'])
 const issueCount = db.prepare('SELECT COUNT(*) AS n FROM issuances WHERE sub=? AND issued_at>?')
 const insertIssue = db.prepare('INSERT INTO issuances (sub, issued_at) VALUES (?, ?)')
 const deleteIssue = db.prepare('DELETE FROM issuances WHERE rowid=?')
@@ -486,7 +487,9 @@ function profileDirectoryPage(request,url) {
   return {clientId,events,cursor:events.at(-1)?.seq||after}
 }
 async function intimateRpc(name,params) {
-  const adapter=currentPartners().cherishly
+  // Matches are known to one app only: the home's own (Cherishly on the homes that name no other).
+  const {partners,defaultAppId}=currentAppSettings()
+  const adapter=defaultAppId===null?undefined:partners[defaultAppId]
   if(adapter?.type!=='supabase-adult')
     throw new ApiError(503,'Private profile sharing is unavailable')
   return jsonRequest(`${adapter.url}/rest/v1/rpc/${name}`,{

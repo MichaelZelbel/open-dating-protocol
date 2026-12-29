@@ -253,6 +253,9 @@ export function WhoIsHere() {
             </li>
           ))}
         </ul>
+        <p className="pl-faces-more">
+          <Link to="/browse">Browse fictional sample profiles</Link>
+        </p>
       </div>
     </section>
   );

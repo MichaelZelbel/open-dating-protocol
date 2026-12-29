@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
-import { api, browse, eventually, householdAbout, link, ownerSession, signUp, syncHomes } from './app-client.mjs'
+import { browse, eventually, householdAbout, link, ownerSession, saveProfile, shareProfile, signUp, syncHomes } from './app-client.mjs'
 import { forward } from './two-homes-proxy.mjs'
 import { partnerEntry, readInstance, renderEnv } from '../deploy/cherry-seed/lib.mjs'
 
@@ -27,7 +27,6 @@ const {
 const PROFILE = 'com.opendatingprotocol.profile'
 const LISTING = 'com.opendatingprotocol.listing'
 const SPACE = 'com.opendatingprotocol.datingSpace'
-const LISTING_KEY = '3lnkwkpgsaa2x'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l3sAAAAASUVORK5CYII=', 'base64')
 // Three Cherry Seed instances, each with its own backend, made by demo/run.sh. Their keys and tokens are read
 // from the instances' env files; the apps' own servers sign with these same keys, so every read below is the
@@ -227,68 +226,26 @@ async function startAuthority(home) {
   }
 }
 
-async function admissionRequest(owner, route, body) {
-  return (await json(`${owner.home.accounts}${route}`, {
-    token: owner.token, headers: { 'x-odp-client': owner.app.id }, body,
-  })).data
-}
-async function delegation(owner) {
-  return (await rpc(owner.home, 'com.atproto.space.getDelegationToken', {
-    token: owner.session.accessJwt,
-  }, { space: owner.home.admission })).token
-}
-async function publishDirectory(owner, allowed) {
-  await admissionRequest(owner, '/v1/profile-directory', {
-    mode: 'selected',
-    appIds: allowed.filter(app => app !== owner.app).map(app => app.id),
-    delegationToken: await delegation(owner),
-  })
-}
-const policy = (home, allowed) => ({
-  $type: 'com.atproto.memberspace.policy',
-  publicRead: true,
-  publicWrite: false,
-  allowedApps: allowed.map(app => byHomeApp(home, app)),
-})
 const recordKey = (owner, collection, key) => ({
   space: owner.space, repo: owner.session.did, collection, rkey: key,
 })
-async function writeRecord(owner, session, collection, key, record) {
-  return rpc(owner.home, 'com.atproto.space.putRecord', { token: session.accessJwt, body: {
-    ...recordKey(owner, collection, key), validate: false, record,
-  } })
-}
-// The member signs up with their own app, which opens their account and profile Space on the app's home. The
-// profile and listing are then written with that account's session and shared with every app at the home.
+// The member signs up with their own app, which opens their account and profile Space on the app's home and saves the
+// profile and listing there. The member then fills both in and shares them with every app at the home.
 async function createOwner(owner) {
   owner.token = await signUp(owner.app, owner)
-  owner.session = await ownerSession(owner.app, owner.token)
-  owner.space = owner.session.spaceUri
-  assert.equal(owner.session.pdsUrl, owner.home.pds)
-  assert.equal(owner.space, `at:space/${owner.session.did}/${SPACE}/profile`)
-  const response = await fetch(xrpc(owner.home.pds, 'com.atproto.repo.uploadBlob'), {
-    method: 'POST', headers: {
-      authorization: `Bearer ${owner.session.accessJwt}`, 'content-type': 'image/png',
-    }, body: png, signal: AbortSignal.timeout(10_000),
-  })
-  assert(response.ok, 'Fictional photo upload failed')
-  const { blob } = await response.json()
+  const { session, profile, listing, listingKey, write } = await saveProfile(owner.app, owner.token, owner.headline)
+  Object.assign(owner, { session, space: session.spaceUri, listingKey, write })
+  assert.equal(session.pdsUrl, owner.home.pds)
+  assert.equal(owner.space, `at:space/${session.did}/${SPACE}/profile`)
+  const upload = await session.xrpc('com.atproto.repo.uploadBlob', { body: png, type: 'image/png' })
+  assert(upload.ok, 'Fictional photo upload failed')
   owner.profile = {
-    $type: PROFILE, kind: 'single', displayName: owner.label, example: true, about: owner.about,
-    people: [{ name: owner.name, memberKey: owner.handle, age: 30, genders: [{ value: 'Woman' }] }],
-    images: [{ image: blob, kind: 'photo', alt: 'Fictional demo image' }],
+    ...profile, displayName: owner.label, example: true, about: owner.about,
+    images: [{ image: upload.body.blob, kind: 'photo', alt: 'Fictional demo image' }],
   }
-  owner.listing = {
-    $type: LISTING, profile: `${owner.space}/${owner.session.did}/${PROFILE}/self`,
-    headline: owner.headline, status: 'on', timing: { kind: 'open' }, example: true,
-    meet: [{ value: 'Woman' }, { value: 'Man' }], openTo: owner.openTo.map(value => ({ value })), where: [{ value: 'vrchat' }],
-  }
-  await writeRecord(owner, owner.session, PROFILE, 'self', owner.profile)
-  await writeRecord(owner, owner.session, LISTING, LISTING_KEY, owner.listing)
-  await rpc(owner.home, 'com.atproto.space.updateSpace', { token: owner.session.accessJwt, body: {
-    space: owner.space, policy: policy(owner.home, apps),
-  } })
-  await publishDirectory(owner, apps)
+  await write(owner.profile)
+  await write({ ...listing, example: true })
+  await shareProfile(owner.app, owner.token, apps.filter(app => app !== owner.app))
   owner.app.signups.set(owner.space, { did: owner.session.did, spaceUri: owner.space, home: owner.home })
 }
 
@@ -337,7 +294,7 @@ async function readRecord(entry, grant, collection, rkey) {
 }
 async function readProfile(app, entry, grant) {
   const profile = await readRecord(entry, grant, PROFILE, 'self')
-  const listing = await readRecord(entry, grant, LISTING, LISTING_KEY)
+  const listing = await readRecord(entry, grant, LISTING, owners.find(owner => owner.space === entry.spaceUri).listingKey)
   assert.equal(profile.$type, PROFILE)
   assert.equal(profile.example, true)
   assert.equal(listing.$type, LISTING)
@@ -470,10 +427,10 @@ try {
   await assert.rejects(() => rpc(river.home, 'com.atproto.space.putRecord', {
     headers: writeHeaders, body: { ...recordKey(river, PROFILE, 'self'), validate: false, record: edit },
   }), /HTTP (400|401|403)/, 'A read credential must not authorize a write')
-  const separateSession = await ownerSession(river.app, river.token, 'session')
+  const separateSession = await ownerSession(river.app, river.token)
   assert.equal(separateSession.did, river.session.did)
-  assert.notEqual(separateSession.accessJwt, river.session.accessJwt)
-  await writeRecord(river, separateSession, PROFILE, 'self', edit)
+  assert.notEqual(separateSession.handle, river.session.handle)
+  await river.write(edit, separateSession)
   for (const app of apps) {
     const entry = entries.get(app.id).get(river.space)
     await readProfile(app, entry, await readGrant(app, entry))
@@ -487,10 +444,7 @@ try {
 
   const removedApp = apps[2]
   const removedEntry = entries.get(removedApp.id).get(river.space)
-  await rpc(river.home, 'com.atproto.space.updateSpace', { token: separateSession.accessJwt, body: {
-    space: river.space, policy: policy(river.home, apps.filter(app => app !== removedApp)),
-  } })
-  await publishDirectory(river, apps.filter(app => app !== removedApp))
+  await shareProfile(river.app, river.token, apps.filter(app => app !== river.app && app !== removedApp))
   const away = await directory(river.home, removedApp, cursors.get(`${river.home.id}:${removedApp.id}`))
   assert(away.events.some(item => item.removed && item.profileId === removedEntry.profileId &&
     !item.did && !item.spaceUri), 'Directory must remove the revoked profile link')

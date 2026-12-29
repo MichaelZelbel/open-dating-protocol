@@ -1,5 +1,5 @@
 import { assertEquals, assertThrows } from "jsr:@std/assert@1";
-import { CLIENT_URI, sampleCreator, expectedCreator, sampleDid, sampleSource } from "./samples.ts";
+import { sampleCreator, rightCreator, sampleDid, sampleSource } from "./samples.ts";
 
 Deno.test("the ten sample identities are demo-01 to demo-10 and nothing else", () => {
   assertEquals(sampleDid(1), "did:web:demo-01.pds.opendatingprotocol.com");
@@ -13,10 +13,12 @@ Deno.test("only the allowlist makes a profile a sample, never the shape of its D
   const looksLikeOne = "did:web:demo-07.pds.opendatingprotocol.com";
   // Not on the allowlist: an ordinary linked account, read with Cherishly's own client URI.
   assertEquals(sampleSource(null, looksLikeOne), { sample: false, purge: false });
-  assertEquals(expectedCreator(false), CLIENT_URI);
+  assertEquals(rightCreator(false, "https://cherishly.love"), true);
+  assertEquals(rightCreator(false, "https://opendatingprotocol.com"), false);
   // On the allowlist, reading its own record: a sample, and its listing must name the operator.
   assertEquals(sampleSource(looksLikeOne, looksLikeOne), { sample: true, purge: false });
-  assertEquals(expectedCreator(true), "https://opendatingprotocol.com");
+  assertEquals(rightCreator(true, "https://opendatingprotocol.com"), true);
+  assertEquals(rightCreator(true, "https://cherishly.love"), false);
 });
 
 Deno.test("a sample whose link points at another identity is purged, not projected", () => {
@@ -39,7 +41,8 @@ Deno.test("sample identities follow their settings and name the setting when it 
   set("ODP_SAMPLE_CREATOR", "https://city-walks.example");
   try {
     assertEquals(sampleDid(3), "did:web:sample-03.pds.example.com");
-    assertEquals(expectedCreator(true), "https://city-walks.example");
+    assertEquals(rightCreator(true, "https://city-walks.example"), true);
+    assertEquals(rightCreator(true, "https://opendatingprotocol.com"), false);
     set("ODP_SAMPLE_DID_TEMPLATE", "did:web:fixed.example.com");
     assertThrows(() => sampleDid(3), Error, "ODP_SAMPLE_DID_TEMPLATE");
   } finally { set("ODP_SAMPLE_DID_TEMPLATE", undefined); set("ODP_SAMPLE_CREATOR", undefined); }

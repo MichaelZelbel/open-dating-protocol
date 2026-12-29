@@ -1,6 +1,6 @@
-import { didPattern } from './common.mjs'
+import { cidDigestHex, didPattern } from './common.mjs'
 import { loadConfig } from './config.mjs'
-import { abortTakeover, takeover, takeoverPlan } from './takeover.mjs'
+import { abortTakeover, removeMember, takeover, takeoverPlan } from './takeover.mjs'
 import { chatsWaiting, openStore } from './store.mjs'
 
 // Operator command. Run on the standby host with the service's environment:
@@ -8,6 +8,7 @@ import { chatsWaiting, openStore } from './store.mjs'
 //   node takeover-cli.mjs plan <did>            what would happen, changes nothing
 //   node takeover-cli.mjs run <did> [--force] [--accept-old-copy]   take the account over
 //   node takeover-cli.mjs abort <did>           undo a takeover that stopped before the identity moved
+//   node takeover-cli.mjs remove <did> [--force]   delete everything held for a member whose app cannot do it
 // run refuses while the primary home answers at all (also with an error), unless --force is given, and it
 // refuses until this standby's own polling has seen the home down for ODP_STANDBY_MIN_PRIMARY_DOWN_MINUTES
 // (default 30). It also refuses a copy that was not current when the home went down, unless --accept-old-copy
@@ -15,19 +16,26 @@ import { chatsWaiting, openStore } from './store.mjs'
 // run again goes on with a takeover that stopped. More flags of run, for when a step keeps failing:
 //   --skip-chats        hand the account over now; the chats stay in the copy until run is started again
 //   --skip-public-repo  go on without the public repository, which is then lost
+//   --skip-media <cid>  go on without this one media file (give it once for each file); the message of a stopped run
+//                       names the files that need it
 //   --reset-password    only for skipped chats: set the handed-over password back when it was changed since
+// remove refuses while the member's app still counts on the backup; --force is for an app that is gone for good.
 // Anything this command does not know is refused before it does anything: a mistyped flag must never start a takeover.
 const FLAGS = {
   list: [], abort: [],
   plan: ['--force', '--accept-old-copy'],
-  run: ['--force', '--accept-old-copy', '--skip-chats', '--skip-public-repo', '--reset-password'],
+  run: ['--force', '--accept-old-copy', '--skip-chats', '--skip-public-repo', '--skip-media', '--reset-password'],
+  remove: ['--force'],
 }
-const USAGE = `Usage: takeover-cli.mjs ${Object.entries(FLAGS).map(([name, flags]) => [name, ...(name === 'list' ? [] : ['<did>']), ...flags.map(flag => `[${flag}]`)].join(' ')).join(' | ')}`
+const USAGE = `Usage: takeover-cli.mjs ${Object.entries(FLAGS).map(([name, flags]) => [name, ...(name === 'list' ? [] : ['<did>']), ...flags.map(flag => `[${flag}${flag === '--skip-media' ? ' <cid>' : ''}]`)].join(' ')).join(' | ')}`
 const [command, ...given] = process.argv.slice(2)
 const did = command === 'list' ? undefined : given.shift()
+const skipMedia = []
+for (let at; command === 'run' && (at = given.indexOf('--skip-media')) >= 0;) skipMedia.push(given.splice(at, 2)[1])
 const wrong = !Object.hasOwn(FLAGS, command ?? '') ? `Unknown command: ${command ?? '(none)'}`
   : command !== 'list' && !didPattern.test(did ?? '') ? `Not an identity (did:plc:...): ${did ?? '(none)'}`
-    : given.filter(item => !FLAGS[command].includes(item)).map(item => `Unknown argument for ${command}: ${item}`)[0]
+    : skipMedia.filter(cid => !cidDigestHex(cid)).map(cid => `--skip-media needs the name of a media file (bafkrei...): ${cid ?? '(none)'}`)[0]
+      ?? given.filter(item => !FLAGS[command].includes(item)).map(item => `Unknown argument for ${command}: ${item}`)[0]
 if (wrong) {
   console.error(`${wrong}\n${USAGE}`)
   process.exit(2)
@@ -69,9 +77,11 @@ try {
     }, null, 2))
   } else if (command === 'run') {
     const result = await takeover(ctx, did, {
-      force: flag('--force'), acceptOldCopy: flag('--accept-old-copy'), skipChats: flag('--skip-chats'), skipPublicRepo: flag('--skip-public-repo'), resetPassword: flag('--reset-password'), log,
+      force: flag('--force'), acceptOldCopy: flag('--accept-old-copy'), skipChats: flag('--skip-chats'), skipPublicRepo: flag('--skip-public-repo'), skipMedia, resetPassword: flag('--reset-password'), log,
     })
     console.log(JSON.stringify(result, null, 2))
+  } else if (command === 'remove') {
+    console.log(JSON.stringify(await removeMember(ctx, did, { force: flag('--force') }), null, 2))
   } else {
     console.log(JSON.stringify(await abortTakeover(ctx, did), null, 2))
   }

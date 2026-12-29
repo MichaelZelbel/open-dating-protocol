@@ -42,7 +42,7 @@ test('response signatures preserve status and exclude response content', async (
 })
 
 test('successful responses require an intact owner session', async () => {
-  const session = { ok: true, did: 'did:example:owner', accessJwt: 'auth-sentinel', spaceUri: 'at://did:example:owner/profile' }
+  const session = { ok: true, did: 'did:example:owner', handle: 'auth-sentinel', spaceUri: 'at://did:example:owner/profile' }
   assert.deepEqual(await readSession(Response.json(session)), { session })
   assert.deepEqual(await readSession(Response.json({ ...session, spaceUri: undefined })), { signature: 'invalid-session' })
   assert.deepEqual(await readSession(new Response('{ auth-sentinel')), { signature: 'invalid-session' })

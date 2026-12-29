@@ -5,15 +5,24 @@ Supabase (db, auth, rest, kong, functions, storage), the app's migrations, and t
 It is for trying and developing Cherry Seed. A production server is set up by [`install-cherry-seed.sh`](../self-host/README.md#cherry-seed), which reuses this directory; instances it makes keep their state under `/var/lib/cherry-seed/<slug>`, not where `down.sh` looks by default (see the Remove steps there).
 
 ```sh
-bash deploy/cherry-seed/up.sh --name "Cherry Seed"   # starts it; the first run builds images and takes minutes
-node deploy/cherry-seed/check.mjs --name "Cherry Seed"
-bash deploy/cherry-seed/down.sh --name "Cherry Seed" # removes everything of it
+bash deploy/cherry-seed/up.sh --with-home --name "Cherry Seed"   # starts it; the first run builds images and takes minutes
+node deploy/cherry-seed/check.mjs --name "Cherry Seed"           # checks that it works
+bash deploy/cherry-seed/down.sh --name "Cherry Seed"             # removes everything of it
 ```
+
+Then, before you sign up in the app:
+
+1. **Trust the instance's certificate once**, in your browser or your operating system. `up.sh` prints where the file is.
+   Your browser saves a profile straight to the local home, and it refuses to talk to a home whose certificate it does not
+   trust. The file belongs to this one instance and lasts 30 days.
+2. **Open the app** at the address `up.sh` prints (`http://localhost:3000` for the first instance).
+
+`--with-home` starts a small home beside the app. Members' profiles live in a home, so without one people can sign up and
+look around, but nobody can save a profile. Leave it out only when you do not need profiles.
 
 Needs **Linux or WSL** (Windows Subsystem for Linux; Git Bash on Windows does not work), **bash 4.4 or newer**, Docker
 with Compose, `openssl` and Node 22 or newer. `up.sh` and `down.sh` stop at the first line with one plain sentence when
-the shell is too old or the system is Windows. Open the app at the address `up.sh` prints (`http://localhost:3000` for
-the first instance).
+the shell is too old or the system is Windows.
 
 `down.sh` without `--keep-data` deletes the instance with its database, its files and its secrets, and does not ask.
 To stop an instance and keep its data, run `down.sh --name NAME --keep-data`; `up.sh` with the same name starts it again.
@@ -42,7 +51,7 @@ for an instance with a home choose the home port before the first start if you c
 | `--app-id ID` | the id the app has at its home (default: the name as a slug) |
 | `--port`, `--api-port`, `--home-port` | the app's, the API's and (with a home) the home's loopback ports (default: the first free ones from 3000, 54321 and 9443) |
 | `--look ID` | the app's look preset: `cherry-seed` (default), `harbour` or `meadow` |
-| `--with-home` | also start a local home (below) |
+| `--with-home` | also start a local home (below); without it nobody can save a profile |
 | `--no-email-confirm` | sign-ups are confirmed at once; already the only mode, since no mail server is reachable |
 
 The app has no setting for a purpose, so there is no flag for one. `down.sh --keep-data` removes the containers and
@@ -51,7 +60,7 @@ network but keeps the volumes and the state directory, so `up.sh --name NAME` br
 ## A second instance beside the first
 
 ```sh
-bash deploy/cherry-seed/up.sh --name "Second Seed" --app-id second-seed
+bash deploy/cherry-seed/up.sh --with-home --name "Second Seed" --app-id second-seed
 ```
 
 Each instance is a Compose project `cherry-seed-<slug>` (the slug is the name in lowercase letters, digits and
@@ -59,12 +68,7 @@ Each instance is a Compose project `cherry-seed-<slug>` (the slug is the name in
 and the API port (from 54321) are chosen free and different from every other instance's; `--port`,
 `--api-port` and `--home-port` set them.
 
-## With a local home
-
-```sh
-bash deploy/cherry-seed/up.sh --with-home --name "Cherry Seed"
-node deploy/cherry-seed/check.mjs --name "Cherry Seed"
-```
+## The local home
 
 `--with-home` also starts a small Open Dating home on the same private network: a PDS and its PLC directory
 (the images and the PLC build the two-home demo uses), and a `home` container that answers for
@@ -83,8 +87,8 @@ under that host instead of the three example profiles. `up.sh` sets neither.
 
 `check.mjs` also walks the app's journey through the instance's API with two test accounts (sign-up and sign-in, a
 profile each read back, Browse, like, match, chat) and deletes them. With a local home, the check also opens each
-member's authenticated `owner-session`, writes the profile in the member's own Space on the home PDS, and reads it
-back to compare the display name.
+member's authenticated `owner-session`, has the app's server write the profile in the member's own Space on the home
+PDS, as it does for the app's page, and reads it back to compare the display name.
 
 If an owner-session request fails, its failure line shows UTC time, HTTP status (or `unavailable`), a fixed response
 signature and the request ID. When matching events agree, the line identifies whether Kong generated the response, the functions
@@ -144,6 +148,10 @@ The browser and the app's server use one API address, `http://api.<slug>.localho
   it GoTrue mails `<API address>/verify` and every link ends in a 404. After the link, the person is sent to the page the
   app asked for (the allow list holds the app's address; GoTrue accepts every path on that host) or, for any other
   address, to the start page. `mail-links.test.mjs` keeps the mailed path and the gateway's routes in step.
+- **The app's own mails.** A new like, a match, a message and, most important, a member's report are mails of the app, not of
+  GoTrue. The database keeps each one in an outbox, and the `mail` service (`send-mail.mjs`) sends it through the same mail
+  account. A mail that fails is tried again for 14 days. Reports go to the contact address the installer asked for, which pages and
+  mails also show to members. To see what is waiting: `select id, attempts, last_error from private.mail_outbox`.
 - **Mail limit.** GoTrue counts all mail of the app (confirmations, resets, sign-in codes) in one bucket per hour. Its default
   of 30 would block all of them after about 30 sign-ups. The production file sets 100 (`GOTRUE_RATE_LIMIT_EMAIL_SENT`); to change it, add
   `CS_RATE_LIMIT_EMAIL_SENT='300'` to the instance's `instance.env` and restart the service. Keep it under your mail provider's own limit.

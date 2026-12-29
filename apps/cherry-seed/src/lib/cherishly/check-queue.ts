@@ -5,7 +5,8 @@
 //
 // Not on this list, and queued by their own paths: portable interests saved through odp-managed
 // (the door sets profileWritten in src/routes/mcp.ts), a profile created through the profile home's
-// create-profile operation (the same), and the app's finishWizard (src/lib/cherishly/api.ts).
+// create-profile operation (the same), and the app's finishWizard (src/lib/cherishly/api.ts). The profile
+// home's change operation names the function it runs, and the door looks that name up here.
 export const CHECK_QUEUING_FUNCTIONS: ReadonlySet<string> = new Set([
   "create_listing",
   "edit_listing",

@@ -17,9 +17,21 @@ const mocks = vi.hoisted(() => ({
   signInWithOtp: vi.fn(),
   verifyOtp: vi.fn(),
   resetPasswordForEmail: vi.fn(),
+  getSession: vi.fn(),
+  updateUser: vi.fn(),
+  setRecoverySession: vi.fn(),
+  updateRecoveryUser: vi.fn(),
+  disposeRecovery: vi.fn(),
 }));
 
 vi.mock("./client", () => ({
+  anonClient: () => ({
+    auth: {
+      setSession: mocks.setRecoverySession,
+      updateUser: mocks.updateRecoveryUser,
+      dispose: mocks.disposeRecovery,
+    },
+  }),
   db: () => ({
     functions: { invoke: mocks.invoke },
     auth: {
@@ -29,6 +41,8 @@ vi.mock("./client", () => ({
       signInWithOtp: mocks.signInWithOtp,
       verifyOtp: mocks.verifyOtp,
       resetPasswordForEmail: mocks.resetPasswordForEmail,
+      getSession: mocks.getSession,
+      updateUser: mocks.updateUser,
     },
   }),
 }));
@@ -80,6 +94,7 @@ import {
   resendConfirmation,
   runAction,
   sendMessage,
+  setNewPassword,
   signUp,
   verifySignInCode,
 } from "./api";
@@ -536,7 +551,8 @@ describe("the first profile paint and signed-in samples", () => {
     const own = {
       id: "hh_own",
       example: false,
-      people: [{ id: "p_own", intimate_tags: ["switch"] }],
+      // a member of this test's own: the answers for one are kept for minutes
+      people: [{ id: "p_tagged", intimate_tags: ["switch"] }],
     };
     const peers = Array.from({ length: 13 }, (_, index) => ({
       id: `hh_peer_${index}`,
@@ -569,7 +585,7 @@ describe("the first profile paint and signed-in samples", () => {
         activity: [],
         script: {},
       },
-      me: { person_id: "p_own", household_id: own.id },
+      me: { person_id: "p_tagged", household_id: own.id },
       odp_sample_ids: [sample.id],
       odp_links: peers.map((h) => ({
         household_id: h.id,
@@ -625,7 +641,7 @@ describe("the first profile paint and signed-in samples", () => {
     expect(
       result.state.households.flatMap((h) => h.people).filter((p) => p.intimate_tags),
     ).toMatchObject([
-      { id: "p_own", intimate_tags: ["dominant"] },
+      { id: "p_tagged", intimate_tags: ["dominant"] },
       { id: "p_peer_1", intimate_tags: ["submissive"] },
     ]);
     expect(result.state.households.find((h) => h.id === "hh_peer_12")?.people[0]?.tags).toEqual([
@@ -662,6 +678,36 @@ describe("copying chats into people's own accounts", () => {
     mocks.call.mockRejectedValue(new ProtocolError("not_found", "No such chat"));
     expect((await sendMessage("c1", "Hi")).ok).toBe(false);
     expect(copies()).toBe(3);
+  });
+});
+
+describe("saving a new password after recovery", () => {
+  const credentials = { access_token: "recovery-access", refresh_token: "recovery-refresh" };
+  const confirmedSession = { ...credentials, user: { id: "confirmed-login" } };
+
+  it("binds the write to the recovery session when another tab switches accounts", async () => {
+    mocks.getSession.mockResolvedValue({ data: { session: confirmedSession } });
+    mocks.setRecoverySession.mockImplementation(async () => {
+      mocks.getSession.mockResolvedValue({ data: { session: { user: { id: "other-login" } } } });
+      return { data: { session: confirmedSession } };
+    });
+    mocks.updateRecoveryUser.mockResolvedValue({ error: null });
+    expect(await setNewPassword("river kettle purple", "confirmed-login")).toEqual({ ok: true });
+    expect(mocks.setRecoverySession).toHaveBeenCalledWith(credentials);
+    expect(mocks.updateRecoveryUser).toHaveBeenCalledWith({ password: "river kettle purple" });
+    expect(mocks.updateUser).not.toHaveBeenCalled();
+    expect(mocks.disposeRecovery).toHaveBeenCalledOnce();
+  });
+
+  it("leaves passwords alone when the browser has switched accounts", async () => {
+    mocks.getSession.mockResolvedValue({ data: { session: { user: { id: "other-login" } } } });
+    expect(await setNewPassword("river kettle purple", "confirmed-login")).toMatchObject({
+      ok: false,
+      code: "recovery_ended",
+    });
+    expect(mocks.updateUser).not.toHaveBeenCalled();
+    expect(mocks.setRecoverySession).not.toHaveBeenCalled();
+    expect(mocks.updateRecoveryUser).not.toHaveBeenCalled();
   });
 });
 

@@ -27,7 +27,8 @@ Nothing else is reachable from outside and no secret is printed. Ready means the
                   from the instance, so the flag only says so out loud
   --with-home     also start a local Open Dating home on the same private network (a PDS, a PLC directory,
                   the authority service and three fictional example profiles); the app keeps its members'
-                  profiles there, never in its own database. Without it the app has no home.
+                  profiles there, never in its own database. Without it the app has no home, and nobody
+                  can save a profile.
 
 Settings other than the ports are fixed when the instance is first made; to change one, remove the instance
 (down.sh) and start it again. State (secrets, certificate) is kept in ${XDG_STATE_HOME:-~/.local/state}/cherry-seed/<slug>/
@@ -268,3 +269,10 @@ fi
 echo "Cherry Seed \"$name\" is ready."
 echo "  app: http://localhost:$app_port"
 echo "  api: http://api.$slug.localhost:$api_port"
+if [[ "$(setting CS_WITH_HOME)" == true ]]; then
+  echo "  Before you sign up: trust the certificate $state_dir/tls/ca.pem once, in your browser or operating system."
+  echo '  Without that your browser refuses the local home, and a profile cannot be saved.'
+else
+  echo '  This instance has no home, so nobody can save a profile in it. For one that can: remove it with down.sh and'
+  echo '  start it again with --with-home.'
+fi

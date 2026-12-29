@@ -92,6 +92,32 @@ describe("the robot check", () => {
     expect(render_.mock.calls[0]?.[0]).toMatchObject({ sitekey: TEST_KEY, action: "waitlist" });
   });
 
+  it("offers to load the check again when it was blocked, on the form itself", async () => {
+    setKey(TEST_KEY);
+    const working = window.turnstile;
+    delete (window as unknown as { turnstile?: unknown }).turnstile;
+    const scripts = () => document.querySelectorAll<HTMLScriptElement>("script[src*=cloudflare]");
+    render(<SignInForm onDone={() => {}} startWithCode={false} />);
+    expect(scripts()).toHaveLength(1);
+    // an ad blocker stops the file
+    fireEvent.error(scripts()[0]!);
+    expect(await screen.findByText(/An ad blocker may be stopping it\./)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeDisabled();
+    // blocked again, this time with an empty file that loads and brings nothing
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.getByRole("button", { name: "Trying again…" })).toBeDisabled();
+    expect(scripts()).toHaveLength(1);
+    fireEvent.load(scripts()[0]!);
+    // the blocker is off now
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    (window as unknown as { turnstile: unknown }).turnstile = working;
+    fireEvent.load(scripts()[0]!);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled());
+    expect(screen.queryByText(/An ad blocker/)).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Try/ })).toBeNull());
+    scripts().forEach((s) => s.remove());
+  });
+
   it("renders the widget on sign-up", async () => {
     setKey(TEST_KEY);
     render(<SignUpForm submitLabel="Join" />);

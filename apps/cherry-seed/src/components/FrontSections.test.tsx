@@ -8,9 +8,22 @@ vi.mock("@/protocol/demo-data", async (original) => ({
   createDemoState: () => ({ households: [], listings: [], likes: [], knocks: [] }) as never,
 }));
 
-import { Couples } from "./FrontSections";
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({ children, to }: { children: React.ReactNode; to: string }) => (
+    <a href={to}>{children}</a>
+  ),
+}));
+
+import { Couples, WhoIsHere } from "./FrontSections";
 
 afterEach(cleanup);
+
+it("leads from the made-up examples to the fictional profiles on Browse", () => {
+  const { getByRole } = render(<WhoIsHere />);
+  expect(getByRole("link", { name: "Browse fictional sample profiles" }).getAttribute("href")).toBe(
+    "/browse",
+  );
+});
 
 it("leaves out the group example when the app ships no example profiles", () => {
   const { container } = render(<Couples />);

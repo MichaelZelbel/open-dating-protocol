@@ -19,6 +19,9 @@ export const OTHER_ACCOUNT =
   "Your profile here is connected to a different dating account. Sign in with that one instead.";
 const NOT_PROVEN = "Your account's home did not confirm this account. Try again.";
 
+/** The end of the year 9999: a home may let a proof live longer than a date can say. */
+const LAST_SECOND = 253_402_300_799;
+
 const ACCOUNT = /^did:(plc:[a-z2-7]{24}|web:[a-zA-Z0-9.%-]+(?::[a-zA-Z0-9._%-]+)*)$/;
 
 /**
@@ -74,6 +77,32 @@ export async function provenAccount(
   return did;
 }
 
+/**
+ * One login uses a proof: the database remembers whose it was for as long as it is good, and only a hash
+ * of it. For the same login it stays good, so a call whose answer got lost can be sent again.
+ *
+ * It does not bind a proof to one app: the token names no app, so that needs a change of the protocol and
+ * is not solved here.
+ */
+async function usedByThisLogin(
+  admin: Pick<SupabaseClient, "rpc">,
+  userId: string,
+  did: string,
+  token: string,
+): Promise<boolean> {
+  const { jti, exp } = parseSpaceToken("delegation", token).payload;
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${jti} ${did}`));
+  const { data, error } = await admin.rpc("use_account_proof", {
+    p_user_id: userId,
+    p_proof: Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join(
+      "",
+    ),
+    p_expires_at: new Date(Math.min(exp, LAST_SECOND) * 1000).toISOString(),
+  });
+  if (error) throw error;
+  return data === true;
+}
+
 /** What to answer when the database refuses a connection or a link, or null when it accepted. */
 export function refusedConnection(outcome: unknown): { code: string; error: string } | null {
   if (outcome === "connected" || outcome === "linked") return null;
@@ -92,8 +121,10 @@ export async function connectAccount(
   hostOf: (did: string) => Promise<string>,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const did = await provenAccount(token, readDocument);
-  if (!did) return { status: 403, body: { code: "not_proven", error: NOT_PROVEN } };
+  const notProven = { status: 403, body: { code: "not_proven", error: NOT_PROVEN } };
+  if (!did) return notProven;
   const clientId = appHome(config, await hostOf(did)).endpoints.clientId;
+  if (!(await usedByThisLogin(admin, userId, did, token as string))) return notProven;
   const { data, error } = await admin.rpc("connect_odp_account", { p_user_id: userId, p_did: did });
   if (error) throw error;
   const refused = refusedConnection(data);

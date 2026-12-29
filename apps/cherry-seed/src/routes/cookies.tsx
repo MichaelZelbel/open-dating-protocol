@@ -1,7 +1,10 @@
 import { appName } from "@/config/settings";
 import { storageKeyLabel } from "@/lib/storage-key-label";
 import { createFileRoute } from "@tanstack/react-router";
+import { countsVisits } from "@/components/counts-visits";
 import { LegalPage } from "@/components/LegalPage";
+import { storedEntries } from "@/extensions/registry";
+import type { StoredEntry } from "@/extensions/types";
 import { openConsentSettings } from "@/lib/consent";
 import { COOKIES_UPDATED } from "@/lib/legal";
 import { SupportEmail } from "@/components/SupportEmail";
@@ -11,9 +14,9 @@ export const Route = createFileRoute("/cookies")({
   component: Cookies,
 });
 
-// Lifetimes of the host's cookies were measured on teachitonce.com, which runs on the same host.
-// Re-measure them on this site after it is published.
-const ROWS = [
+// What the host of Cherishly's own site sets; somebody else's app runs on a server of its own. The lifetimes
+// were measured on teachitonce.com, which runs on the same host. Re-measure them on this site after it is published.
+const HOST_ROWS: StoredEntry[] = [
   {
     name: "__cf_bm",
     who: "Cloudflare (for our host)",
@@ -28,6 +31,10 @@ const ROWS = [
     life: "24 hours",
     kind: "Necessary",
   },
+];
+
+// What the app itself stores. A part that is not in every build names its own (Extension.stored).
+const ROWS: StoredEntry[] = [
   {
     name: "cherishly-auth",
     who: "This site (local storage, not a cookie)",
@@ -111,30 +118,6 @@ const ROWS = [
     kind: "Necessary",
   },
   {
-    name: "cherishly-together-hidden",
-    who: "This site (local storage, not a cookie)",
-    purpose:
-      "Keeps the answers of lines you hid on a Together Test result, so you can show them again. Never sent",
-    life: "Until you clear your browser data",
-    kind: "Necessary",
-  },
-  {
-    name: "cherishly-together-mine",
-    who: "This site (local storage, not a cookie)",
-    purpose:
-      "Lists the Together Test results made in this browser (their codes, the link of a saved one, and the unanswered questions you put off), so your own result shows its save box and others see only the result. Never sent",
-    life: "Until you clear your browser data",
-    kind: "Necessary",
-  },
-  {
-    name: "cherishly-together-keep",
-    who: "This site (local storage, not a cookie)",
-    purpose:
-      "Holds a Together Test result handed over to save while signed out, until you are signed in and save it. Never sent before you save it",
-    life: "Until you save or replace it, or clear your browser data",
-    kind: "Necessary",
-  },
-  {
     name: "cherishly-consent-v",
     who: "This site (local storage, not a cookie)",
     purpose: "Remembers which wording of the cookie banner your choice was given under",
@@ -142,32 +125,20 @@ const ROWS = [
     kind: "Necessary",
   },
   {
-    name: "cherishly-via",
-    who: "This site (local storage, not a cookie)",
-    purpose:
-      "Remembers the link code of the person whose link you opened (a link to this site or to their Together Test result), and when, so that person can be credited if you join. Set only after you choose \u201cAccept all\u201d, and removed when you choose \u201cJust the essentials\u201d. Never sent before you join",
-    life: "60 days",
-    kind: "Only with \u201cAccept all\u201d",
-  },
-  {
     name: "cherishly-adults-only",
     who: "This site (local storage, not a cookie)",
     purpose:
-      "Set when a date of birth under 18 is entered in a sign-up form, or a date of birth under 18 is entered at the Together Test: the form and the test are not shown again for a day. Holds no date and no age. Never sent",
+      "Set when a date of birth under 18 is entered in a sign-up form: the form is not shown again for a day. Holds no date and no age. Never sent",
     life: "24 hours",
-    kind: "Necessary",
-  },
-  {
-    name: "cherishly-together-adult",
-    who: "This site (local storage, not a cookie)",
-    purpose:
-      "Set when someone gives a date of birth that makes them 18 or older at the Together Test, so it does not ask again for 30 days. Holds no date and no age. Never sent",
-    life: "30 days",
     kind: "Necessary",
   },
 ];
 
 export function Cookies() {
+  // a site that counts no visits asks nothing, so nothing here speaks of "Accept all"
+  const asks = countsVisits();
+  const stored = storedEntries(asks ? [...HOST_ROWS, ...ROWS] : ROWS);
+  const rows = asks ? stored : stored.filter((r) => r.kind === "Necessary");
   return (
     <LegalPage title="Cookie policy" updated={COOKIES_UPDATED}>
       <p>
@@ -177,7 +148,7 @@ export function Cookies() {
       </p>
 
       <h2>What this site stores</h2>
-      <div className="pl-table-wrap">
+      <div className="pl-table-wrap" tabIndex={0} role="region" aria-label="What this site stores">
         <table className="pl-table">
           <thead>
             <tr>
@@ -189,7 +160,7 @@ export function Cookies() {
             </tr>
           </thead>
           <tbody>
-            {ROWS.map((r) => (
+            {rows.map((r) => (
               <tr key={r.name}>
                 <td>
                   <code>{storageKeyLabel(r.name)}</code>
@@ -216,6 +187,24 @@ export function Cookies() {
         remember your choices. They are set without asking, as § 25 (2) TDDDG allows, and are not
         used to follow you. Legal basis: Art. 6 (1) (f) GDPR.
       </p>
+      {asks ? <WithConsent /> : null}
+
+      <h2>Contact</h2>
+      <p>
+        Questions about cookies: <SupportEmail />
+      </p>
+
+      <p>
+        See also: <a href="/privacy">Privacy policy</a> | <a href="/impressum">Imprint</a>
+      </p>
+    </LegalPage>
+  );
+}
+
+// What is stored and counted only after "Accept all", and how to change that choice.
+function WithConsent() {
+  return (
+    <>
       <p>
         The one entry marked &ldquo;Only with &lsquo;Accept all&rsquo;&rdquo;, the code of the
         person who recommended this site to you, is not necessary, so it is stored only after you
@@ -250,15 +239,6 @@ export function Cookies() {
         the page. You can also delete cookies in your browser&rsquo;s settings; the help pages of
         your browser explain how.
       </p>
-
-      <h2>Contact</h2>
-      <p>
-        Questions about cookies: <SupportEmail />
-      </p>
-
-      <p>
-        See also: <a href="/privacy">Privacy policy</a> | <a href="/impressum">Imprint</a>
-      </p>
-    </LegalPage>
+    </>
   );
 }

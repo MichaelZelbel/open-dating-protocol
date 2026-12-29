@@ -1,12 +1,18 @@
 import { appName } from "@/config/settings";
-import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useBlocker, useNavigate } from "@tanstack/react-router";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { SignInForm, SignUpForm } from "@/components/AccountForms";
 import { GenderPicker } from "@/components/GenderPicker";
 import { IntimateTagsEditor } from "@/components/IntimateTagsEditor";
 import { ListingCard } from "@/components/ListingCard";
-import { ProfileSharingEditor } from "@/components/ProfileSharingEditor";
+import { ProfileSharingEditor, SharingLoading } from "@/components/ProfileSharingEditor";
 import { TagPicker } from "@/components/TagPicker";
+import {
+  BOUNDARY_LIMIT,
+  BOUNDARY_MAX_LENGTH,
+  withBoundary,
+  withOwnInterest,
+} from "@/components/own-words";
 import {
   MAX_GALLERY_IMAGES,
   MAX_GALLERY_VIDEOS,
@@ -36,6 +42,8 @@ import {
   stampDrafts,
 } from "@/lib/cherishly/local-leftovers";
 import { useLoginId } from "@/lib/cherishly/use-login-id";
+import { memberMessage } from "@/lib/member-error";
+import { useProfileLinked } from "@/lib/cherishly/use-profile-link";
 import { useDraftOwner } from "@/lib/cherishly/use-draft-owner";
 import { ALL_PLACES, OPEN_TO_LABEL, PLACE_LABEL, openToText } from "@/lib/format";
 import {
@@ -98,7 +106,8 @@ type Draft = {
   open_to: OpenTo[];
   where: Place[];
   city: string;
-  radius: number;
+  /** the distance as typed: it becomes a number (`kmOf`) only when the profile is saved */
+  radius: string;
   other_vr: string;
   game: string;
   when: "open" | "window";
@@ -121,7 +130,7 @@ const EMPTY: Draft = {
   open_to: [],
   where: [],
   city: "",
-  radius: 30,
+  radius: "30",
   other_vr: "",
   game: "",
   when: "open",
@@ -174,6 +183,7 @@ function readDraft(): { draft: Draft; step: number; stepId?: StepId } | null {
     d.me = fixPerson(d.me);
     d.partners = (d.partners ?? []).map(fixPerson);
     d.meet = (d.meet ?? []).map(normMeet).filter((m): m is string => m !== null);
+    d.radius = String(d.radius);
     return {
       draft: d,
       step: Math.max(0, Number(v.step) || 0),
@@ -210,7 +220,7 @@ function fromListing(l: Listing, base: Draft): Draft {
     open_to: l.open_to,
     where: l.where,
     city: l.city ?? "",
-    radius: l.radius_km ?? 30,
+    radius: String(l.radius_km ?? 30),
     other_vr: l.other_vr ?? "",
     game: l.game ?? "",
     when: l.when.kind === "window" ? "window" : "open",
@@ -271,13 +281,62 @@ function galleryFailure(cause: unknown): string {
     return "The gallery could not accept that change. Try again in a moment.";
   }
   console.error("Gallery save failed", cause);
-  return cause instanceof Error ? cause.message : "Your gallery could not be saved.";
+  return memberMessage(cause, "Your gallery could not be saved. Try again in a moment.");
 }
 
 function localInput(d: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+
+/** The distance as typed, in whole kilometres; null when it is not a number from 1 to 500. */
+function kmOf(typed: string): number | null {
+  const km = Math.round(Number(typed));
+  return typed.trim() && km >= 1 && km <= 500 ? km : null;
+}
+
+/** A partner's age as typed; the database takes whole numbers from 18 to 120. */
+function ageFits(typed: string): boolean {
+  const age = Number(typed);
+  return Number.isInteger(age) && age >= 18 && age <= 120;
+}
+
+/** What is missing in one part, in plain words, and the field it is about when there is one. */
+type Problem = { text: string; field?: string | undefined };
+
+/** Moves the focus to a field, opening the closed part it is in. False when it is not there. */
+function focusOn(id: string): boolean {
+  const field = document.getElementById(id);
+  if (!field) return false;
+  for (let d = field.closest("details"); d; d = d.parentElement?.closest("details") ?? null)
+    d.open = true;
+  // a save button that is off (an answer is missing first) cannot take the focus: its panel can
+  const target = field.matches(":disabled")
+    ? (field.closest("fieldset")?.querySelector<HTMLElement>("input, select") ?? field)
+    : field;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ behavior: "smooth", block: "center" });
+  return true;
+}
+
+/** The answers as one text, to see whether anything differs from what was loaded. */
+const answersOf = (draft: Draft) =>
+  JSON.stringify(draft, (key, value: unknown) => (key === "tagEdits" ? undefined : value));
+
+const sameItems = (a: readonly unknown[], b: readonly unknown[]) =>
+  a.length === b.length && a.every((item, i) => item === b[i]);
+
+// Going to another page of the app with changes that are not saved: asked once, in the browser's
+// own window, which the keyboard and a screen reader know. Closing the tab asks in its own words.
+const askBeforeLeaving = ({
+  current,
+  next,
+}: {
+  current: { pathname: string };
+  next: { pathname: string };
+}) =>
+  current.pathname !== next.pathname &&
+  !window.confirm("Your changes are not saved yet. Leave this page without saving them?");
 
 // The database wants a headline of 3 to 80 characters; the person is never asked for one.
 function autoHeadline(open: OpenTo[]): string {
@@ -397,6 +456,21 @@ function tagInput(person: PersonDraft) {
   return person.tagEdits ? { tags: person.tags ?? [], interests: person.interests ?? [] } : {};
 }
 
+/** The draft with a person's public tags changed; -1 is the person who is signed in. */
+function withTags(
+  draft: Draft,
+  index: number,
+  value: { tags: string[]; interests: string[] },
+): Draft {
+  if (index < 0) return { ...draft, me: { ...draft.me, ...value, tagEdits: true } };
+  return {
+    ...draft,
+    partners: draft.partners.map((person, i) =>
+      i === index ? { ...person, ...value, tagEdits: true } : person,
+    ),
+  };
+}
+
 function wizardSteps(hasHousehold: boolean, needsAccount: boolean): StepId[] {
   const steps: StepId[] = ["meet", "open", "where", "when", "picture", "tags", "words"];
   if (!hasHousehold) steps.unshift("who");
@@ -406,7 +480,14 @@ function wizardSteps(hasHousehold: boolean, needsAccount: boolean): StepId[] {
 
 // ---- the wizard and the editor ------------------------------------------------------------------
 
-export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
+/** `waiting`: the editor only stands there until the profile was read anew, so it asks for nothing yet. */
+export function ProfileWizard({
+  mode,
+  waiting = false,
+}: {
+  mode: "create" | "edit";
+  waiting?: boolean;
+}) {
   const editMode = mode === "edit";
   const { state, now, me, ready, finish, run, reload, notify } = useDemo();
   const navigate = useNavigate();
@@ -426,26 +507,48 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   const [errorAt, setErrorAt] = useState<StepId | null>(null);
+  const [errorField, setErrorField] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [mediaBusy, setMediaBusy] = useState(false);
   const [haveAccount, setHaveAccount] = useState(false);
+  // the boundary and the interest being typed: saved with the rest, "Add" pressed or not
   const [custom, setCustom] = useState("");
+  const [customNotice, setCustomNotice] = useState("");
+  const [tagWord, setTagWord] = useState("");
   const [tagPerson, setTagPerson] = useState(-1);
+  const [showing, setShowing] = useState(false);
+  // The two privacy panels have save buttons of their own; here is known whether one is waiting.
+  const [unsaved, setUnsaved] = useState({ sharing: false, intimate: false });
+  const sharingUnsaved = useCallback(
+    (sharing: boolean) => setUnsaved((now) => ({ ...now, sharing })),
+    [],
+  );
+  const intimateUnsaved = useCallback(
+    (intimate: boolean) => setUnsaved((now) => ({ ...now, intimate })),
+    [],
+  );
+  // what the editor was filled with, to know whether anything was changed since
+  const start = useRef<{ answers: string; kind: PictureKind } | null>(null);
+  const startMedia = useRef<{ images: File[]; videos: File[] }>({ images: [], videos: [] });
   const heading = useRef<HTMLHeadingElement>(null);
   const tagBaseline = useRef<Record<string, { tags: string[]; interests: string[] }>>({});
   // This page created the profile already, and only its gallery failed: the button on the last
   // step then saves the gallery again, never a second profile (an account has one).
   const [created, setCreated] = useState(false);
+  // ... and what was typed under "About you" did not reach the server either, so it goes first
+  const [wordsLeft, setWordsLeft] = useState(false);
 
   // The account is known once `ready`; a draft another account made is dropped, never shown.
   // The login's own id, which stays the same when an invite is accepted (the person's id does not).
   const login = useLoginId();
+  const profileLinked = useProfileLinked(editMode ? me?.household_id : null);
   const accountId = login ?? null;
   const known = ready && login !== undefined;
   // Signed out (or switched) while this page is open: the state in memory is that account's, so it is
   // wiped and not written again.
   const { stale } = useDraftOwner(accountId, loaded && mediaReady, () => {
     setCreated(false);
+    setWordsLeft(false);
     setDraft(EMPTY);
     setPic(NO_PICTURE);
     setExtraImages([]);
@@ -460,6 +563,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
       .then((dropped) => (dropped ? null : readMediaDraft()))
       .then((saved) => {
         if (saved) {
+          startMedia.current = saved;
           setExtraImages(saved.images);
           setVideos(saved.videos);
         }
@@ -486,8 +590,10 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
     [editMode, myHousehold, ready, me],
   );
 
+  // A hidden profile has its gallery too, and so has one whose account is only made with the next save.
+  const galleryOf = editMode && !waiting ? myHousehold?.id : undefined;
   useEffect(() => {
-    if (!editMode || !myHousehold?.odp_did) return;
+    if (!galleryOf) return;
     let alive = true;
     let views: { images: GalleryImage[]; videos: GalleryVideo[] } | null = null;
     setGalleryReady(false);
@@ -506,17 +612,13 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
       })
       .catch((cause: unknown) => {
         if (alive)
-          setGalleryError(
-            cause instanceof Error
-              ? cause.message
-              : "Your gallery could not be loaded. Try reloading this page.",
-          );
+          setGalleryError(memberMessage(cause, "Your gallery could not be loaded. Try again."));
       });
     return () => {
       alive = false;
       if (views) releaseGallery(views.images, views.videos);
     };
-  }, [editMode, myHousehold?.odp_did, galleryReload]);
+  }, [galleryOf, galleryReload]);
 
   // start from what the account says (the editor), or from the draft kept in this browser
   useEffect(() => {
@@ -530,8 +632,11 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
             { tags: person.tags ?? [], interests: person.interests },
           ]),
         );
-        setDraft(fromAccount(myHousehold, profile, me.person_id));
-        setPic(pictureOf(myHousehold));
+        const now = fromAccount(myHousehold, profile, me.person_id);
+        const picture = pictureOf(myHousehold);
+        start.current = { answers: answersOf(now), kind: picture.kind };
+        setDraft(now);
+        setPic(picture);
       }
       setLoaded(true);
       return;
@@ -617,73 +722,167 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
     (person) => person.tags?.length || person.interests?.length,
   );
 
+  // An interest typed for the chosen person and not added yet belongs to that person.
+  const typedInterest = withOwnInterest(
+    { tags: selectedTagPerson.tags ?? [], interests: selectedTagPerson.interests ?? [] },
+    tagWord,
+    Boolean(me),
+  );
+  const tagged: Draft =
+    typedInterest.ok && tagWord.trim()
+      ? withTags(draft, selectedPartner?.index ?? -1, typedInterest.value)
+      : draft;
+  const savedBoundaries = draft.boundaries.filter((b) => !hiddenBoundaries.includes(b));
+  const typedBoundary = withBoundary(savedBoundaries, custom);
+  // what a save sends: the answers, with the words that are typed but not added yet
+  const full: Draft = {
+    ...tagged,
+    boundaries: typedBoundary.ok ? typedBoundary.value : savedBoundaries,
+  };
+
+  // Changes that a save has not taken yet. While creating, everything is kept in this browser.
+  const changed =
+    editMode &&
+    loaded &&
+    !stale &&
+    Boolean(me && start.current) &&
+    (answersOf(draft) !== start.current?.answers ||
+      Boolean(custom.trim() || tagWord.trim()) ||
+      unsaved.sharing ||
+      unsaved.intimate ||
+      Boolean(pic.blob || pic.remove || pic.promote) ||
+      pic.kind !== start.current?.kind ||
+      !sameItems(extraImages, startMedia.current.images) ||
+      !sameItems(videos, startMedia.current.videos) ||
+      Boolean(
+        galleryReady &&
+        galleryOriginal &&
+        !(
+          sameItems(
+            savedImages.map((item) => item.record),
+            galleryOriginal.images,
+          ) &&
+          sameItems(
+            savedVideos.map((item) => item.record),
+            galleryOriginal.videos,
+          )
+        ),
+      ));
+  useBlocker({ shouldBlockFn: askBeforeLeaving, disabled: !changed });
+
+  // "Save that panel first" is done with once the panel was saved.
+  useEffect(() => {
+    if (
+      (errorField === "save-sharing" && !unsaved.sharing) ||
+      (errorField === "save-intimate" && !unsaved.intimate)
+    ) {
+      setError("");
+      setErrorAt(null);
+      setErrorField(null);
+    }
+  }, [errorField, unsaved]);
+
   const go = (i: number) => {
     setError("");
     setErrorAt(null);
+    setErrorField(null);
     setStepIndex(i);
     window.requestAnimationFrame(() => heading.current?.focus());
   };
 
   // what is missing in this part, in plain words
-  const problem = (s: StepId): string | null => {
+  const problem = (s: StepId): Problem | null => {
+    const says = (text: string, field?: string): Problem => ({ text, field });
     switch (s) {
       case "who": {
-        if (!draft.kind) return "Choose who is coming.";
-        if (!me && !draft.me.name.trim()) return "Tell us your first name.";
+        if (!draft.kind) return says("Choose who is coming.");
+        if (!me && !draft.me.name.trim()) return says("Tell us your first name.", "me-name");
         const joined = draft.partners.filter((p) => p.joined);
         if (joined.length && draft.kind === "single")
-          return `${joinList(joined.map((p) => p.name))} ${joined.length === 1 ? "has" : "have"} a login of their own, so the profile cannot be just you. Only they can leave it, by deleting their account.`;
+          return says(
+            `${joinList(joined.map((p) => p.name))} ${joined.length === 1 ? "has" : "have"} a login of their own, so the profile cannot be just you. Only they can leave it, by deleting their account.`,
+          );
         if (draft.kind === "couple" && draft.partners.length !== 1)
-          return "A couple is you and one partner.";
+          return says("A couple is you and one partner.");
         const editable = draft.kind === "single" ? [] : draft.partners.filter((p) => !p.joined);
-        if (editable.some((p) => !p.name.trim())) return "Every partner needs a name.";
-        if (editable.some((p) => p.age?.trim() && Number(p.age) < 18))
-          return `Everyone on ${appName()} is 18 or older.`;
+        const nameless = editable.find((p) => !p.name.trim());
+        if (nameless)
+          return says("Every partner needs a name.", `partner-${draft.partners.indexOf(nameless)}`);
+        const wrongAge = editable.find((p) => p.age?.trim() && !ageFits(p.age));
+        if (wrongAge)
+          return says(
+            `Check the age of ${wrongAge.name.trim()}. It can be 18 to 120. Everyone on ${appName()} is 18 or older.`,
+            `partner-age-${draft.partners.indexOf(wrongAge)}`,
+          );
         const people = [draft.me, ...editable];
         for (const p of people) {
           const bad = genderDraftError(p.genders);
-          if (bad) return people.length > 1 ? `Say what each of you is. ${bad}` : bad;
+          if (bad) return says(people.length > 1 ? `Say what each of you is. ${bad}` : bad);
         }
         return null;
       }
       case "meet":
-        return draft.meet.length ? null : "Choose at least one.";
+        return draft.meet.length ? null : says("Choose at least one.");
       case "open":
-        return openTo.length ? null : "Choose at least one.";
+        return openTo.length ? null : says("Choose at least one.");
       case "where":
-        if (!draft.where.length) return "Choose at least one place.";
+        if (!draft.where.length) return says("Choose at least one place.");
         if (draft.where.includes("in_person") && !draft.city.trim())
-          return "Meeting in person needs a city.";
+          return says("Meeting in person needs a city.", "city");
+        if (draft.where.includes("in_person") && kmOf(draft.radius) === null)
+          return says("How far would you go? Write a number of km from 1 to 500.", "radius");
         if (draft.where.includes("other_vr") && !draft.other_vr.trim())
-          return "Name the other VR world.";
+          return says("Name the other VR world.", "other_vr");
         if (draft.where.includes("game") && !draft.game.trim())
-          return "Say which game, and which server or world.";
+          return says("Say which game, and which server or world.", "game");
         return null;
       case "when":
         if (draft.when === "window") {
           const f = new Date(draft.from);
           const t = new Date(draft.to);
           if (Number.isNaN(f.getTime()) || Number.isNaN(t.getTime()) || t <= f)
-            return "A window needs a start and a later end.";
-          if (t <= now) return "That window has already ended.";
+            return says("A window needs a start and a later end.", "from");
+          if (t <= now) return says("That window has already ended.", "to");
         }
         return null;
-      case "words":
-        return ownBoundaryClash(draft.boundaries);
+      case "tags":
+        if (!typedInterest.ok && !typedInterest.already)
+          return says(typedInterest.notice, "own-word");
+        return unsaved.intimate
+          ? says(
+              `You changed your intimate tags but did not save them. Press Save intimate settings, then ${editMode ? "Save my profile" : "Next"}.`,
+              "save-intimate",
+            )
+          : null;
+      case "sharing":
+        return unsaved.sharing
+          ? says(
+              "You changed where your profile appears but did not save it. Press Save sharing choices, then Save my profile.",
+              "save-sharing",
+            )
+          : null;
+      case "words": {
+        if (!typedBoundary.ok && !typedBoundary.already)
+          return says(typedBoundary.notice, "custom");
+        const clash = ownBoundaryClash(full.boundaries);
+        return clash ? says(clash) : null;
+      }
       default:
         return null;
     }
   };
 
-  const showProblem = (s: StepId, p: string) => {
-    if (!editMode) {
-      go(steps.indexOf(s));
-      setError(p);
-      return;
-    }
-    setError(p);
-    setErrorAt(s);
-    document.getElementById(`sec-${s}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  // Says what is wrong and brings the person to it: to the field, or else to the part it is in.
+  const showProblem = (s: StepId, p: Problem) => {
+    const { field } = p;
+    if (!editMode) go(steps.indexOf(s));
+    setError(p.text);
+    setErrorField(field ?? null);
+    if (editMode) setErrorAt(s);
+    window.requestAnimationFrame(() => {
+      if ((field && focusOn(field)) || !editMode) return;
+      document.getElementById(`sec-${s}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   };
 
   const when: ListingWhen =
@@ -703,7 +902,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
     open_to: openTo,
     where: draft.where,
     ...(draft.where.includes("in_person")
-      ? { city: draft.city.trim(), radius_km: draft.radius }
+      ? { city: draft.city.trim(), radius_km: kmOf(draft.radius) ?? undefined }
       : {}),
     ...(draft.where.includes("other_vr") ? { other_vr: draft.other_vr.trim() } : {}),
     ...(draft.where.includes("game") ? { game: draft.game.trim() } : {}),
@@ -713,20 +912,18 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
     // The one "About you" text lives on the account. A profile's own older note stays as it was,
     // unless it was moved into "About you" because the account had no text yet.
     note: editing && !draft.noteMoved ? editing.note : "",
-    boundaries: plain
-      ? draft.boundaries.filter((b) => !hiddenBoundaries.includes(b))
-      : draft.boundaries,
+    boundaries: full.boundaries,
     when,
   });
 
   // Who is in the account, "about" and home base: a new account takes them, and so does the editor.
   const householdInput = () => ({
     kind: draft.kind ?? ("single" as const),
-    me: { genders: gendersFromDraft(draft.me.genders), ...tagInput(draft.me) },
+    me: { genders: gendersFromDraft(draft.me.genders), ...tagInput(full.me) },
     partners:
       draft.kind === "single"
         ? []
-        : draft.partners.map((p) => ({
+        : full.partners.map((p) => ({
             ...(p.id ? { id: p.id } : {}),
             name: p.name.trim(),
             genders: gendersFromDraft(p.genders),
@@ -740,17 +937,19 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
   const submit = async () => {
     setError("");
     setErrorAt(null);
+    setErrorField(null);
     if (mediaBusy)
-      return showProblem("picture", "Wait for your picture or video to finish preparing.");
+      return showProblem("picture", {
+        text: "Wait for your picture or video to finish preparing.",
+      });
     for (const s of steps.filter((x) => x !== "account")) {
       const p = problem(s);
       if (p) return showProblem(s, p);
     }
     if (editMode && !galleryReady)
-      return showProblem(
-        "picture",
-        galleryError || "Your gallery is still loading. Try again in a moment.",
-      );
+      return showProblem("picture", {
+        text: galleryError || "Your gallery is still loading. Try again in a moment.",
+      });
     const imageCount =
       (editMode ? savedImages.length : 0) -
       (pic.remove && editMode && savedImages.length ? 1 : 0) +
@@ -760,9 +959,11 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
       imageCount > MAX_GALLERY_IMAGES ||
       (editMode ? savedVideos.length : 0) + videos.length > MAX_GALLERY_VIDEOS
     )
-      return showProblem("picture", "Your gallery is full. Remove something before adding more.");
+      return showProblem("picture", {
+        text: "Your gallery is full. Remove something before adding more.",
+      });
     if (videos.length + (editMode ? savedVideos.length : 0) && !imageCount)
-      return showProblem("picture", "Keep a picture with your videos.");
+      return showProblem("picture", { text: "Keep a picture with your videos." });
     setBusy(true);
     const before = myHousehold;
     // the profile was created on an earlier press and only its gallery is left to save
@@ -771,8 +972,9 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
         listing: listingInput(),
         ...(editing ? { edit_listing_id: editing.id } : {}),
         ...(editing || !before ? { household: householdInput() } : {}),
-        ...(!editing && before && draft.me.tagEdits ? { self_tags: tagInput(draft.me) } : {}),
-        ...(before && (draft.me.tagEdits || tagPartners.some(({ person }) => person.tagEdits))
+        ...(!editing && before && full.me.tagEdits ? { self_tags: tagInput(full.me) } : {}),
+        ...(before &&
+        (full.me.tagEdits || tagPartners.some(({ index }) => full.partners[index]?.tagEdits))
           ? { tag_baseline: tagBaseline.current }
           : {}),
       });
@@ -787,19 +989,33 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
         // one is not made, and the person goes to the one there is. Pictures and videos chosen
         // here stay in this browser, and the editor offers them to save.
         if (res.code === "has_profile") {
-          notify(res.error);
+          notify(res.error, "stays");
           void navigate({ to: "/profile", replace: true });
           return;
         }
         return setError(res.error);
       }
       if (!editMode) setCreated(true);
-      // an account that was there before the profile keeps its words through updateProfile
-      if (!editing && before) {
-        const about = draft.about.trim();
-        const base = draft.home_base.trim();
-        if (about !== (before.about ?? "").trim() || base !== (before.home_base ?? ""))
-          run({ type: "updateProfile", about, home_base: base });
+      // the typed words are in the profile now
+      setDraft(full);
+      setCustom("");
+      setTagWord("");
+      if (start.current) start.current = { ...start.current, answers: answersOf(full) };
+    }
+    // an account that was there before the profile keeps its words through updateProfile
+    if (!editMode && before && (!created || wordsLeft)) {
+      const about = draft.about.trim();
+      const base = draft.home_base.trim();
+      if (about !== (before.about ?? "").trim() || base !== (before.home_base ?? "")) {
+        const asked = run({ type: "updateProfile", about, home_base: base });
+        const answer = asked.ok ? await asked.answer : asked;
+        setWordsLeft(!answer.ok);
+        if (!answer.ok) {
+          setBusy(false);
+          return setError(
+            "Your profile is made, but what you wrote about yourself was not saved. It is still here: press Save again.",
+          );
+        }
       }
     }
     let gallerySaveError: string | null = null;
@@ -813,6 +1029,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
         newVideos: videos,
       });
       mediaDraftCleared.current = true;
+      startMedia.current = { images: [], videos: [] };
       setExtraImages([]);
       setVideos([]);
       // the promoted new picture is saved now; the next load starts from the saved record
@@ -839,6 +1056,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
         gallerySaveError
           ? `Your profile text was saved, but the gallery was not: ${gallerySaveError}`
           : "Your profile is saved.",
+        gallerySaveError ? "stays" : "short",
       );
       if (!gallerySaveError) setLoaded(false);
       return;
@@ -848,14 +1066,29 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
       gallerySaveError
         ? `Your profile is made, but its gallery was not saved: ${gallerySaveError} Your files are still here: press Save the gallery again.`
         : "Your profile is on. These are the profiles that fit you.",
+      gallerySaveError ? "stays" : "short",
     );
     if (!gallerySaveError) void navigate({ to: "/browse" });
   };
 
   const next = () => {
     const p = problem(step);
-    if (p) return setError(p);
+    if (p) {
+      setError(p.text);
+      setErrorField(p.field ?? null);
+      if (p.field) focusOn(p.field);
+      return;
+    }
     if (step === "words" && me) return void submit();
+    // what is typed and not added yet comes along to the next question
+    if (step === "tags") {
+      setDraft(tagged);
+      setTagWord("");
+    }
+    if (step === "words") {
+      setDraft(full);
+      setCustom("");
+    }
     go(index + 1);
   };
 
@@ -890,7 +1123,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
     open_to: openTo.length ? openTo : [choices[0] ?? "friendship"],
     where: draft.where.length ? draft.where : ["vrchat"],
     ...(draft.where.includes("in_person")
-      ? { city: draft.city || "Your city", radius_km: draft.radius }
+      ? { city: draft.city || "Your city", radius_km: kmOf(draft.radius) ?? 30 }
       : {}),
     ...(draft.other_vr ? { other_vr: draft.other_vr } : {}),
     ...(draft.game ? { game: draft.game } : {}),
@@ -921,9 +1154,29 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
   }
 
   const addBoundary = () => {
-    const v = custom.trim();
-    if (v && !draft.boundaries.includes(v)) set({ boundaries: [...draft.boundaries, v] });
+    setCustomNotice(typedBoundary.ok ? "" : typedBoundary.notice);
+    if (!typedBoundary.ok) return;
+    set({ boundaries: typedBoundary.value });
     setCustom("");
+  };
+  const toggleBoundary = (word: string) => {
+    if (draft.boundaries.includes(word)) {
+      setCustomNotice("");
+      return set({ boundaries: draft.boundaries.filter((b) => b !== word) });
+    }
+    const added = withBoundary(savedBoundaries, word);
+    setCustomNotice(added.ok ? "" : added.notice);
+    if (added.ok) set({ boundaries: added.value });
+  };
+  // Hiding the profile and showing it again: said only once the server has it. A refusal is told
+  // by `run` itself.
+  const show = async (type: "removeListing" | "turnBackOn", listing_id: string, said: string) => {
+    const r = run({ type, listing_id });
+    if (!r.ok) return notify(r.error, "stays");
+    setShowing(true);
+    const answer = await r.answer;
+    setShowing(false);
+    if (answer.ok) notify(said);
   };
 
   // What each question asks, the same in the wizard and in the editor.
@@ -964,6 +1217,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
             setSavedVideos={setSavedVideos}
             galleryReady={galleryReady}
             galleryError={galleryError}
+            onGalleryRetry={() => setGalleryReload((value) => value + 1)}
             onBusy={setMediaBusy}
           />
         );
@@ -1132,7 +1386,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                       min={1}
                       max={500}
                       value={draft.radius}
-                      onChange={(e) => set({ radius: Number(e.target.value) || 1 })}
+                      onChange={(e) => set({ radius: e.target.value })}
                     />
                   </div>
                 </div>
@@ -1152,7 +1406,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                   <label htmlFor="game">Which game and server or world?</label>
                   <input
                     id="game"
-                    placeholder="Final Fantasy XIV, Listing data centre"
+                    placeholder="Final Fantasy XIV, Light data centre"
                     value={draft.game}
                     onChange={(e) => set({ game: e.target.value })}
                   />
@@ -1243,7 +1497,14 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                 Choose public tags for
                 <select
                   value={selectedPartner?.index ?? -1}
-                  onChange={(event) => setTagPerson(Number(event.target.value))}
+                  onChange={(event) => {
+                    // a word typed for one person is added to that person, never to the next one
+                    const p = problem("tags");
+                    if (p?.field === "own-word") return showProblem("tags", p);
+                    setDraft(tagged);
+                    setTagWord("");
+                    setTagPerson(Number(event.target.value));
+                  }}
                 >
                   <option value={-1}>You</option>
                   {tagPartners.map(({ person, index }) => (
@@ -1257,30 +1518,30 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
             <TagPicker
               key={selectedPartner?.index ?? -1}
               privateTagsAvailable={Boolean(me)}
+              word={tagWord}
+              onWord={setTagWord}
+              wordId="own-word"
               value={{
                 tags: selectedTagPerson.tags ?? [],
                 interests: selectedTagPerson.interests ?? [],
               }}
-              onChange={(value) => {
-                const updated = { ...selectedTagPerson, ...value, tagEdits: true };
-                if (selectedPartner) {
-                  set({
-                    partners: draft.partners.map((person, index) =>
-                      index === selectedPartner.index ? updated : person,
-                    ),
-                  });
-                } else {
-                  set({ me: updated });
-                }
-              }}
+              onChange={(value) => setDraft(withTags(draft, selectedPartner?.index ?? -1, value))}
             />
             {me && !isPlain(state?.choices?.open_to) ? (
-              <IntimateTagsEditor key={me.person_id} onSaved={() => void reload()} />
+              <IntimateTagsEditor
+                key={me.person_id}
+                onSaved={() => void reload()}
+                onUnsaved={intimateUnsaved}
+              />
             ) : null}
           </div>
         );
       case "sharing":
-        return <ProfileSharingEditor key={me?.person_id} />;
+        return waiting ? (
+          <SharingLoading />
+        ) : (
+          <ProfileSharingEditor key={me?.person_id} onUnsaved={sharingUnsaved} />
+        );
       case "words":
         return (
           <div className="pl-form">
@@ -1321,7 +1582,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                       type="button"
                       className="pl-chip"
                       aria-pressed={draft.boundaries.includes(s)}
-                      onClick={() => set({ boundaries: toggle(draft.boundaries, s) })}
+                      onClick={() => toggleBoundary(s)}
                     >
                       {s}
                     </button>
@@ -1335,7 +1596,11 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                   id="custom"
                   value={custom}
                   placeholder="Add your own"
-                  onChange={(e) => setCustom(e.target.value)}
+                  aria-describedby="custom-rule custom-notice"
+                  onChange={(e) => {
+                    setCustom(e.target.value);
+                    setCustomNotice("");
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
@@ -1346,6 +1611,14 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                 <button type="button" className="pl-btn pl-btn-ghost" onClick={addBoundary}>
                   Add
                 </button>
+              </div>
+              <div>
+                <p id="custom-notice" className="pl-interest-notice" role="status">
+                  {customNotice}
+                </p>
+                <p id="custom-rule" className="pl-fine">
+                  Up to {BOUNDARY_LIMIT} boundaries, each up to {BOUNDARY_MAX_LENGTH} characters.
+                </p>
               </div>
             </fieldset>
           </div>
@@ -1402,7 +1675,7 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
   // ---- the editor: every question on one page, filled in, saved in one go ----
   if (editMode && editing) {
     const held = me?.held;
-    const visible = isLive(editing, now) && !held && !me?.reading;
+    const visible = isLive(editing, now) && !held && !me?.reading && profileLinked === true;
     return (
       <>
         <header className="pl-pagehead pl-editor-head">
@@ -1419,19 +1692,26 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                     ? "Hidden while we look at it"
                     : editing.status === "off"
                       ? "Hidden from Browse"
-                      : me?.reading
+                      : me?.reading || profileLinked === false
                         ? "Not in Browse yet"
-                        : "Not in Browse: its time window is over"}
+                        : profileLinked === null
+                          ? "Checking Browse"
+                          : profileLinked === "failed"
+                            ? "Browse could not be checked. Trying again."
+                            : "Not in Browse: its time window is over"}
               </span>
               {editing.status === "on" ? (
                 <button
                   type="button"
                   className="pl-btn pl-btn-ghost pl-btn-sm"
-                  onClick={() => {
-                    const r = run({ type: "removeListing", listing_id: editing.id });
-                    if (!r.ok) return notify(r.error);
-                    notify("Your profile is hidden. Nobody new finds it in Browse.");
-                  }}
+                  disabled={showing}
+                  onClick={() =>
+                    void show(
+                      "removeListing",
+                      editing.id,
+                      "Your profile is hidden. Nobody new finds it in Browse.",
+                    )
+                  }
                 >
                   Hide from Browse
                 </button>
@@ -1439,11 +1719,10 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                 <button
                   type="button"
                   className="pl-btn pl-btn-ghost pl-btn-sm"
-                  onClick={() => {
-                    const r = run({ type: "turnBackOn", listing_id: editing.id });
-                    if (!r.ok) return notify(r.error);
-                    notify("Your profile is visible in Browse again.");
-                  }}
+                  disabled={showing}
+                  onClick={() =>
+                    void show("turnBackOn", editing.id, "Your profile is visible in Browse again.")
+                  }
                 >
                   Show in Browse again
                 </button>
@@ -1526,7 +1805,9 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
           {step === "words" ? (
             <p className="pl-meta">
               {created
-                ? "Your profile is made. Only its pictures and videos are left to save. Its answers can be changed in My profile."
+                ? wordsLeft
+                  ? "Your profile is made. What you wrote about yourself, its pictures and its videos are left to save."
+                  : "Your profile is made. Only its pictures and videos are left to save. Its answers can be changed in My profile."
                 : `New profiles appear on ${appName()} only. You can choose other apps in My profile.`}
             </p>
           ) : null}
@@ -1554,7 +1835,9 @@ export function ProfileWizard({ mode }: { mode: "create" | "edit" }) {
                   ? "One moment"
                   : step === "words"
                     ? created
-                      ? "Save the gallery again"
+                      ? wordsLeft
+                        ? "Save again"
+                        : "Save the gallery again"
                       : "Create your profile"
                     : step === "picture" && !pic.url
                       ? "Skip for now"
@@ -1612,6 +1895,7 @@ export function PictureStep({
   setSavedVideos,
   galleryReady,
   galleryError,
+  onGalleryRetry,
   onBusy,
 }: {
   pic: PictureDraft;
@@ -1628,6 +1912,8 @@ export function PictureStep({
   setSavedVideos: (videos: GalleryVideo[]) => void;
   galleryReady: boolean;
   galleryError: string;
+  /** reads the gallery again after it could not be loaded */
+  onGalleryRetry: () => void;
   onBusy: (busy: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -1743,7 +2029,7 @@ export function PictureStep({
       );
       setExtraImages([...extraImages, ...prepared]);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "One picture could not be read.");
+      setError(memberMessage(cause, "One picture could not be read. Try another one."));
     } finally {
       setBusy(false);
     }
@@ -1761,7 +2047,7 @@ export function PictureStep({
       setVideos([...videos, file]);
       setError("");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "That video could not be read.");
+      setError(memberMessage(cause, "That video could not be read. Try another one."));
     } finally {
       setBusy(false);
     }
@@ -1774,7 +2060,10 @@ export function PictureStep({
       ) : null}
       {galleryError ? (
         <p className="pl-error" role="alert">
-          {galleryError}
+          {galleryError}{" "}
+          <button type="button" className="pl-btn pl-btn-ghost pl-btn-sm" onClick={onGalleryRetry}>
+            Try again
+          </button>
         </p>
       ) : null}
       {!galleryReady ? <p className="pl-fine">Loading your gallery…</p> : null}

@@ -106,6 +106,12 @@ export function householdForWrite(input: FinishInput, me: Me, state: State): Hou
   };
 }
 
+/**
+ * What the database leaves of a profile whose original was gone (`inactivate_odp_profile`). A member can
+ * write the same headline, but never a profile that is open to nothing: `finish_wizard` refuses it.
+ */
+const isEmptied = (l: Listing): boolean => l.headline === "Removed profile" && !l.open_to?.length;
+
 type PublicTags = { tags?: string[] | undefined; interests?: string[] | undefined };
 
 export function listingForWrite(input: FinishInput, h: Household, state: State): Listing {
@@ -120,7 +126,10 @@ export function listingForWrite(input: FinishInput, h: Household, state: State):
     ...(input.listing.game ? { game: input.listing.game } : {}),
     headline: input.listing.headline, note: input.listing.note ?? "",
     boundaries: input.listing.boundaries ?? [], when: input.listing.when ?? { kind: "open" },
-    status: "on", posted_via: "person",
+    // An edit never shows a hidden profile: only "Show in Browse again" does. A new one starts visible,
+    // and so does one whose original was gone and is written again.
+    status: old && !isEmptied(old) ? old.status : "on",
+    posted_via: "person",
     created_at: old?.created_at ?? new Date().toISOString(),
     last_confirmed_at: new Date().toISOString(),
   };
@@ -184,6 +193,20 @@ export async function refreshPortableProjection(connection: SpaceConnection): Pr
   return { active: data.active };
 }
 
+/**
+ * Hidden or shown again: Browse follows at once. The change itself is saved by then, so a server that is
+ * busy is asked once more and otherwise only costs time (the scheduled refresh comes within half an hour).
+ */
+async function followInBrowse(connection: SpaceConnection): Promise<void> {
+  for (const wait of [1500, 0]) {
+    try { await refreshPortableProjection(connection); return; }
+    catch (error) {
+      if (!wait) console.warn("Browse follows with the next refresh", error);
+      else await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+}
+
 /** Moves an existing Cherishly profile into the member's AT account without changing local IDs. */
 export async function migrateExistingProfile(connection: NonNullable<Awaited<ReturnType<typeof restoreSpace>>>): Promise<string | null> {
   requireOwnerSpace(connection);
@@ -194,7 +217,7 @@ export async function migrateExistingProfile(connection: NonNullable<Awaited<Ret
   const state = data.state as State;
   const household = householdOfPerson(state, me.person_id);
   const listing = household && profileOf(state, household.id);
-  if (!household || !listing) return null;
+  if (!household || !listing || isEmptied(listing)) return null;
   assertLinkedDid(await ownLinkedDid(household.id), connection.did);
   const record = profileRecord(household, {}, await ownMemberKeys());
   let movedImageCid: string | null = null;
@@ -218,7 +241,7 @@ export async function migrateExistingProfile(connection: NonNullable<Awaited<Ret
     record["pictureKind"] = kind;
   }
   await connection.space.putRawRecord(connection.did, "com.opendatingprotocol.profile", record);
-  await connection.space.saveListing(connection.did, { ...listing, status: "on" });
+  await connection.space.saveListing(connection.did, listing);
   const readback = await connection.space.getProfile(connection.did);
   if (!readback || readback["displayName"] !== record["displayName"])
     throw new Error("Your AT profile did not read back after migration");
@@ -285,8 +308,17 @@ export async function syncPortableFromState(me: Me, state: State): Promise<void>
     return;
   }
   requireOwnerSpace(connection);
-  await connection.space.saveProfile(connection.did, household, await ownMemberKeys());
-  await connection.space.saveListing(connection.did, listing);
+  if (isEmptied(listing)) {
+    // The account keeps the original, and only whether it is shown may change in it.
+    const entry = await connection.space.getListingEntry(connection.did);
+    if (!entry || !(await connection.space.getProfile(connection.did)))
+      throw new Error("Your profile is empty. Fill it in under My profile and save it.");
+    await connection.space.putRawRecord(connection.did, "com.opendatingprotocol.listing", { ...entry.value, status: listing.status }, entry.rkey);
+  } else {
+    await connection.space.saveProfile(connection.did, household, await ownMemberKeys());
+    await connection.space.saveListing(connection.did, listing);
+  }
+  await followInBrowse(connection);
 }
 
 export function overlayOwnSpaceProfile(state: State, me: Me, profile: RecordValue | null, listing: RecordValue | null,

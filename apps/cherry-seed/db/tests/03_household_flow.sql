@@ -148,6 +148,26 @@ set local role authenticated;
 select t.ok(not exists (select 1 from public.conversations), 'outsiders read no conversations');
 select t.ok(not exists (select 1 from public.messages), 'outsiders read no messages');
 select t.refused($q$select public.read_messages(current_setting('t.c'))$q$, null, 'nor through the function');
+select public.finish_wizard('{"kind":"single","me":{"gender":"woman"},"partners":[]}',
+  t.listing(array['men'], array['friendship'], array['vrchat'], 'Eve would like a friend'));
+do $$
+declare
+  chat_id text;
+  code text;
+  words text;
+begin
+  foreach chat_id in array array[current_setting('t.c'), 'cv_test_missing'] loop
+    begin
+      perform public.read_messages(chat_id);
+      raise exception 'An unavailable chat was opened';
+    exception when sqlstate 'P0001' then
+      get stacked diagnostics code = pg_exception_hint, words = message_text;
+      perform t.ok(code = 'not_found' and words = 'This chat is no longer available.',
+                   'the read refusal is the same for a private and an absent chat');
+    end;
+  end loop;
+end
+$$;
 select t.refused($q$select public.send_message(current_setting('t.c'), 'hi')$q$, null, 'and cannot write');
 reset role;
 

@@ -3,19 +3,24 @@ import { P256Keypair } from "@atproto/crypto";
 import { createSpaceSigHeaders } from "@atproto/space";
 import {
   assertPublicDns,
+  fetchCheckedJson,
+  labMode,
   ODP_BIND_ORIGIN,
-  plcDirectory,
   readJsonLimited,
   safeRemoteBase,
 } from "./security.ts";
-import { acceptedOrigin } from "../_shared/origins.ts";
+import { acceptedOrigin, ownOrigin } from "../_shared/origins.ts";
+import { isOwnListing } from "../_shared/app-origin.ts";
+import { readJsonObject } from "../_shared/request-json.ts";
 import {
   BlobMismatch,
+  checkedBlobResponse,
   exactly,
   memberAddress,
   verifiedBytes,
   verifiedResponse,
 } from "./blob-hash.ts";
+import { fetchProfileBlob, type ProfileBlob } from "./blob-fetch.ts";
 import { projectFeedEvents } from "./feed.ts";
 import {
   checkedProfileHost,
@@ -37,7 +42,7 @@ import {
   newPersonName,
   personUpdate,
 } from "./caps.ts";
-import { CLIENT_URI, expectedCreator, sampleSource } from "./samples.ts";
+import { rightCreator, sampleSource } from "./samples.ts";
 import {
   appIdentity,
   isDatingSpaceUri,
@@ -49,16 +54,16 @@ import {
   withHome,
   type ProfileReadIdentity,
 } from "../_shared/owner-spaces.ts";
-import { HomeBusy, homeFetch } from "../_shared/home-fetch.ts";
+import { HomeBusy, homeFetch, refuseWhenBusy } from "../_shared/home-fetch.ts";
 import { homeById, homeConfig } from "../_shared/homes.ts";
 import {
   accountHomes,
   appHome,
   connectAccount,
   refusedConnection,
-  type DidDocument,
 } from "./connect-account.ts";
 import { sharedSpaceEndpoints } from "./shared-home.ts";
+import { didDocument, repoHost } from "../_shared/did-document.ts";
 import { oneOfSecrets, sameSecret } from "../_shared/same-secret.ts";
 import { appName } from "../_shared/settings.ts";
 import {
@@ -77,6 +82,7 @@ import {
   readMediaPath,
   readRange,
   sampleMediaRows,
+  type DeclaredBlob,
   type HouseholdRow,
   type LinkRow,
   type MediaRow,
@@ -134,6 +140,54 @@ function delegationIssuer(token: string, space: string): string {
   return payload.iss;
 }
 
+/** What the shared Space's home lets this server read for the member whose token this is; null when it refuses. */
+async function memberSpaceGrant(
+  space: string,
+  delegationToken: string,
+): Promise<{ credential: string; keypair: P256Keypair } | null> {
+  const keypair = await P256Keypair.create();
+  const response = await homeFetch(
+    `${sharedSpaceHome().pdsUrl}/xrpc/com.atproto.space.authorizeSpaceSync`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ space, credentialKey: keypair.did(), delegationToken }),
+      redirect: "error",
+      signal: AbortSignal.timeout(8000),
+    },
+  );
+  if (!response.ok) return null;
+  const { credential } = await readJsonLimited<{ credential?: string }>(response);
+  if (!credential) throw new Error("Space authority returned no credential");
+  return { credential, keypair };
+}
+
+/** Use the existing client for configured homes, and checked-address TLS for discovered PDSes. */
+async function requestAtJson(url: string, options: { headers?: HeadersInit; body?: string }) {
+  const target = new URL(url);
+  if (!configuredProtocolHost(target.origin)) {
+    const response = await fetchCheckedJson(target, options);
+    await refuseWhenBusy(response);
+    return response;
+  }
+  if (options.body === undefined) await assertPublicDns(target.hostname);
+  return await homeFetch(target, {
+    ...options,
+    method: options.body === undefined ? "GET" : "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(8000),
+  });
+}
+
+function configuredProtocolHost(origin: string): boolean {
+  return labMode() ||
+    homeConfig().homes.some((home) => home.pdsUrl === origin) ||
+    verifiedHomes().some((home) => home.hosts.includes(origin));
+}
+
+const grantAtHome = (did: string, host: string, identity: ProfileReadIdentity) =>
+  ownerSpaceGrant(did, host, identity, requestAtJson);
+
 async function requireAtRecord(
   did: string,
   collection: string,
@@ -149,11 +203,8 @@ async function requireAtRecord(
     keypair,
   });
   const base = safeRemoteBase(repoHost);
-  await assertPublicDns(base.hostname);
-  const response = await homeFetch(`${base.origin}/xrpc/com.atproto.space.listRecords?${q}`, {
+  const response = await requestAtJson(`${base.origin}/xrpc/com.atproto.space.listRecords?${q}`, {
     headers,
-    redirect: "error",
-    signal: AbortSignal.timeout(8000),
   });
   if (!response.ok) {
     const error: { error?: string } = await readJsonLimited<{ error?: string }>(response).catch(
@@ -166,41 +217,6 @@ async function requireAtRecord(
     records?: { rkey: string; value: Record<string, unknown> }[];
   }>(response);
   return result.records ?? [];
-}
-
-async function didDocument(did: string): Promise<DidDocument> {
-  let didUrl: string;
-  if (did.startsWith("did:plc:")) didUrl = `${plcDirectory()}/${did}`;
-  else if (did.startsWith("did:web:")) {
-    const parts = did.slice(8).split(":").map(decodeURIComponent);
-    safeRemoteBase(`https://${parts[0]}/`);
-    if (
-      parts
-        .slice(1)
-        .some((part) => !/^[a-zA-Z0-9._-]+$/.test(part) || part === "." || part === "..")
-    )
-      throw new Error("Unsafe did:web path");
-    didUrl = `https://${parts[0]}/${parts.length > 1 ? `${parts.slice(1).join("/")}/did.json` : ".well-known/did.json"}`;
-  } else throw new Error("Unsupported AT account DID");
-  await assertPublicDns(new URL(didUrl).hostname);
-  const response = await fetch(didUrl, { redirect: "error", signal: AbortSignal.timeout(8000) });
-  if (!response.ok) throw new Error("AT account DID document unavailable");
-  const doc = await readJsonLimited<DidDocument>(response);
-  if (doc.id !== did) throw new Error("AT DID document identity mismatch");
-  return doc;
-}
-
-async function repoHost(did: string): Promise<string> {
-  const doc = await didDocument(did);
-  const endpoint = doc.service?.find(
-    (item) =>
-      (item.id === "#atproto_pds" || item.id === `${did}#atproto_pds`) &&
-      item.type === "AtprotoPersonalDataServer",
-  )?.serviceEndpoint;
-  if (!endpoint) throw new Error("AT account has no secure PDS endpoint");
-  const base = safeRemoteBase(endpoint);
-  await assertPublicDns(base.hostname);
-  return base.origin;
 }
 
 /**
@@ -379,6 +395,22 @@ async function inactivateLink(admin: SupabaseClient, link: Linked): Promise<void
   if (error) throw error;
 }
 
+/**
+ * This app's own listing among those in an account: the one with its address, else the one signed the old
+ * way that its database already links to. The other listings are other apps'.
+ */
+function ownListing<T extends { rkey: string; value: Value }>(
+  listings: T[],
+  base: string,
+  linked: string | undefined,
+): T | undefined {
+  const own = (isLinked: (rkey: string) => boolean) =>
+    listings.find(({ rkey, value }) =>
+      isOwnListing(value["createdBy"], ownOrigin(), isLinked(rkey)),
+    );
+  return own(() => false) ?? own((rkey) => `${base}/${rkey}` === linked);
+}
+
 async function projectLink(
   admin: SupabaseClient,
   link: Linked,
@@ -411,28 +443,47 @@ async function projectLink(
   // Who the listing wants to meet, in the words Cherishly stores ("anyone" is every word for a
   // person). A listing naming no audience Cherishly can store is unreadable, like a bad timing.
   const meet = listingMeet(listing);
-  const active = Boolean(
+  const readable = Boolean(
     profile?.["$type"] === PROFILE &&
     validRoster(profile["people"]) &&
     listing?.["$type"] === LISTING &&
-    listing["status"] === "on" &&
+    typeof listing["status"] === "string" &&
     matchesListingTarget(listing["profile"], `${space}/${link.did}/${PROFILE}/self`) &&
-    listing["createdBy"] === expectedCreator(sample) &&
+    rightCreator(sample, listing["createdBy"]) &&
     validTiming(listing["timing"]) &&
     meet.length > 0,
   );
-  if (!active) {
+  if (!readable) {
     await inactivateLink(admin, link);
     return;
   }
   const actual = await admin
     .from("odp_profile_links")
-    .select("household_id")
+    .select("household_id,active")
     .eq("household_id", link.household_id)
     .eq("listing_uri", link.listing_uri)
     .maybeSingle();
   if (actual.error) throw actual.error;
   if (!actual.data) return;
+  const { data: ownListings, error: ownListingsError } = await admin
+    .from("listings")
+    .select("id,status")
+    .eq("household_id", link.household_id)
+    .is("retired_at", null)
+    .limit(1);
+  if (ownListingsError) throw ownListingsError;
+  const ownListing = ownListings?.[0];
+  // A good record that is switched off is hidden, never emptied: its owner may show it again, and what
+  // is here is what they edit until then.
+  const on = listing!["status"] === "on";
+  if (!on) {
+    const hidden = await admin.rpc("hide_odp_profile", { p_household_id: link.household_id });
+    if (hidden.error) throw hidden.error;
+  }
+  // Switched off here alone since the last refresh (by the member's assistant, or because somebody left
+  // the profile): the record does not say so yet, and a refresh never shows it again by itself.
+  const offHere = !sample && actual.data.active === true && ownListing?.status === "off";
+  const shown = on && !offHere;
   const p = profile!;
   const l = listing!;
   let cover: { cover_revision: string | null; cover_kind: string | null } | undefined;
@@ -531,28 +582,25 @@ async function projectLink(
       .eq("id", person.id);
     if (error) throw error;
   }
-  const { data: ownListings, error: ownListingsError } = await admin
-    .from("listings")
-    .select("id")
-    .eq("household_id", link.household_id)
-    .is("retired_at", null)
-    .limit(1);
-  if (ownListingsError) throw ownListingsError;
-  const ownListingId = ownListings?.[0]?.id;
-  if (ownListingId) {
+  if (ownListing) {
     const { error } = await admin
       .from("listings")
       .update({
         ...listingFields(l),
-        status: "on",
-        last_confirmed_at: new Date().toISOString(),
+        // One that is shown already is not written "on" again: it may have been hidden here meanwhile.
+        ...(shown
+          ? {
+              ...(ownListing.status === "on" ? {} : { status: "on" }),
+              last_confirmed_at: new Date().toISOString(),
+            }
+          : { status: "off" }),
       })
-      .eq("id", ownListingId);
+      .eq("id", ownListing.id);
     if (error) throw error;
   }
   const { error: linkError } = await admin
     .from("odp_profile_links")
-    .update({ active: true, last_seen_at: new Date().toISOString(), ...cover })
+    .update({ active: on, last_seen_at: new Date().toISOString(), ...cover })
     .eq("household_id", link.household_id)
     .eq("listing_uri", link.listing_uri);
   if (linkError) throw linkError;
@@ -729,7 +777,7 @@ async function syncOwnerLinks(admin: SupabaseClient): Promise<{ updated: number;
         async () => {
           try {
             const host = await repoHost(link.did);
-            const grant = await ownerSpaceGrant(
+            const grant = await grantAtHome(
               link.did,
               host,
               await identityOf(admin, link.did, host),
@@ -905,7 +953,7 @@ async function syncHome(
             let result: "read" | "unavailable" | "retry";
             try {
               const host = checkedProfileHost(home, await repoHost(target.did));
-              const grant = await ownerSpaceGrant(target.did, host, home.identity);
+              const grant = await grantAtHome(target.did, host, home.identity);
               const read = (collection: string) =>
                 requireAtRecord(
                   target.did,
@@ -1095,37 +1143,44 @@ async function sampleGate(
   );
 }
 
-/** Opens one declared blob at the sample's own AT host. The body is handed on, never stored. */
-async function openSampleBlob(
+/** Opens one declared blob at its AT host without storing a copy. */
+async function openProfileBlob(
   did: string,
-  cid: string,
+  blob: DeclaredBlob,
   grant: Grant,
   host: string,
-): Promise<ReadableStream<Uint8Array>> {
+): Promise<ProfileBlob> {
   const { headers } = await createSpaceSigHeaders({
     authorization: `Atproto-Space-Credential ${grant.credential}`,
     audience: did as Parameters<typeof createSpaceSigHeaders>[0]["audience"],
     keypair: grant.keypair,
   });
   const base = safeRemoteBase(host);
-  await assertPublicDns(base.hostname);
-  const q = new URLSearchParams({ space: grant.space, repo: did, cid });
-  const response = await homeFetch(`${base.origin}/xrpc/com.atproto.space.getBlob?${q}`, {
+  const q = new URLSearchParams({ space: grant.space, repo: did, cid: blob.cid });
+  return fetchProfileBlob(
+    new URL(`${base.origin}/xrpc/com.atproto.space.getBlob?${q}`),
+    blob,
     headers,
-    redirect: "error",
-    signal: AbortSignal.timeout(15000),
-  });
-  // A credential the authority has stopped accepting is this server's problem, not a missing
-  // picture, so it is not answered as one: the caller is asked again with a fresh grant.
-  if (response.status === 401 || response.status === 403) {
-    await response.body?.cancel();
-    throw new Error(`Space media credential refused (${response.status})`);
+    configuredProtocolHost(base.origin),
+  );
+}
+
+async function respondToProfileBlob(
+  did: string,
+  blob: DeclaredBlob,
+  grant: Grant,
+  host: string,
+  headers: Record<string, string>,
+): Promise<Response | null> {
+  try {
+    const body = await openProfileBlob(did, blob, grant, host);
+    return body instanceof Uint8Array
+      ? checkedBlobResponse(body, headers)
+      : await verifiedResponse(body, blob.size, blob.cid, headers);
+  } catch (error) {
+    if (error instanceof BlobMismatch) return null;
+    throw error;
   }
-  if (!response.ok || !response.body) {
-    await response.body?.cancel();
-    throw new MediaRefusal(404, NOT_A_SAMPLE);
-  }
-  return response.body;
 }
 
 type BindInput = {
@@ -1146,7 +1201,7 @@ async function readOwnedRecord(link: { did: string; source_home?: string | null 
   if (link.source_home && !home) return null;
   const resolved = await repoHost(link.did);
   const host = home ? checkedProfileHost(home, resolved) : resolved;
-  const grant = await ownerSpaceGrant(
+  const grant = await grantAtHome(
     link.did,
     host,
     home?.identity ?? (await identityOf(adminClient(), link.did, host)),
@@ -1196,7 +1251,16 @@ async function ownedMedia(userClient: SupabaseClient, input: BindInput): Promise
       owner,
     });
     if (isManifest) {
-      return new Response(JSON.stringify(pictureManifest(profile, gates, owner)), {
+      let name = "";
+      if (!owner) {
+        const { data: shown } = await adminClient()
+          .from("households")
+          .select("display_name")
+          .eq("id", input.householdId)
+          .maybeSingle();
+        if (typeof shown?.display_name === "string") name = shown.display_name;
+      }
+      return new Response(JSON.stringify(pictureManifest(profile, gates, owner, name)), {
         status: 200,
         headers: { ...cors, "cache-control": "private, no-store" },
       });
@@ -1207,10 +1271,11 @@ async function ownedMedia(userClient: SupabaseClient, input: BindInput): Promise
     // Only an address that names its bytes, and only those bytes, checked whole before a viewer
     // gets any of them (blob-hash.ts): what the check passed is what others see.
     if (!memberAddress(blob.cid)) return noMedia();
-    const response = await verifiedResponse(
-      await openSampleBlob(linked.did, blob.cid, grant, host),
-      blob.size,
-      blob.cid,
+    const response = await respondToProfileBlob(
+      linked.did,
+      blob,
+      grant,
+      host,
       {
         ...cors,
         "content-type": blob.mime,
@@ -1269,10 +1334,11 @@ async function queuedMedia(
     // the whole blob (at most 16 MB, the record's limit) is checked against its address before the
     // check gets a byte of it; other bytes are no media, and the check records an error (blob-hash.ts)
     if (!memberAddress(blob.cid)) return noMedia();
-    const response = await verifiedResponse(
-      await openSampleBlob(link.did, blob.cid, record.grant, record.host),
-      blob.size,
-      blob.cid,
+    const response = await respondToProfileBlob(
+      link.did,
+      blob,
+      record.grant,
+      record.host,
       {
         ...cors,
         "content-type": blob.mime,
@@ -1370,25 +1436,8 @@ async function bindOwnedProfile(
     const proven = delegationIssuer(proof, legacySpace);
     if (did && did !== proven) return answer(403, { error: "AT account could not be verified" });
     did = proven;
-    const keypair = await P256Keypair.create();
-    const response = await homeFetch(
-      `${sharedSpaceHome().pdsUrl}/xrpc/com.atproto.space.authorizeSpaceSync`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          space: legacySpace,
-          credentialKey: keypair.did(),
-          delegationToken: proof,
-        }),
-        redirect: "error",
-        signal: AbortSignal.timeout(8000),
-      },
-    );
-    if (!response.ok) return answer(403, { error: "AT account could not be verified" });
-    const result = await readJsonLimited<{ credential?: string }>(response);
-    if (!result.credential) throw new Error("AT authority did not issue a credential");
-    oldGrant = { credential: result.credential, keypair };
+    oldGrant = await memberSpaceGrant(legacySpace, proof);
+    if (!oldGrant) return answer(403, { error: "AT account could not be verified" });
   }
   if (linkResult.data && linkResult.data.did !== did)
     return answer(409, { error: "This profile is already linked to another AT account" });
@@ -1414,7 +1463,7 @@ async function bindOwnedSource(
   connected: boolean,
 ): Promise<Response> {
   const host = await repoHost(did);
-  const grant = await ownerSpaceGrant(did, host, await identityOf(admin, did, host));
+  const grant = await grantAtHome(did, host, await identityOf(admin, did, host));
   if (input.operation === "refreshOwner") {
     if (!existing?.space_uri)
       return answer(409, { error: "Link your own Space before refreshing this profile" });
@@ -1453,12 +1502,15 @@ async function bindOwnedSource(
   const profile = profiles.find(
     ({ rkey, value }) => rkey === "self" && value.$type === PROFILE,
   )?.value;
-  const listing = listings.find(
-    ({ rkey, value }) =>
-      /^[234567abcdefghijklmnopqrstuvwxyz]{13}$/.test(rkey) &&
-      value.$type === LISTING &&
-      value.createdBy === CLIENT_URI &&
-      matchesListingTarget(value.profile, profileUri),
+  const listing = ownListing(
+    listings.filter(
+      ({ rkey, value }) =>
+        /^[234567abcdefghijklmnopqrstuvwxyz]{13}$/.test(rkey) &&
+        value.$type === LISTING &&
+        matchesListingTarget(value.profile, profileUri),
+    ),
+    `${grant.space}/${did}/${LISTING}`,
+    existing?.listing_uri,
   );
   if (!profile || !listing || !validRoster(profile.people))
     return answer(409, { error: "Save the profile and listing to your own Space first" });
@@ -1591,7 +1643,7 @@ async function serveSampleMedia(
   if (!held) heldGrant = null;
   const grant = await serverGrant();
   let picked: ReturnType<typeof pickSampleBlob>;
-  let blob: ReadableStream<Uint8Array>;
+  let blob: ProfileBlob;
   try {
     const host = await sampleRepoHost(allowed.did);
     const records = await requireAtRecord(
@@ -1605,8 +1657,9 @@ async function serveSampleMedia(
     const profile = records.find((item) => item.rkey === "self")?.value;
     if (!profile) throw new MediaRefusal(404, NOT_A_SAMPLE);
     picked = pickSampleBlob(profile, target.kind, target.index);
-    blob = await openSampleBlob(allowed.did, picked.blob.cid, grant, host);
+    blob = await openProfileBlob(allowed.did, picked.blob, grant, host);
   } catch (error) {
+    if (error instanceof BlobMismatch) throw new MediaRefusal(404, NOT_A_SAMPLE);
     // A grant held from an earlier view may have been retired in the meantime. That is not a
     // sample without a picture, so it is read once more with a new one before anyone is told no.
     if (held && !(error instanceof MediaRefusal))
@@ -1627,25 +1680,24 @@ async function serveSampleMedia(
   try {
     span = readRange(request.headers.get("range"), size);
   } catch (error) {
-    await blob.cancel();
+    if (!(blob instanceof Uint8Array)) await blob.cancel();
     throw error;
   }
   if (request.method === "HEAD") {
-    await blob.cancel();
+    if (!(blob instanceof Uint8Array)) await blob.cancel();
     headers["content-length"] = String(span ? span.end - span.start + 1 : size);
     if (span) headers["content-range"] = `bytes ${span.start}-${span.end}/${size}`;
     return new Response(null, { status: span ? 206 : 200, headers });
   }
-  // The usual view passes the blob through without ever holding it whole. Only a player asking
-  // for a byte range needs the blob in hand, and never more of it than the record declares.
+  // The usual view from a configured home streams. A range needs the bounded, checked bytes;
+  // a blob from an external home has been checked already.
   if (!span) {
     headers["content-length"] = String(size);
-    return new Response(exactly(blob, size, picked.blob.cid), { status: 200, headers });
+    const body = blob instanceof Uint8Array ? blob : exactly(blob, size, picked.blob.cid);
+    return new Response(body, { status: 200, headers });
   }
-  const bytes = (await readSampleBytes(blob, size, picked.blob.cid)).subarray(
-    span.start,
-    span.end + 1,
-  );
+  const checked = blob instanceof Uint8Array ? blob : await readSampleBytes(blob, size, picked.blob.cid);
+  const bytes = checked.subarray(span.start, span.end + 1);
   headers["content-length"] = String(bytes.length);
   headers["content-range"] = `bytes ${span.start}-${span.end}/${size}`;
   return new Response(bytes, { status: 206, headers });
@@ -1692,12 +1744,9 @@ async function handleRequest(request: Request): Promise<Response> {
   }
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
   if (request.method !== "POST") return answer(405, { error: "Method not allowed" });
-  let input: BindInput;
-  try {
-    input = await request.json();
-  } catch {
-    return answer(400, { error: "Invalid request body" });
-  }
+  const body = await readJsonObject(request);
+  if ("error" in body) return answer(body.status, { error: body.error });
+  const input: BindInput = body.value;
   if (input.operation === "scheduled" || input.operation === "sampleBootstrap") {
     const token = webhookToken();
     const supplied = /^Bearer\s+(.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
@@ -1911,23 +1960,9 @@ async function handleRequest(request: Request): Promise<Response> {
       if (throttleError) throw throttleError;
       if (allowed !== true) return answer(200, { ok: true, updated: 0, failed: 0, skipped: true });
       const result = await withMemberSyncLease(admin, async () => {
-        const keypair = await P256Keypair.create();
-        const grantResponse = await homeFetch(
-          `${sharedSpaceHome().pdsUrl}/xrpc/com.atproto.space.authorizeSpaceSync`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              space,
-              credentialKey: keypair.did(),
-              delegationToken: input.delegationToken,
-            }),
-          },
-        );
-        if (!grantResponse.ok) throw new Error("AT account is not authorized for this Space");
-        const grant = (await grantResponse.json()) as { credential?: string };
-        if (!grant.credential) throw new Error("Space authority returned no credential");
-        return syncLinks(admin, space, grant.credential, keypair);
+        const grant = await memberSpaceGrant(space, input.delegationToken as string);
+        if (!grant) throw new Error("AT account is not authorized for this Space");
+        return syncLinks(admin, space, grant.credential, grant.keypair);
       });
       return answer(200, { ok: true, ...result });
     }
@@ -1949,23 +1984,9 @@ async function handleRequest(request: Request): Promise<Response> {
       ))
     )
       return answer(403, { error: NOT_OWNER });
-    const keypair = await P256Keypair.create();
-    const grantResponse = await homeFetch(
-      `${sharedSpaceHome().pdsUrl}/xrpc/com.atproto.space.authorizeSpaceSync`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          space,
-          credentialKey: keypair.did(),
-          delegationToken: input.delegationToken,
-        }),
-      },
-    );
-    if (!grantResponse.ok)
-      return answer(403, { error: "AT account is not authorized for this Space" });
-    const grant = (await grantResponse.json()) as { credential?: string };
-    if (!grant.credential) throw new Error("Space authority returned no credential");
+    const grant = await memberSpaceGrant(space, input.delegationToken);
+    if (!grant) return answer(403, { error: "AT account is not authorized for this Space" });
+    const { keypair } = grant;
     if (input.operation === "refreshOwn") {
       if (!existingLink || existingLink.did !== did || existingLink.space_uri !== null)
         return answer(409, { error: `This AT account is not linked to your profile on ${appName()}` });
@@ -1984,11 +2005,14 @@ async function handleRequest(request: Request): Promise<Response> {
     const profile = profiles.find(
       (item) => item.rkey === "self" && item.value["$type"] === PROFILE,
     );
-    const listing = listings.find(
-      (item) =>
-        item.value["$type"] === LISTING &&
-        item.value["createdBy"] === CLIENT_URI &&
-        matchesListingTarget(item.value["profile"], `${space}/${did}/${PROFILE}/self`),
+    const listing = ownListing(
+      listings.filter(
+        (item) =>
+          item.value["$type"] === LISTING &&
+          matchesListingTarget(item.value["profile"], `${space}/${did}/${PROFILE}/self`),
+      ),
+      `${space}/${did}/${LISTING}`,
+      existingLink?.listing_uri,
     );
     if (!profile || !listing)
       return answer(409, { error: "Save your AT profile and listing first" });

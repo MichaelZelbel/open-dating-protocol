@@ -4,7 +4,7 @@
 // The URL and the publishable key are public by design: every browser gets them. What a request
 // may do is decided in the database (row level security and the functions in db/migrations), never
 // by keeping these secret. The secret key is never used by the app.
-import { createClient, type EmailOtpType, type SupabaseClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 import { settings } from "@/config/settings";
 import { holdAccountReturn } from "@/lib/open-dating/account-return";
@@ -22,11 +22,14 @@ export const backendKey = (): string => settings().backendKey;
 export const AUTH_STORAGE_KEY = "cherishly-auth";
 
 let browserClient: SupabaseClient | null = null;
-let arrival: string | null = null;
-let checked: Promise<void> = Promise.resolve();
+type EmailLinkType = "signup" | "recovery";
+type EmailLink = { token_hash: string; type: EmailLinkType };
+export type EmailLinkResult = { type: EmailLinkType; accountId: string } | "failed" | null;
+let checked: Promise<EmailLinkResult> = Promise.resolve(null);
+let providerChecked: Promise<boolean> | null = null;
 // an email link that came while someone was signed in here: it waits for their choice
-let held: { token_hash: string; type: EmailOtpType } | null = null;
-let settleHeld: (() => void) | null = null;
+let held: EmailLink | null = null;
+let settleHeld: ((result: EmailLinkResult) => void) | null = null;
 
 /**
  * The pages an email's one-time code (?token_hash=&type=) is taken on: the confirmation link
@@ -36,11 +39,14 @@ let settleHeld: (() => void) | null = null;
  * browser into their account from an ordinary page.
  */
 export function takesEmailLink(pathname: string): boolean {
-  return (
-    pathname === "/auth/confirm" ||
-    pathname.startsWith("/auth/confirm/") ||
-    pathname === "/reset-password"
-  );
+  return emailLinkType(pathname) !== null;
+}
+
+function emailLinkType(pathname: string): EmailLinkType | null {
+  const path = pathname.replace(/\/$/, "");
+  if (path === "/reset-password") return "recovery";
+  if (/^\/auth\/confirm(?:\/[A-Za-z0-9_-]+)?$/.test(path)) return "signup";
+  return null;
 }
 
 /** Whether this browser holds a login (read from storage, before the client has started). */
@@ -55,40 +61,23 @@ export function storedLogin(): boolean {
   }
 }
 
-/** Takes the one-time code out of the address, keeping everything else the page was given. */
-function addressWithoutCode(): URL {
-  const url = new URL(window.location.href);
-  url.searchParams.delete("token_hash");
-  url.searchParams.delete("type");
-  return url;
+async function exchange(client: SupabaseClient, link: EmailLink): Promise<EmailLinkResult> {
+  try {
+    const { data, error } = await client.auth.verifyOtp(link);
+    const accountId = data.session?.user.id;
+    return error || !accountId ? "failed" : { type: link.type, accountId };
+  } catch {
+    return "failed";
+  }
 }
 
-function exchange(
-  client: SupabaseClient,
-  link: { token_hash: string; type: EmailOtpType },
-): Promise<void> {
-  arrival = link.type;
-  const done = (message: string | null) => {
-    const url = addressWithoutCode();
-    if (message === null) return window.history.replaceState(null, "", url.toString());
-    // reload so the page reads the error from the address like any other failed link
-    url.searchParams.set("error_description", message);
-    window.location.replace(url.toString());
-  };
-  return client.auth
-    .verifyOtp({ token_hash: link.token_hash, type: link.type })
-    .then(({ error }) => done(error ? error.message : null))
-    .catch(() => done("Link could not be checked"));
-}
-
-/**
- * How this page load arrived, read from the address before the client takes the session out of it:
- * "recovery" after a password-reset link, "signup" after a confirmation link, otherwise null. A link
- * that waits for the person's choice (emailLinkHeld) counts only once it is used.
- */
-export function arrivedVia(): string | null {
-  if (typeof window !== "undefined" && !browserClient) db();
-  return arrival;
+async function exchangeProvider(client: SupabaseClient, code: string): Promise<boolean> {
+  try {
+    const { data, error } = await client.auth.exchangeCodeForSession(code);
+    return !error && Boolean(data.session);
+  } catch {
+    return false;
+  }
 }
 
 /** The browser's client, signed in as the person (session in local storage). */
@@ -97,14 +86,25 @@ export function db(): SupabaseClient {
   if (browserClient) return browserClient;
   // first: an answer from an account's home looks like a sign-in link to the client below
   holdAccountReturn();
-  const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-  arrival = hash.get("access_token") ? hash.get("type") : null;
-  // Emails link to our own address with a one-time code (Gmail dropped mails that linked to the
-  // Supabase verify address); the code is exchanged for the session here.
-  const q = new URLSearchParams(window.location.search);
-  const token_hash = q.get("token_hash");
-  const type = q.get("type") as EmailOtpType | null;
-  const link = token_hash && type ? { token_hash, type } : null;
+  const url = new URL(window.location.href);
+  const q = url.searchParams;
+  const hash = new URLSearchParams(url.hash.slice(1));
+  const tokenHash = q.get("token_hash");
+  const type = emailLinkType(url.pathname);
+  const link = tokenHash && type && q.get("type") === type ? { token_hash: tokenHash, type } : null;
+  const providerReturn = url.pathname.replace(/\/$/, "") === "/signin";
+  const providerCode = providerReturn ? q.get("code") : null;
+  const legacySession = hash.has("access_token") || hash.has("refresh_token");
+  // Keep credentials out of the address while a link is checked or waits for the person's choice.
+  if (q.has("token_hash") || (providerReturn && q.has("code")) || legacySession) {
+    if (q.has("token_hash")) {
+      q.delete("token_hash");
+      q.delete("type");
+    }
+    if (providerReturn) q.delete("code");
+    if (legacySession) url.hash = "";
+    window.history.replaceState(window.history.state, "", url);
+  }
   // read before the client starts, which may refresh or drop the stored session
   const signedIn = link ? storedLogin() : false;
   const client = createClient(backendUrl(), backendKey(), {
@@ -112,15 +112,14 @@ export function db(): SupabaseClient {
       storageKey: AUTH_STORAGE_KEY,
       persistSession: true,
       autoRefreshToken: true,
-      detectSessionInUrl: true,
-      // the confirmation and reset links work on any device, not only in the browser that asked
-      flowType: "implicit",
+      detectSessionInUrl: false,
+      // Providers need the verifier in the browser that started sign-in. Email links still work
+      // on any device because we verify their one-time token hashes separately.
+      flowType: "pkce",
     },
   });
   browserClient = client;
-  if (link && !takesEmailLink(window.location.pathname)) {
-    window.history.replaceState(window.history.state, "", addressWithoutCode().toString());
-  } else if (link && signedIn) {
+  if (link && signedIn) {
     // Someone is signed in here already: the link may be another account's, sent to sign this
     // browser into it. It is used only once the person says so (acceptEmailLink).
     held = link;
@@ -129,7 +128,12 @@ export function db(): SupabaseClient {
     });
   } else if (link) {
     checked = exchange(client, link);
+  } else if (type && (tokenHash !== null || legacySession)) {
+    checked = Promise.resolve("failed");
   }
+  if (providerCode) providerChecked = exchangeProvider(client, providerCode);
+  else if (providerReturn && (providerCode !== null || legacySession))
+    providerChecked = Promise.resolve(false);
   return client;
 }
 
@@ -146,17 +150,16 @@ export function acceptEmailLink(): void {
   held = null;
   const settle = settleHeld;
   settleHeld = null;
-  void exchange(browserClient, link).then(() => settle?.());
+  void exchange(browserClient, link).then((result) => settle?.(result));
 }
 
 /** Drops the waiting email link unused: the account signed in here stays signed in. */
 export function declineEmailLink(): void {
   if (!held) return;
   held = null;
-  window.history.replaceState(window.history.state, "", addressWithoutCode().toString());
   const settle = settleHeld;
   settleHeld = null;
-  settle?.();
+  settle?.(null);
 }
 
 /**
@@ -164,14 +167,30 @@ export function declineEmailLink(): void {
  * session, or at once when the page came without one. Until then an older session may still be the
  * one signed in. A link that waits for the person's choice settles once they chose.
  */
-export function emailLinkChecked(): Promise<void> {
+export function emailLinkChecked(): Promise<EmailLinkResult> {
   if (typeof window !== "undefined" && !browserClient) db();
   return checked;
 }
 
-/** A client without a session: the server (the MCP door) and server rendering. */
-export function anonClient(): SupabaseClient {
+/** A provider return is exchanged before the page asks which account is signed in. */
+export function providerLinkChecked(): Promise<boolean> | null {
+  if (typeof window !== "undefined" && !browserClient) db();
+  return providerChecked;
+}
+
+/** The sign-in page has handled this load's callback. Later visits should not handle it again. */
+export function providerLinkHandled(): void {
+  providerChecked = null;
+}
+
+/** A client with no shared session: server calls, rendering, and an isolated password reset. */
+export function anonClient(storageKey?: string): SupabaseClient {
   return createClient(backendUrl(), backendKey(), {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+      ...(storageKey ? { storageKey } : {}),
+    },
   });
 }

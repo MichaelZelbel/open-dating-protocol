@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ userId: "member-one", operations: [] as string[], pdsUrl: undefined as string | undefined,
+const mocks = vi.hoisted(() => ({ userId: "member-one", operations: [] as string[], pdsUrl: "https://pds.home.example",
   /** what the server answers instead of a session: the account is the member's own */
   own: null as { code: string; did: string } | null, status: 409,
   link: null as { did: string; space_uri: string | null } | null, account: null as unknown,
@@ -19,17 +19,19 @@ vi.mock("@atproto/oauth-client-browser", () => ({
     revoke: async (did: string) => { mocks.revoked.push(did); },
   }; } },
 }));
-const token = ["eyJhbGciOiJub25lIn0", btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })), "signature"].join(".");
 vi.mock("@/lib/cherishly/client", () => ({
+  backendUrl: () => "https://backend.example",
+  backendKey: () => "public-key",
   db: () => ({
-    auth: { getUser: async () => ({ data: { user: { id: mocks.userId } }, error: null }) },
-    functions: { invoke: async (_name: string, { body }: { body: { operation: string } }) => {
-      mocks.operations.push(body.operation);
+    auth: { getUser: async () => ({ data: { user: { id: mocks.userId } }, error: null }),
+      getSession: async () => ({ data: { session: { access_token: `login-of-${mocks.userId}` } } }) },
+    functions: { invoke: async (_name: string, { body }: { body: { operation: string; handle?: boolean } }) => {
+      mocks.operations.push(body.handle ? body.operation : `${body.operation}, the old way`);
       if (mocks.own) return { data: null, error: { context: Response.json(
         { ...mocks.own, error: "A sentence for the person" }, { status: mocks.status }) } };
       const did = `did:plc:${mocks.userId}`;
-      return { data: { ok: true, did, accessJwt: token, spaceUri: `at:space/${did}/com.opendatingprotocol.datingSpace/profile`,
-        ...(mocks.pdsUrl ? { pdsUrl: mocks.pdsUrl } : {}) }, error: null };
+      return { data: { ok: true, did, handle: `handle-${mocks.operations.length}`, expiresIn: 600,
+        spaceUri: `at:space/${did}/com.opendatingprotocol.datingSpace/profile`, pdsUrl: mocks.pdsUrl }, error: null };
     } },
     rpc: async (name: string) => ({ data: name === "my_odp_link" ? mocks.link : name === "my_odp_account" ? mocks.account : null, error: null }),
   }),
@@ -52,17 +54,61 @@ describe("managed portable session", () => {
     expect(mocks.operations).toEqual(["owner-session", "owner-session"]);
   });
 
-  it("talks to the member's own home when the server names one", async () => {
-    const seen: string[] = [];
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL) => { seen.push(String(input)); return new Response("{}", { status: 404 }); }) as typeof fetch;
-    try {
-      mocks.userId = "member-three";
-      mocks.pdsUrl = "https://pds.cherishly.date";
-      const home = await restoreSpace();
-      await home?.space.getProfile(home.did);
-      expect(seen[0]).toMatch(/^https:\/\/pds\.cherishly\.date\/xrpc\/com\.atproto\.space\.getRecord\?/);
-    } finally { globalThis.fetch = realFetch; mocks.pdsUrl = undefined; }
+  describe("each call goes through the server", () => {
+    type Sent = { url: string; method: string | undefined; handle: string | null; call: string | null; login: string | null };
+    let sent: Sent[] = [];
+    let status = 404;
+    beforeEach(() => {
+      forgetOpenAccount();
+      Object.assign(mocks, { userId: "member-three", operations: [] });
+      sent = [];
+      status = 404;
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+        const headers = new Headers(init.headers);
+        sent.push({ url, method: init.method, handle: headers.get("x-account-handle"), call: headers.get("x-account-call"),
+          login: headers.get("authorization") });
+        return new Response("{}", { status });
+      });
+    });
+    afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+    it("with the handle and the login, never at the home itself", async () => {
+      const connection = await restoreSpace();
+      expect(await connection?.home()).toBe("https://pds.home.example");
+      expect(await connection?.space.getProfile(connection.did)).toBeNull();
+      const place = new URLSearchParams({ space: connection!.space.config.spaceUri, repo: connection!.did,
+        collection: "com.opendatingprotocol.profile", rkey: "self" });
+      expect(sent).toEqual([{ url: "https://backend.example/functions/v1/odp-managed", method: "POST", handle: "handle-1",
+        call: `com.atproto.space.getRecord?${place}`, login: "Bearer login-of-member-three" }]);
+      expect(mocks.operations).toEqual(["owner-session"]);
+    });
+
+    it("with a new handle once the old one is about to run out, in the middle of a long save too", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const connection = await restoreSpace();
+      vi.advanceTimersByTime(8 * 60_000);
+      await connection!.space.getProfile(connection!.did);
+      vi.advanceTimersByTime(60_001);
+      await connection!.space.getProfile(connection!.did);
+      expect(sent.map((item) => item.handle)).toEqual(["handle-1", "handle-2"]);
+    });
+
+    it("and asks anew when the server no longer takes the handle", async () => {
+      const connection = await restoreSpace();
+      status = 401;
+      await expect(connection!.space.getProfile(connection!.did)).rejects.toThrow();
+      status = 404;
+      await connection!.space.getProfile(connection!.did);
+      expect(sent.map((item) => item.handle)).toEqual(["handle-1", "handle-2"]);
+    });
+
+    it("but never for the account of whoever signed in here since", async () => {
+      const connection = await restoreSpace();
+      mocks.userId = "member-four";
+      forgetOpenAccount();
+      await expect(connection!.space.getProfile(connection!.did)).rejects.toThrow("Your profile is unavailable right now. Try again.");
+      expect(sent).toEqual([]);
+    });
   });
 });
 

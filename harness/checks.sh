@@ -45,7 +45,7 @@ static() {
   bash -n deploy/self-host/install-home.sh deploy/self-host/check-home-port.sh deploy/self-host/authority-health-generic.sh
   bash -n deploy/self-host/install-authority.sh deploy/self-host/install-production-authority.sh
   bash -n deploy/self-host/install-prerequisites.sh deploy/self-host/compose-version.sh
-  bash -n deploy/self-host/pds-user.sh deploy/self-host/pds-rate-limits.sh
+  bash -n deploy/self-host/pds-user.sh deploy/self-host/pds-rate-limits.sh deploy/self-host/service-packages.sh
   bash -n deploy/self-host/install-cherry-seed.sh deploy/self-host/cherry-seed-app-backup.sh deploy/self-host/restore-cherry-seed.sh
   bash -n deploy/cherry-seed/up.sh deploy/cherry-seed/down.sh deploy/cherry-seed/lab-certificate.sh deploy/cherry-seed/platform-check.sh
   python3 -m py_compile deploy/self-host/check-app-key.py
@@ -101,7 +101,7 @@ unit() {
   # takeover-plan.test.mjs loads the PLC libraries of the standby service
   (cd deploy/standby-service && npm ci --omit=dev --ignore-scripts >/dev/null)
   run_node deploy/standby-service/*.test.mjs
-  run_node deploy/cherry-seed/*.test.mjs
+  run_node deploy/cherry-seed/*.test.mjs demo/*.test.mjs
   run_node tools/account-migration/migrate.test.mjs
   # Linux only (flock); the test says so itself and passes quietly elsewhere
   bash tests/test-authority-health-lock.sh >/dev/null
@@ -121,6 +121,9 @@ unit() {
   if [[ -f apps/cherry-seed/package.json ]]; then
     out="$(NO_COLOR=1 FORCE_COLOR=0 run_cherry_seed test 2>&1)" || { printf '%s\n' "$out"; return 1; }
     n="$(printf '%s\n' "$out" | sed -n 's/^# pass \([0-9][0-9]*\)$/\1/p; s/^ *Tests  *\([0-9][0-9]*\) passed.*/\1/p' | tail -1)"
+    total=$((total + ${n:-0}))
+    out="$(run_cherry_seed test:functions 2>&1)" || { printf '%s\n' "$out"; return 1; }
+    n="$(printf '%s\n' "$out" | sed -n 's/^Tests  *\([0-9][0-9]*\) passed.*/\1/p' | tail -1)"
     total=$((total + ${n:-0}))
   fi
   echo "Tests  ${total} passed"

@@ -3,7 +3,7 @@
 // asking again finishes it.
 import { assert, assertEquals } from "jsr:@std/assert";
 import { P256Keypair } from "@atproto/crypto";
-import { handle } from "./index.ts";
+import { handle, profileLease } from "./index.ts";
 
 type Value = Record<string, unknown>;
 const ID = "00000000-0000-4000-8000-000000000001";
@@ -21,6 +21,9 @@ const SHARED = "at:space/did:plc:sharedaaaaaaaaaaaaaaaaaa/com.opendatingprotocol
 const INTIMATE = `at:space/${DID}/com.opendatingprotocol.intimateSpace/intimate-1`;
 const json = (value: unknown, status = 200) => Response.json(value, { status });
 const no = (status: number, error: string, message = error) => json({ error, message }, status);
+const TOKENS = { accessJwt: "the-access-token-of-the-home", refreshJwt: "the-refresh-token-of-the-home" };
+/** How the app asks today (account-call.ts). Tabs from before ask without the mark. */
+const NOW = { handle: true };
 const b64 = (value: Uint8Array) => btoa(String.fromCharCode(...value));
 
 type Space = { allowedApps: string[]; publicRead?: boolean; records: string[] };
@@ -38,13 +41,16 @@ const fresh = () => ({
     email: EMAIL, emailConfirmed: false, taken: [] as string[], signedIn: 0,
   },
   member: true, copy: true, backupKey: true, held: true, connected: false,
+  authenticated: true, partner: false, deletionAllowed: true,
   row: null as Value | null,
   /** the call that fails the next time it is made */
   fails: "",
+  /** what another request changes just before this call; `busy`: it still has the member's lease then */
+  meanwhile: null as { call: string; busy?: boolean; change: () => void } | null,
   calls: [] as string[],
 });
 type World = ReturnType<typeof fresh>;
-type Ask = (operation: string) => Promise<{ status: number; body: Value }>;
+type Ask = (operation: string, details?: Value) => Promise<{ status: number; body: Value }>;
 
 async function sealed(slot: boolean) {
   const recovery = await P256Keypair.create({ exportable: true });
@@ -61,9 +67,11 @@ function answer(world: World, call: string, body: Value): Response {
   const { home } = world;
   const space = home.spaces[String(body.space)];
   switch (call) {
-    case "auth/v1/user": return json({ id: ID, email: EMAIL, email_confirmed_at: "2026-11-16T00:00:00Z" });
+    case "auth/v1/user": return world.authenticated
+      ? json({ id: ID, email: EMAIL, email_confirmed_at: "2026-11-16T00:00:00Z" }) : no(401, "BadJwt");
     case "accounts": return json({ person_id: "p1", age: 30, adult_confirmed_at: "2026-11-16", consent_at: "2026-11-16" });
-    case "people": return json({ household_id: "h1", joined: true });
+    case "people": return String(body.id).startsWith("neq.")
+      ? json(world.partner ? [{ id: "p2" }] : []) : json({ household_id: "h1", joined: true });
     case "odp_connected_accounts": return json(world.connected ? [{ did: DID }] : []);
     case "odp_profile_links": return json(world.link && { household_id: "h1", did: DID, author_user_id: ID, space_uri: PROFILE,
       legacy_profile_uri: null, legacy_listing_uri: null, ...world.link });
@@ -74,6 +82,9 @@ function answer(world: World, call: string, body: Value): Response {
     case "rpc/leaving_of_member": return json(world.leaving);
     case "rpc/shared_account": return json(world.shared);
     case "rpc/hold_chat_copies": return json(world.held);
+    case "rpc/begin_solo_account_deletion":
+      assertEquals(body, { p_household_id: "h1" });
+      return world.deletionAllowed ? json(true) : json({ hint: "profile_changed", message: "The profile changed." }, 400);
     case "rpc/backup_email": return json(world.address);
     case "rpc/suspend_intimate_space_settings":
     case "rpc/claim_odp_owner_migration": return json("claim");
@@ -82,11 +93,15 @@ function answer(world: World, call: string, body: Value): Response {
     case "rpc/clear_intimate_space_settings": case "rpc/release_intimate_space_write": case "rpc/finish_odp_owner_migration":
       return json(null);
     case "rpc/hide_odp_profile": case "rpc/inactivate_odp_profile": world.link = { active: false, last_seen_at: new Date().toISOString() }; return json(null);
+    case "storage/v1/object/pictures":
+      assertEquals(body.prefixes, ["h1/picture.webp"]);
+      return json([]);
+    case "rpc/delete_my_account": return json({ ok: true });
 
     case "home createSession":
       if (!world.row?.did) return no(401, "AuthenticationRequired");
       home.signedIn++;
-      return json({ did: DID, accessJwt: "access", refreshJwt: "refresh", email: home.email, emailConfirmed: home.emailConfirmed });
+      return json({ did: DID, ...TOKENS, email: home.email, emailConfirmed: home.emailConfirmed });
     case "home deleteSession": home.signedIn = 0; return new Response();
     case "home createAccount":
       return home.taken.includes(String(body.email)) ? no(400, "InvalidRequest", `Email already taken: ${body.email}`) : json({ did: DID });
@@ -103,9 +118,13 @@ function answer(world: World, call: string, body: Value): Response {
     case "home deleteSpace":
       if (!space) return no(400, "SpaceNotFound");
       delete home.spaces[String(body.space)]; return json({});
+    case "home listRecords": return json({ records: [] }); // no listing of our own beside the profile
+    case "home getRecord": return no(400, "RecordNotFound");
+    case "home deleteRecord": if (space) space.records = space.records.filter((name) => name !== "profile"); return json({});
     case "home getDelegationToken": return json({ token: "proof" });
 
     case "accounts v1/admit": world.member = true; return json({ ok: true });
+    case "accounts v1/profile-directory": return json({ ok: true });
     case "accounts v1/invites": return json({ inviteCode: "i", pdsUrl: PDS });
     case "accounts v1/withdraw":
       if (!world.member) return json({ error: "This AT identity is not an active member" }, 409);
@@ -154,15 +173,26 @@ async function inWorld(change: (world: World) => void, run: (ask: Ask, world: Wo
     const url = new URL(request.url);
     const call = nameOf(url, request.method);
     const body = request.method === "GET" ? Object.fromEntries(url.searchParams) : await request.json().catch(() => ({})) as Value;
+    if (call === "storage/v1/object/pictures" || call === "rpc/delete_my_account" || call === "rpc/begin_solo_account_deletion")
+      assertEquals(request.headers.get("authorization"), "Bearer session");
     world.calls.push(call);
     if (world.fails === call) { world.fails = ""; return no(503, "InternalServerError"); }
+    if (world.meanwhile?.call === call) {
+      const { busy, change } = world.meanwhile;
+      world.meanwhile = null;
+      change();
+      if (busy) return json(null);
+    }
     return answer(world, call, body);
   };
   try {
-    await run(async (operation) => {
+    await run(async (operation, details = {}) => {
       const response = await handle(new Request("https://supabase.test/functions/v1/odp-managed", {
-        method: "POST", headers: { authorization: "Bearer session" }, body: JSON.stringify({ operation }) }));
-      return { status: response.status, body: await response.json() };
+        method: "POST", headers: { authorization: "Bearer session" }, body: JSON.stringify({ operation, ...details }) }));
+      const text = await response.text();
+      // whatever a test here asks: the account's token never leaves the server
+      for (const secret of [...Object.keys(TOKENS), ...Object.values(TOKENS)]) assert(!text.includes(secret), `${operation} answers with ${secret}`);
+      return { status: response.status, body: JSON.parse(text) };
     }, world);
   } finally {
     globalThis.fetch = kept.fetch; console.error = kept.error; console.warn = kept.warn;
@@ -249,6 +279,127 @@ Deno.test("deleting everything empties the profile and removes the chats and the
   });
 });
 
+Deno.test("a backup copy that is made while another request waits for its turn is removed too", async () => {
+  const delays = profileLease.delaysMs;
+  profileLease.delaysMs = [1];
+  const [before, enrolled] = [await sealed(false), await sealed(true)];
+  try {
+    for (const [operation, details] of [["set-backup", { enabled: false }], ["retire-sharing", {}], ["leave", {}], ["retire", {}]] as const) {
+      await inWorld((w) => { w.copy = false; }, async (ask, world) => {
+        // no copy anywhere when the request comes, and one when its turn comes
+        world.row = { ...world.row, encrypted_secret: before, backup_enrolled_at: null };
+        world.meanwhile = { call: "rpc/claim_odp_owner_migration", busy: true, change: () => {
+          world.copy = true;
+          world.row = { ...world.row, encrypted_secret: enrolled, backup_enrolled_at: "2026-12-28" };
+        } };
+        assertEquals((await ask(operation, details)).status, 200, operation);
+        assertEquals([world.meanwhile, world.copy], [null, false], operation);
+        assertEquals(world.home.spaces[PROFILE].allowedApps.includes(READER), false, operation);
+      });
+    }
+  } finally { profileLease.delaysMs = delays; }
+  // and the other way round: a page that opened the account before the profile was taken off makes no new copy
+  await inWorld((w) => { w.copy = false; }, async (ask, world) => {
+    world.row = { ...world.row, encrypted_secret: before, backup_enrolled_at: null };
+    world.meanwhile = { call: "rpc/claim_odp_owner_migration", change: () => { world.link = { active: false, last_seen_at: new Date().toISOString() }; } };
+    assertEquals((await ask("owner-session", NOW)).status, 200);
+    assert(!world.calls.some((call) => call.startsWith("backup")), "a copy of a profile that was taken off");
+  });
+});
+
+Deno.test("the edge task finishes deleting the login after the home and the old picture", async () => {
+  const edge = globalThis as { EdgeRuntime?: { waitUntil: (work: Promise<unknown>) => void } };
+  const previous = edge.EdgeRuntime;
+  const held: Promise<unknown>[] = [];
+  edge.EdgeRuntime = { waitUntil: (work) => { held.push(work); } };
+  try {
+    await inWorld(() => {}, async (ask, world) => {
+      assertEquals(await ask("delete-everything", { householdId: "h1", personId: "p1" }), { status: 200, body: { ok: true } });
+      assertEquals(held.length, 1);
+      await held[0];
+      assertEquals([world.copy, world.member, world.link?.active, world.home.spaces[CHATS]], [false, false, false, undefined]);
+      assertEquals(world.calls.slice(-2), ["storage/v1/object/pictures", "rpc/delete_my_account"]);
+    });
+  } finally {
+    if (previous) edge.EdgeRuntime = previous;
+    else delete edge.EdgeRuntime;
+  }
+});
+
+Deno.test("a deletion refuses a missing session, a stale profile, or an uncleared own home", async () => {
+  const household = { householdId: "h1", personId: "p1" };
+  await inWorld((w) => { w.authenticated = false; }, async (ask, world) => {
+    assertEquals((await ask("delete-everything", household)).status, 401);
+    assertEquals(world.calls, ["auth/v1/user"]);
+  });
+  await inWorld((w) => { w.partner = true; }, async (ask, world) => {
+    assertEquals((await ask("delete-everything", household)).body.code, "profile_changed");
+    unchanged(world);
+    assert(!world.calls.includes("rpc/delete_my_account"));
+  });
+  await inWorld(() => {}, async (ask, world) => {
+    assertEquals((await ask("delete-everything", { ...household, personId: "p2" })).body.code, "profile_changed");
+    assertEquals(world.calls, ["auth/v1/user", "accounts"]);
+  });
+  await inWorld((w) => { w.connected = true; w.row = null; }, async (ask, world) => {
+    assertEquals((await ask("delete-everything", household)).body.code, "no_permission");
+    assert(!world.calls.includes("rpc/delete_my_account"));
+    assert(!world.calls.includes("rpc/inactivate_odp_profile"));
+    assertEquals((await ask("delete-everything", { ...household, clearedOwnDid: DID })).status, 200);
+    assertEquals(world.calls.slice(-2), ["storage/v1/object/pictures", "rpc/delete_my_account"]);
+    assert(!world.calls.includes("home createSession"));
+  });
+});
+
+Deno.test("both solo retirement routes reserve the household before changing the home", async () => {
+  for (const operation of ["delete-everything", "retire"]) {
+    await inWorld((w) => { w.deletionAllowed = false; }, async (ask, world) => {
+      const details = operation === "delete-everything" ? { householdId: "h1", personId: "p1" } : {};
+      const result = await ask(operation, details);
+      assertEquals([result.status, result.body.code], [409, "profile_changed"]);
+      assertEquals(world.calls.at(-1), "rpc/begin_solo_account_deletion");
+      assert(!world.calls.includes("rpc/suspend_intimate_space_settings"));
+      assert(!world.calls.some((call) => call.startsWith("home ")));
+      unchanged(world);
+    });
+  }
+});
+
+Deno.test("an outstanding backup keeps the local account available for another deletion attempt", async () => {
+  await inWorld((w) => { w.fails = `backup enrollments/${DID}/remove`; }, async (ask, world) => {
+    const household = { householdId: "h1", personId: "p1" };
+    assertEquals((await ask("delete-everything", household)).body.code, "backup_left");
+    assert(!world.calls.includes("storage/v1/object/pictures"));
+    assert(!world.calls.includes("rpc/delete_my_account"));
+    assertEquals((await ask("delete-everything", household)).status, 200);
+    assertEquals(world.calls.slice(-2), ["storage/v1/object/pictures", "rpc/delete_my_account"]);
+  });
+});
+
+Deno.test("picture and login failures can be retried after retirement hid the profile", async () => {
+  for (const failedCall of ["storage/v1/object/pictures", "rpc/delete_my_account"]) {
+    await inWorld((w) => { w.fails = failedCall; }, async (ask, world) => {
+      const household = { householdId: "h1", personId: "p1" };
+      const first = await ask("delete-everything", household);
+      assertEquals(first.status, 503);
+      assertEquals(world.link?.active, false);
+      if (failedCall === "storage/v1/object/pictures") {
+        assertEquals(first.body.code, "picture");
+        assert(!world.calls.includes("rpc/delete_my_account"));
+      }
+      assertEquals(await ask("delete-everything", household), { status: 200, body: { ok: true } });
+      assertEquals(world.calls.slice(-2), ["storage/v1/object/pictures", "rpc/delete_my_account"]);
+    });
+  }
+  await inWorld((w) => { w.connected = true; w.row = null; w.fails = "rpc/delete_my_account"; }, async (ask, world) => {
+    const household = { householdId: "h1", personId: "p1", clearedOwnDid: DID };
+    assertEquals((await ask("delete-everything", household)).status, 503);
+    assertEquals(world.link?.active, false);
+    assertEquals(await ask("delete-everything", household), { status: 200, body: { ok: true } });
+    assertEquals(world.calls.slice(-2), ["storage/v1/object/pictures", "rpc/delete_my_account"]);
+  });
+});
+
 Deno.test("what stopped halfway never says it is done, and asking again finishes it", async () => {
   const steps = ["home createSession", "home getSpace", "home updateSpace", "identity data", `backup enrollments/${DID}/remove`,
     "accounts v1/withdraw", "off this app", "home clearRecords", "home getDelegationToken"];
@@ -280,11 +431,11 @@ Deno.test("what stopped halfway never says it is done, and asking again finishes
 
 Deno.test("somebody who stays after all gets their profile back in the app, but not while leaving may go on", async () => {
   await inWorld((w) => { w.home.spaces[PROFILE].allowedApps = [OTHER]; w.link = { active: false, last_seen_at: new Date().toISOString() }; }, async (ask, world) => {
-    assertEquals((await ask("owner-session")).status, 409);
+    assertEquals((await ask("owner-session", NOW)).status, 409);
     assertEquals(world.home.spaces[PROFILE].allowedApps, [OTHER]);
     world.link = { active: false, last_seen_at: "2026-12-01T00:00:00Z" };
     world.row!.backup_enrolled_at = null;
-    assertEquals((await ask("owner-session")).status, 200);
+    assertEquals((await ask("owner-session", NOW)).status, 200);
     assertEquals(world.home.spaces[PROFILE].allowedApps, [US, OTHER].sort());
     assert(!world.calls.some((call) => call.startsWith("backup")), "no new backup copy of a profile that was taken off");
   });
@@ -335,8 +486,33 @@ Deno.test("who leaves a shared profile cannot open its account afterwards", asyn
 
 Deno.test("who left and wants a new profile hears about the account they have", async () => {
   await inWorld((w) => { w.row = null; w.link = null; w.home.taken = [EMAIL]; }, async (ask, world) => {
-    assertEquals(await ask("owner-session"), { status: 409, body: { code: "address_taken",
+    assertEquals(await ask("owner-session", NOW), { status: 409, body: { code: "address_taken",
       error: 'There is already an account with your email address at Test Home. To go on with it, choose "I already have a dating profile from another app".' } });
     assertEquals(world.row, null, "nothing is in the way of connecting it");
+  });
+});
+
+Deno.test("no operation ever answers with the account's token, whatever is asked and however", async () => {
+  const household = { householdId: "h1", personId: "p1" };
+  const asks: [string, Value?][] = [["owner-session", NOW], ["owner-session"], ["session"], ["status"], ["home-settings"],
+    ["set-backup", { enabled: false }], ["set-backup", { enabled: true }], ["profile-sharing"], ["set-profile-sharing", { mode: "cherishly-only", appIds: [] }],
+    ["intimate-settings"], ["save-intimate-settings", { settings: { tags: [] } }], ["intimate-view", { personIds: ["p2"] }], ["intimate-retire"],
+    ["leave-look"], ["leave"], ["retire-sharing"], ["retire"], ["delete-everything", household], ["export"], ["copy-chats"], ["migrate-owner", household],
+    ["assistant-interests", { key: "k" }], ["assistant-intimate-settings", { key: "k" }], ["assistant-list-media", { key: "k" }], ["anything-else"], [""]];
+  const good: string[] = [];
+  // `ask` looks for the token in every answer
+  for (const [operation, details] of asks)
+    await inWorld(() => {}, async (ask) => { if ((await ask(operation, details)).status === 200) good.push(operation); });
+  for (const operation of ["owner-session", "status", "home-settings", "leave-look", "leave", "retire", "delete-everything"])
+    assert(good.includes(operation), `${operation} was not reached: ${good}`);
+});
+
+Deno.test("a tab from before the change is told to reload, gets no token, and nothing is signed in for it", async () => {
+  // the code already loaded in such a tab shows the server's words for this code only
+  const reload = { status: 409, body: { code: "address_taken", error: "Reload Cherishly to go on." } };
+  await inWorld(() => {}, async (ask, world) => {
+    assertEquals(await ask("owner-session"), reload);
+    assertEquals(await ask("session"), reload);
+    assert(!world.calls.some((call) => call.startsWith("home ")));
   });
 });

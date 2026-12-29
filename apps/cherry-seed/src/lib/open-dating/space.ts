@@ -4,10 +4,10 @@ import { sha256 } from "@noble/hashes/sha256";
 import { validateDatingRecord, validateListingTarget } from "./schema";
 
 import { matchesListingTarget, spaceAddress } from "../space-address";
+import { isOwnListing, PRODUCTION_ORIGIN } from "../../../supabase/functions/_shared/app-origin";
 
 export const PROFILE_COLLECTION = "com.opendatingprotocol.profile";
 export const LISTING_COLLECTION = "com.opendatingprotocol.listing";
-export const CHERISHLY_CLIENT_URI = "https://cherishly.love";
 const TID_ALPHABET = "234567abcdefghijklmnopqrstuvwxyz";
 let lastTid = 0n;
 
@@ -28,6 +28,10 @@ function newTid(): string {
 export type RecordValue = Record<string, unknown>;
 export type SpaceTransport = (path: string, init?: RequestInit) => Promise<Response>;
 export type SpaceConfig = { spaceUri: string; pdsUrl: string };
+export type RecordEntry = { rkey: string; value: RecordValue };
+/** What tells this app's own listing apart: the app's address, and the listing its database links to. */
+export type OwnListings = { origin: string; linked: () => Promise<string | null> };
+const TID = /^[234567abcdefghijklmnopqrstuvwxyz]{13}$/;
 
 export class SpaceError extends Error {
   constructor(public status: number, public code: string, message: string) {
@@ -130,12 +134,13 @@ export function profileRecord(h: Household, previous: RecordValue = {}, memberKe
   return record;
 }
 
-export function listingRecord(l: Listing, profileUri: string, previous: RecordValue = {}): RecordValue {
+export function listingRecord(l: Listing, profileUri: string, previous: RecordValue = {},
+  origin = PRODUCTION_ORIGIN): RecordValue {
   const record: RecordValue = {
     ...previous,
     $type: LISTING_COLLECTION,
     profile: profileUri,
-    createdBy: CHERISHLY_CLIENT_URI,
+    createdBy: origin,
     headline: limited(l.headline, 160, "Headline"),
     note: limited(l.note, 800, "Note"),
     meet: terms(l.meet, false, previous["meet"]),
@@ -167,12 +172,13 @@ export function profileUri(spaceUri: string, did: string): string {
 export function listingUri(spaceUri: string, did: string, rkey: string): string {
   spaceAddress(spaceUri);
   assertDid(did);
-  if (!/^[234567abcdefghijklmnopqrstuvwxyz]{13}$/.test(rkey)) throw new Error("Invalid listing TID");
+  if (!TID.test(rkey)) throw new Error("Invalid listing TID");
   return `${spaceUri}/${did}/${LISTING_COLLECTION}/${rkey}`;
 }
 
 export class DatingSpace {
-  constructor(public config: SpaceConfig, private request: SpaceTransport) {
+  constructor(public config: SpaceConfig, private request: SpaceTransport,
+    private app: OwnListings = { origin: PRODUCTION_ORIGIN, linked: async () => null }) {
     spaceAddress(config.spaceUri);
   }
 
@@ -185,6 +191,8 @@ export class DatingSpace {
     });
     if (!response.ok) {
       const error = await response.json().catch(() => ({})) as { error?: string; message?: string };
+      // a home says this in its own words; the server (_shared/home-fetch.ts) in these
+      if (response.status === 429) error.message = "Too many requests right now. Try again in a few minutes.";
       throw new SpaceError(response.status, error.error ?? "RequestFailed", error.message ?? `Space request failed (${response.status})`);
     }
     return await response.json() as T;
@@ -209,12 +217,12 @@ export class DatingSpace {
 
   getProfile(did: string) { return this.getRecord(did, PROFILE_COLLECTION); }
 
-  async listRecords(did: string, collection: string): Promise<{ rkey: string; value: RecordValue }[]> {
+  async listRecords(did: string, collection: string): Promise<RecordEntry[]> {
     assertDid(did);
-    const records: { rkey: string; value: RecordValue }[] = [];
+    const records: RecordEntry[] = [];
     let cursor: string | undefined;
     do {
-      let page: { records: { rkey: string; value: RecordValue }[]; cursor?: string };
+      let page: { records: RecordEntry[]; cursor?: string };
       try {
         page = await this.call("GET", "com.atproto.space.listRecords", { space: this.config.spaceUri, repo: did, collection, limit: 100, ...(cursor ? { cursor } : {}) });
       } catch (error) {
@@ -232,11 +240,30 @@ export class DatingSpace {
     return records;
   }
 
-  async getListingEntry(did: string): Promise<{ rkey: string; value: RecordValue } | null> {
-    const records = await this.listRecords(did, LISTING_COLLECTION);
-    return records.find((item) => item.value["createdBy"] === CHERISHLY_CLIENT_URI &&
-      matchesListingTarget(item.value["profile"], profileUri(this.config.spaceUri, did)) &&
-      /^[234567abcdefghijklmnopqrstuvwxyz]{13}$/.test(item.rkey)) ?? null;
+  /**
+   * This app's own listings among these. The database is asked for its link only when one signed the old way
+   * is there. They come back with this app's address in them, so whatever is saved from one carries it.
+   */
+  private async own(did: string, records: RecordEntry[]): Promise<RecordEntry[]> {
+    const { origin } = this.app;
+    const target = profileUri(this.config.spaceUri, did);
+    const possible = records.filter(({ value }) =>
+      isOwnListing(value["createdBy"], origin, true) && matchesListingTarget(value["profile"], target));
+    const signed = possible.filter(({ value }) => value["createdBy"] === origin);
+    if (signed.length === possible.length) return signed;
+    const linked = await this.app.linked();
+    const former = possible.find(({ rkey, value }) => value["createdBy"] !== origin &&
+      linked === `${this.config.spaceUri}/${did}/${LISTING_COLLECTION}/${rkey}`);
+    return former ? [...signed, { ...former, value: { ...former.value, createdBy: origin } }] : signed;
+  }
+
+  /** Every listing this app has written into this account. */
+  async ownListings(did: string): Promise<RecordEntry[]> {
+    return await this.own(did, await this.listRecords(did, LISTING_COLLECTION));
+  }
+
+  async getListingEntry(did: string): Promise<RecordEntry | null> {
+    return (await this.ownListings(did)).find((item) => TID.test(item.rkey)) ?? null;
   }
 
   async getListing(did: string) { return (await this.getListingEntry(did))?.value ?? null; }
@@ -269,26 +296,22 @@ export class DatingSpace {
 
   async saveListing(did: string, listing: Listing): Promise<RecordValue> {
     const existing = await this.getListingEntry(did);
-    const record = listingRecord(listing, profileUri(this.config.spaceUri, did), existing?.value ?? {});
-    const rkey = existing?.rkey && /^[234567abcdefghijklmnopqrstuvwxyz]{13}$/.test(existing.rkey) ? existing.rkey : newTid();
+    const record = listingRecord(listing, profileUri(this.config.spaceUri, did), existing?.value ?? {}, this.app.origin);
+    const rkey = existing?.rkey ?? newTid();
     await this.put(did, LISTING_COLLECTION, record, rkey);
     return await this.getRecord(did, LISTING_COLLECTION, rkey) ?? record;
   }
 
   async deleteProfile(did: string): Promise<void> {
-    for (const item of await this.listRecords(did, LISTING_COLLECTION)) {
-      if (item.value["createdBy"] === CHERISHLY_CLIENT_URI &&
-          matchesListingTarget(item.value["profile"], profileUri(this.config.spaceUri, did)))
-        await this.deleteRecord(did, LISTING_COLLECTION, item.rkey);
-    }
+    for (const item of await this.ownListings(did))
+      await this.deleteRecord(did, LISTING_COLLECTION, item.rkey);
     await this.deleteRecord(did, PROFILE_COLLECTION);
   }
 
   async deleteListing(did: string, rkey: string): Promise<void> {
     const listing = await this.getRecord(did, LISTING_COLLECTION, rkey);
     if (!listing) return;
-    if (listing["createdBy"] !== CHERISHLY_CLIENT_URI ||
-        !matchesListingTarget(listing["profile"], profileUri(this.config.spaceUri, did)))
+    if (!(await this.own(did, [{ rkey, value: listing }])).length)
       throw new Error("Cannot remove another client's listing");
     await this.deleteRecord(did, LISTING_COLLECTION, rkey);
   }

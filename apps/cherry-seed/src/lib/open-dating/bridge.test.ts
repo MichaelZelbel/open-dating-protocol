@@ -44,7 +44,7 @@ it("recreates an inactive source from entered fields rather than purged placehol
   const me = { person_id: "p1", name: "Owner", age: 35 } as Me;
   const state = { households: [{ id: "hh1", kind: "single", display_name: "Removed profile", about: "",
     people: [{ id: "p1", name: "Member", age: 0, genders: ["Another word"], joined: true }] }],
-    listings: [{ id: "li1", household_id: "hh1", status: "off", headline: "Removed profile", retired: false }] } as unknown as State;
+    listings: [{ id: "li1", household_id: "hh1", status: "off", headline: "Removed profile", open_to: [], retired: false }] } as unknown as State;
   const input = { household: { kind: "single", me: { genders: ["Woman"] }, partners: [], about: "A fresh start" },
     listing: { meet: ["Woman"], open_to: ["dating"], where: ["vrchat"], headline: "A fresh start" },
     edit_listing_id: "li1" } as FinishInput;

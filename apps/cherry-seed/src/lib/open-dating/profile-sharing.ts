@@ -10,7 +10,8 @@ export type ConnectedApp = { id: string; name: string };
 
 type SharingResult =
   | { ok: true; sharing: ProfileSharing; apps: ConnectedApp[] }
-  | { ok: false; error: string };
+  | { ok: false; ownAccount: true }
+  | { ok: false; error: string; ownAccount?: false };
 
 const modes: ReadonlySet<ProfileSharing["mode"]> = new Set(["cherishly-only", "selected", "all"]);
 
@@ -40,7 +41,16 @@ async function requestSharing(sharing?: ProfileSharing): Promise<SharingResult> 
         : { operation: "profile-sharing" },
     });
     if (error?.context instanceof Response) {
-      const body = await error.context.json().catch(() => null) as { error?: unknown } | null;
+      const body = (await error.context.json().catch(() => null)) as {
+        code?: unknown;
+        error?: unknown;
+      } | null;
+      if (
+        error.context.status === 409 &&
+        (body?.code === "own_account" || body?.code === "own_password")
+      ) {
+        return { ok: false, ownAccount: true };
+      }
       if (typeof body?.error === "string") return { ok: false, error: plainText(body.error) };
     }
     if (error || !data?.ok || !isSharing(data.sharing) || !Array.isArray(data.apps) || !data.apps.every(isApp)) {

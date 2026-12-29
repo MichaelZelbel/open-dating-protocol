@@ -5,7 +5,6 @@
 import assert from 'node:assert/strict'
 import { createHash, X509Certificate } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import https from 'node:https'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -39,17 +38,10 @@ function buildLab() {
   const [edgeBind, edgePort] = execFileSync('docker', ['port', `${project}-home-edge-1`, '443/tcp'], { encoding: 'utf8' }).trim().split('\n')[0].split(/:(?=\d+$)/)
   const cert = new X509Certificate(fs.readFileSync(path.join(work, 'tls', 'cert.pem')))
   const spki = createHash('sha256').update(cert.publicKey.export({ type: 'spki', format: 'der' })).digest('base64')
-  const homeHost = new URL(first.home.pdsUrl).host
-  return { project, work, stateDir, ca: path.join(work, 'tls', 'ca.pem'), first, second, apps, mailPort, mailPage: `http://127.0.0.1:${mailPort}`, mailName: 'https://mail.odp.test', homeUrl: first.home.pdsUrl, homeHost,
+  return { project, work, stateDir, ca: path.join(work, 'tls', 'ca.pem'), first, second, apps, mailPort, mailPage: `http://127.0.0.1:${mailPort}`, mailName: 'https://mail.odp.test', homeUrl: first.home.pdsUrl,
     edgeBind, edgePort, spki, sheetDir: path.join(work, 'sheet'),
     /** The flags that let a Chromium reach every name of the lab through the edge and trust only the lab certificate's key. */
-    browserFlags: [`--host-resolver-rules=MAP *.odp.test ${edgeBind}:${edgePort}, MAP *.odp.lab ${edgeBind}:${edgePort}, MAP plc.directory ${edgeBind}:${edgePort}`, `--ignore-certificate-errors-spki-list=${spki}`],
-    /** A request to the home by its https name through the edge (this machine cannot resolve the lab's names). */
-    homeAsk: (route, headers = {}) => new Promise((resolve, reject) => https.request({ host: edgeBind, port: Number(edgePort), servername: homeHost, path: route, headers: { host: homeHost, ...headers }, ca: fs.readFileSync(path.join(work, 'tls', 'ca.pem')), timeout: 20_000 }, answer => {
-      let body = ''
-      answer.on('data', chunk => { body += chunk })
-      answer.on('end', () => resolve({ status: answer.statusCode, ok: answer.statusCode < 300, body }))
-    }).on('error', reject).end()) }
+    browserFlags: [`--host-resolver-rules=MAP *.odp.test ${edgeBind}:${edgePort}, MAP *.odp.lab ${edgeBind}:${edgePort}, MAP plc.directory ${edgeBind}:${edgePort}`, `--ignore-certificate-errors-spki-list=${spki}`] }
 }
 
 /** Mail the homes and the apps sent, newest first, read from the lab's mail page: [{ time, to, code }]. */
@@ -115,13 +107,13 @@ export async function copyChats(app, until, seconds = 120) {
   }
 }
 /** What a person's own account at the home holds as chats (read with the app's own open session of the account). */
-export async function ownChats(app, person, lab = keptLab()) {
+export async function ownChats(app, person) {
   const session = await ownerSession(app, person.token)
   const space = `at:space/${person.did}/com.opendatingprotocol.chatSpace/chats`
   const list = async collection => {
-    const response = await lab.homeAsk(`/xrpc/com.atproto.space.listRecords?${new URLSearchParams({ space, repo: person.did, collection })}`, { authorization: `Bearer ${session.accessJwt}` })
+    const response = await session.xrpc('com.atproto.space.listRecords', { query: { space, repo: person.did, collection } })
     if (!response.ok) return []
-    return (JSON.parse(response.body).records ?? []).map(record => record.value)
+    return (response.body.records ?? []).map(record => record.value)
   }
   return { chats: await list('com.opendatingprotocol.chat'), messages: await list('com.opendatingprotocol.chatMessage') }
 }

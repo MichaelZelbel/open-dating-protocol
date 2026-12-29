@@ -2,12 +2,19 @@ import { appName } from "@/config/settings";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatAvatar, timeOf } from "@/components/Chat";
+import { CouldNotReach, TryAgain } from "@/components/CouldNotReach";
 import { EarlierChats } from "@/components/EarlierChat";
 import { WaitingNotice } from "@/components/ReadingNotice";
-import { listConversations, listEarlierChats, type EarlierChatRow } from "@/lib/cherishly/api";
+import {
+  listConversations,
+  listEarlierChats,
+  type EarlierChatRow,
+  type Fail,
+} from "@/lib/cherishly/api";
 import { bringInMyChats, useChatLook } from "@/lib/open-dating/chat-import";
 import type { ConversationView } from "@/protocol/types";
 import { useDemo, useRequireSignIn } from "@/state/demo";
+import { StillLoading } from "@/components/StillLoading";
 
 export const Route = createFileRoute("/chats/")({
   validateSearch: (s: Record<string, unknown>): { with?: string } =>
@@ -24,13 +31,19 @@ export const Route = createFileRoute("/chats/")({
 // The conversations of the viewer's household, newest first. A chat opens when a like is
 // answered with yes; there is one per pair of profiles. Below them, chats that can only be read.
 export function Chats() {
+  const { me } = useDemo();
+  return <ChatList key={me?.person_id ?? ""} />;
+}
+
+function ChatList() {
   const { with: withId } = Route.useSearch();
   const { me, now } = useDemo();
   const allowed = useRequireSignIn();
   const navigate = useNavigate();
   const [list, setList] = useState<ConversationView[] | null>(null);
   const [earlier, setEarlier] = useState<EarlierChatRow[] | null>(null);
-  const [error, setError] = useState("");
+  // the last look failed: what was here stays, because nothing says that it is gone
+  const [failed, setFailed] = useState<Fail | null>(null);
   const looks = useRef(0);
   const look = useChatLook();
 
@@ -39,13 +52,9 @@ export function Chats() {
     if (looks.current++ % 4 === 0)
       void listEarlierChats().then((r) => setEarlier((had) => (r.ok ? r.chats : (had ?? []))));
     const r = await listConversations();
-    if (!r.ok) {
-      if (r.code !== "no_household") setError(r.error);
-      setList([]);
-      return;
-    }
-    setError("");
-    setList(r.conversations);
+    if (!r.ok && r.code !== "no_household") return setFailed(r);
+    setFailed(null);
+    setList(r.ok ? r.conversations : []);
   }, []);
 
   useEffect(() => {
@@ -85,6 +94,9 @@ export function Chats() {
   const looking = look.reading === "account" && !(me?.reading && look.end && look.end !== "read");
   // whether there is anything to look for is known in a moment: not "No chats yet." before that
   const asking = look.reading === "asked" && !me?.reading;
+  const opening = failed
+    ? false
+    : list === null || (list.length === 0 && (earlier === null || (asking && !earlier.length)));
 
   return (
     <main id="main" className="pl-page pl-chats">
@@ -95,17 +107,26 @@ export function Chats() {
           whatever you like to meet: a messenger, a world, a place.
         </p>
       </header>
-      {!allowed ||
-      !me ||
-      list === null ||
-      (list.length === 0 && (earlier === null || (asking && !earlier.length && !error))) ? (
-        <div className="pl-loading" aria-busy="true">
-          <p>Opening your chats&hellip;</p>
+      {allowed && me && list && failed ? (
+        <div className="pl-row pl-refresh-failed">
+          <p className="pl-error" role="alert">
+            {failed.code === "network"
+              ? "Could not look for new messages. Check your connection."
+              : failed.error}
+          </p>
+          <TryAgain small retry={load} />
         </div>
-      ) : error ? (
-        <p className="pl-error" role="alert">
-          {error}
-        </p>
+      ) : null}
+      {!allowed || !me || opening ? (
+        <StillLoading heading="h2">Opening your chats&hellip;</StillLoading>
+      ) : !list ? (
+        failed?.code === "network" ? (
+          <CouldNotReach heading="h2" retry={load} />
+        ) : (
+          <p className="pl-error" role="alert">
+            {failed?.error}
+          </p>
+        )
       ) : list.length === 0 && earlier?.length ? null : list.length === 0 && looking ? (
         <div className="pl-loading" aria-busy="true">
           <p>Looking for your chats from other dating apps&hellip;</p>
@@ -163,7 +184,7 @@ export function Chats() {
           ))}
         </ul>
       )}
-      {allowed && me && list !== null ? <EarlierChats chats={earlier ?? []} now={now} /> : null}
+      {allowed && me && (list || failed) ? <EarlierChats chats={earlier ?? []} now={now} /> : null}
       {allowed && me && looking && (list?.length || earlier?.length) ? (
         <p className="pl-fine" role="status">
           Looking for more chats from other dating apps&hellip;

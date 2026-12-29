@@ -91,6 +91,16 @@ export function resolveProfileSharing(input, registry, originatingAppId = 'cheri
   return { mode, appIds: selected.sort() }
 }
 
+// Apps remember the number of the last event they read and ask only for later ones. A home restored from a backup
+// would give the same numbers out again, and an app that is already past them would never hear of them, a member who
+// stopped sharing included. So at every start the numbers go on from the clock (milliseconds), which lies above all
+// that were given out before. Gaps mean nothing; the numbers only ever rise.
+export function keepFeedNumbersRising(db, tables, now = Date.now()) {
+  const raise = db.prepare('UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name=?')
+  const add = db.prepare('INSERT INTO sqlite_sequence (name,seq) VALUES (?,?)')
+  for (const table of tables) if (raise.run(now, table).changes === 0) add.run(table, now)
+}
+
 export function profileDirectory(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS owner_profiles (
     profile_id TEXT PRIMARY KEY,

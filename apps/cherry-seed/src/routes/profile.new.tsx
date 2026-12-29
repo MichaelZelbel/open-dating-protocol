@@ -34,7 +34,7 @@ function CreateProfile() {
   }, [ready, state, me, navigate]);
   // a build whose profiles are by invitation may stand something in front of the first question
   return profileGates().reduceRight(
-    (child, Gate) => <Gate>{child}</Gate>,
+    (child, Gate) => <Gate page>{child}</Gate>,
     <>
       <ProfileWizard mode="create" />
       {/* the way back for someone who stopped on the way to the account they already have */}

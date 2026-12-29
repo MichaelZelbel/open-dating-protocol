@@ -4,7 +4,8 @@
 // `who` is { name, email, page }. `walks` is the second app ({ pageBase, slug, name }); `codeFor(email, { since, kind })` returns the
 // newest code mailed to an address ('app' = six digits, 'home' = XXXXX-XXXXX); `shot(who, what)` takes a picture (or does nothing);
 // `track(who)` tells the caller whose page was used last.
-export async function acceptCookies(page) { await page.getByRole('button', { name: 'Just the essentials' }).click({ timeout: 3000 }).catch(() => {}) }
+/** Closes the cookie note: a site that counts no visits only says so ("OK"), Cherishly's own asks. */
+export async function acceptCookies(page) { await page.getByRole('button', { name: /^(OK|Just the essentials)$/ }).click({ timeout: 3000 }).catch(() => {}) }
 
 export function makeActions({ walks, codeFor, shot = async () => {}, track = () => {} }) {
   /** Sign in to an app with the code it emails (the code is read on the mail page). A new person is asked who they are first. */

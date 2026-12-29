@@ -47,7 +47,7 @@ begin
                           email_confirmed_at, raw_user_meta_data, raw_app_meta_data,
                           created_at, updated_at)
   values (id, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', email, '',
-          now(), jsonb_build_object('name', name, 'consent', true, 'birth_date',
+          now(), jsonb_build_object('name', name, 'consent', true, 'terms', '2026-11-23', 'birth_date',
                  to_char(current_date - make_interval(years => age) - interval '2 days', 'YYYY-MM-DD')),
           '{"provider":"email","providers":["email"]}', now(), now());
   update public.accounts set birth_date = null where user_id = id;

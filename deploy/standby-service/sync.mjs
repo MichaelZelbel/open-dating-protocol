@@ -1,9 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { asPlcLookup, assertPublicHttps, blobMatchesCid, classifyConnectionError, contentDigest, HttpError, jfetch, nextPrimaryDownSince, recordedDownSince } from './common.mjs'
+import { asPlcLookup, assertPublicHttps, blobMatchesCid, classifyConnectionError, contentDigest, HttpError, jfetch, logText, nextPrimaryDownSince, recordedDownSince } from './common.mjs'
 import { kemKey, pdsEndpoint, plcDocument } from './plc.mjs'
 import { chatSpace, clientMetadataUrl, MAX_CHAT_BYTES, MAX_CHAT_PAGES, MAX_CHAT_RECORDS, openReader, ownerSpace } from './space-read.mjs'
-import { currentCopyPath, hasChatCopy, readCopyManifest, removeChats, writeChats, writeCopy } from './store.mjs'
+import { blobIntact, blobPresent, copyDamage, currentCopyPath, hasChatCopy, readCopyManifest, removeChats, writeChats, writeCopy } from './store.mjs'
 
 const MAX_BLOB_BYTES = 64 * 1024 * 1024
 const MAX_REPO_BYTES = 64 * 1024 * 1024
@@ -13,6 +13,11 @@ const MAX_TOTAL_BYTES = 256 * 1024 * 1024
 const MAX_RECORD_BYTES = 16 * 1024 * 1024
 const MAX_ACTIVE_SYNCS = 2
 const MAX_WAITING_SYNCS = 16
+// How many homes the poller works on at the same time. Each has at most one sync in the pool above, so app requests
+// always find room there.
+const MAX_HOMES = 8
+// One member gets this long for the profile and the chats together, however slowly their home answers.
+const SYNC_TIME_MS = 10 * 60 * 1000
 const syncPools = new WeakMap()
 
 // A home that answers 429 is not down, it asks for fewer requests. All members of that home then wait for the time it
@@ -33,14 +38,17 @@ export function homePause(pds) {
   return 0
 }
 
+// Does the home answer nothing at all, not even the plain question whether it is there?
+const answersNothing = (home, guard) => jfetch(`${home}/xrpc/_health`, { timeout: 8000, guard, maxBytes: 64 * 1024 })
+  .then(() => false, error => classifyConnectionError(error).state === 'down')
+
 const commitRev = value => typeof value === 'string' && value.trim() ? value : null
-const getPublicRepoRevision = async (pds, did, guard) => {
-  const latest = await jfetch(`${pds}/xrpc/com.atproto.sync.getLatestCommit?${new URLSearchParams({ did })}`, { guard, maxBytes: 64 * 1024 })
+const getPublicRepoRevision = async (pds, did, options) => {
+  const latest = await jfetch(`${pds}/xrpc/com.atproto.sync.getLatestCommit?${new URLSearchParams({ did })}`, { ...options, maxBytes: 64 * 1024 })
   return commitRev(latest?.rev)
 }
 const noPublicRepo = (error, enrollment) => error.answered && error.code === 'RepoNotFound'
   && (error.status === 400 || error.status === 404) && !enrollment.last_repo_rev
-
 
 // The copy also holds the member's public repository (repo.car), so an unchanged Space revision alone does not
 // make it current. A cheap request for the public repository's latest revision settles it:
@@ -49,10 +57,10 @@ const noPublicRepo = (error, enrollment) => error.answered && error.code === 'Re
 //   none     the home returned RepoNotFound and the copy never held a repository
 //   unknown  it could not be read (a failed connection, a 5xx, or no repository although the copy has one):
 //            the copy is not confirmed current on that basis
-export async function publicRepoState(pds, did, e, { guard = false } = {}) {
+export async function publicRepoState(pds, did, e, options = {}) {
   let latest
   try {
-    latest = await getPublicRepoRevision(pds, did, guard)
+    latest = await getPublicRepoRevision(pds, did, options)
   } catch (error) {
     noteRateLimit(pds, error)
     return noPublicRepo(error, e) ? 'none' : 'unknown'
@@ -62,6 +70,18 @@ export async function publicRepoState(pds, did, e, { guard = false } = {}) {
 }
 // Only a state that says the copy matches the home moves the "confirmed current" time (last_ok_at) forward.
 export const confirmedPatch = (state, now) => (state === 'current' || state === 'none' ? { last_ok_at: now } : {})
+
+// A copy on a disk can go bad without anybody touching it, and only the member's home can replace what is lost. To read
+// every byte of every copy at each check would be too much: a check looks at the sizes, and the first one after a start
+// and then one a day reads the whole copy back. What is damaged is fetched again, as if the Space had moved.
+const FULL_CHECK_MS = 24 * 3600 * 1000
+const fullChecks = new Map()
+function findDamage(dir, now) {
+  if (now - (fullChecks.get(dir) ?? -Infinity) < FULL_CHECK_MS) return null
+  const damage = copyDamage(dir)
+  if (!damage.records && !damage.chats && !damage.media.length) fullChecks.set(dir, now)
+  return damage
+}
 
 // One task at a time per member inside this process, so a poll can never write a copy
 // back after a removal or acknowledgement deleted it.
@@ -75,8 +95,11 @@ export function withLock(did, task) {
 
 // Bring one member's copy up to date. A cheap check of the Space's commit revision comes
 // first; records and blobs are fetched only when it moved (or when forced). `allowPending`
-// is for the first copy during enrollment; every other caller needs an active enrollment.
-export function syncEnrollment(ctx, enrollment, { force = false, allowPending = false, activate = false } = {}) {
+// is for the first copy during enrollment; every other caller needs an active enrollment. `silent` comes from the poller
+// alone: the homes that answered nothing in this round, each with the moment and the error. That is then the answer for
+// every other member who lives there, so an outage is recorded for all of them at once. To ask for each of them would
+// make the round so long that copies look old because of it.
+export function syncEnrollment(ctx, enrollment, { force = false, allowPending = false, activate = false, silent } = {}) {
   const pause = homePause(enrollment.primary_pds)
   if (pause) return Promise.reject(new HttpError(503, `The member's home asked for fewer requests; try again in ${Math.ceil(pause / 60000)} min`, 'SyncBusy'))
   if (!syncPools.has(ctx)) syncPools.set(ctx, { running: 0, waiting: [], jobs: new Map() })
@@ -92,7 +115,7 @@ export function syncEnrollment(ctx, enrollment, { force = false, allowPending = 
   }
   const job = withLock(enrollment.did, () => new Promise((resolve, reject) => {
     pool.waiting.push(async () => {
-      try { resolve(await syncLocked(ctx, enrollment.did, { force, allowPending, activate })) }
+      try { resolve(await syncLocked(ctx, enrollment.did, { force, allowPending, activate, silent })) }
       catch (error) { reject(error) }
     })
     if (pool.running < MAX_ACTIVE_SYNCS) startNext()
@@ -106,11 +129,12 @@ export function syncEnrollment(ctx, enrollment, { force = false, allowPending = 
 // The profile copy first, exactly as before; the chat copy after it. A failing chat copy never fails or delays the
 // profile copy: it is recorded in the chat_* columns and shown in the status.
 async function syncLocked(ctx, did, options) {
-  const found = {}
+  const found = { deadline: Date.now() + SYNC_TIME_MS }
   let result
   try { result = await syncProfileLocked(ctx, did, options, found) } catch (error) {
-    // A profile-only fault must not leave the chat status looking current: the chat copy is still tried.
-    if (found.doc && !options.activate && !homePause(found.pds)) await syncChatsLocked(ctx, did, { ...found, force: options.force }).catch(() => {})
+    // A profile-only fault must not leave the chat status looking current: the chat copy is still tried. Not at a home
+    // that did not answer: that would only run into the same timeout once more.
+    if (found.doc && !options.activate && !homePause(found.pds) && classifyConnectionError(error).state !== 'down') await syncChatsLocked(ctx, did, { ...found, force: options.force }).catch(() => {})
     throw error
   }
   if (result?.skipped || !found.doc || homePause(found.pds)) return result
@@ -122,7 +146,7 @@ async function syncLocked(ctx, did, options) {
 // of one revision: the Space's revision is read before and after the records, and a Space that changed meanwhile is
 // read again (three tries) rather than copied half-way. Records are copied exactly as the home holds them. Nothing
 // from a record is ever written to a log, an error or a status; messages here name counts and limits only.
-export async function syncChatsLocked(ctx, did, { doc, pds, force }) {
+export async function syncChatsLocked(ctx, did, { doc, pds, force, damage, deadline }) {
   const { config, store } = ctx
   const e = store.get(did)
   if (!e || e.status !== 'active') return { skipped: true }
@@ -136,7 +160,7 @@ export async function syncChatsLocked(ctx, did, { doc, pds, force }) {
   }
   try {
     const reader = await openReader({
-      pds, did, space: chatSpace(did), key: config.attestationKey, clientId: clientMetadataUrl(config.accountsOrigin), kem: kemKey(doc), guard, redactError: true,
+      pds, did, space: chatSpace(did), key: config.attestationKey, clientId: clientMetadataUrl(config.accountsOrigin), kem: kemKey(doc), guard, redactError: true, deadline,
     }).catch(error => {
       if (error.code !== 'NotAllowedReader') throw error
       return null
@@ -148,9 +172,17 @@ export async function syncChatsLocked(ctx, did, { doc, pds, force }) {
       store.update(did, { chat_state: 'none', chat_rev: null, chat_records: 0, chat_digest: null, chat_synced_at: null, chat_checked_at: now, chat_error: null })
       return { state: 'none' }
     }
-    const readRev = async () => { try { return commitRev((await reader.commit()).commit?.rev) } catch (error) { if (error.status === 403) throw error; return null } }
+    // `unwritten`: the home knows the Space and says that nothing was ever written to it, so it has no revision yet.
+    let unwritten = false
+    const readRev = async () => {
+      try { return commitRev((await reader.commit()).commit?.rev) } catch (error) {
+        if (error.status === 403) throw error
+        unwritten = error.answered === true && error.status === 400 && error.code === 'RepoNotFound'
+        return null
+      }
+    }
     let rev = await readRev()
-    if (!force && had && rev && rev === e.chat_rev) {
+    if (!force && had && !damage?.chats && rev && rev === e.chat_rev) {
       store.update(did, { chat_state: 'ok', chat_checked_at: now, chat_error: null })
       return { state: 'ok', changed: false }
     }
@@ -158,6 +190,10 @@ export async function syncChatsLocked(ctx, did, { doc, pds, force }) {
     for (let attempt = 1; ; attempt += 1) {
       records = await reader.records(MAX_CHAT_RECORDS, { maxBytes: MAX_CHAT_BYTES, maxPages: MAX_CHAT_PAGES })
       after = await readRev()
+      if (unwritten && !rev && !after && !records.length && !had) {
+        store.update(did, { chat_state: 'ok', chat_rev: null, chat_records: 0, chat_digest: contentDigest([]), chat_synced_at: now, chat_checked_at: now, chat_error: null })
+        return { state: 'ok', changed: false, records: 0 }
+      }
       // A host that gives no revision cannot prove the read was whole.
       if (!rev || !after) throw new Error('The home gave no revision for the chat Space, so a complete copy cannot be confirmed')
       if (after === rev) break
@@ -182,22 +218,32 @@ export async function syncChatsLocked(ctx, did, { doc, pds, force }) {
   }
 }
 
-async function syncProfileLocked(ctx, did, { force, allowPending, activate }, found = {}) {
+async function syncProfileLocked(ctx, did, { force, allowPending, activate, silent }, found) {
   const { config, store } = ctx
   const e = store.get(did)
   if (!e || !(e.status === 'active' || (allowPending && e.status === 'pending'))) return { skipped: 'not syncing this enrollment' }
   const now = Date.now()
   const guard = !config.allowLocal
+  const { deadline } = found
   let downSince = recordedDownSince(e, now, config.pollSeconds)
   let answered = false
+  let home, known
   try {
     const doc = await asPlcLookup(plcDocument(config.plcUrl, did))
     const endpoint = pdsEndpoint(doc)
-    if (new URL(endpoint).origin === new URL(config.publicPds).origin) return { skipped: 'identity already points at this home' }
+    home = new URL(endpoint).origin
+    if (home === new URL(config.publicPds).origin) return { skipped: 'identity already points at this home' }
+    // The member moved since the last check. An outage belongs to the home where it was seen, so it does not come along.
+    if (originOf(e.primary_pds) !== home) {
+      if (e.primary_pds) downSince = null
+      store.update(did, { primary_pds: home, primary_down_since: downSince })
+    }
+    known = silent?.get(home)
+    if (known) throw known.error
     const pds = await assertPublicHttps(endpoint, config.allowLocal)
     Object.assign(found, { doc, pds })
     const reader = await openReader({
-      pds, did, space: ownerSpace(did), key: config.attestationKey, clientId: clientMetadataUrl(config.accountsOrigin), kem: kemKey(doc), guard,
+      pds, did, space: ownerSpace(did), key: config.attestationKey, clientId: clientMetadataUrl(config.accountsOrigin), kem: kemKey(doc), guard, deadline,
     })
     // The home has just answered, so an outage recorded before is over, however this sync ends. Without this a copy
     // that fails again and again for another reason would keep the mark of an outage long past, and look current.
@@ -213,9 +259,11 @@ async function syncProfileLocked(ctx, did, { force, allowPending, activate }, fo
     const previousBlobs = Array.isArray(previousManifest?.blobs) ? previousManifest.blobs : null
     const heldRepo = fs.existsSync(path.join(previous, 'repo.car')) ? e.last_repo_rev : null
     const copyPresent = previousManifest?.rev === rev && fs.existsSync(path.join(previous, 'records.json'))
-      && previousBlobs?.every(item => fs.existsSync(path.join(previous, 'blobs', item.cid)))
-    if (!force && rev === e.last_rev && copyPresent && (heldRepo || !e.last_repo_rev)) {
-      const publicRepo = await publicRepoState(pds, did, e, { guard })
+      && previousBlobs?.every(item => blobPresent(previous, item))
+    if (copyPresent) found.damage = findDamage(dir, now)
+    const copyWhole = copyPresent && !found.damage?.records && !found.damage?.media.length
+    if (!force && rev === e.last_rev && copyWhole && (heldRepo || !e.last_repo_rev)) {
+      const publicRepo = await publicRepoState(pds, did, e, { guard, deadline })
       if (publicRepo !== 'moved') {
         store.update(did, { last_checked_at: now, ...confirmedPatch(publicRepo, now), fail_count: 0, last_error: null, primary_down_since: null })
         return { changed: false, rev, publicRepo }
@@ -228,7 +276,7 @@ async function syncProfileLocked(ctx, did, { force, allowPending, activate }, fo
     const manifestBlobs = []
     let total = 0
     for (const cid of wanted) {
-      if (held.has(cid) && fs.existsSync(path.join(previous, 'blobs', cid))) {
+      if (held.has(cid) && blobIntact(previous, held.get(cid))) {
         total += held.get(cid).size
         if (total > MAX_TOTAL_BYTES) throw new Error('The media in the Space exceed the standby size limit')
         blobs.set(cid, null)
@@ -248,15 +296,15 @@ async function syncProfileLocked(ctx, did, { force, allowPending, activate }, fo
     let publicRepo = 'unknown'
     let latest = null
     try {
-      latest = await getPublicRepoRevision(pds, did, guard)
+      latest = await getPublicRepoRevision(pds, did, { guard, deadline })
     } catch (error) {
       noteRateLimit(pds, error)
       if (noPublicRepo(error, e)) publicRepo = 'none'
     }
     if (latest && latest !== repoRev) {
       try {
-        const { bytes } = await jfetch(`${pds}/xrpc/com.atproto.sync.getRepo?${new URLSearchParams({ did })}`, { raw: true, timeout: 60000, maxBytes: MAX_REPO_BYTES, guard })
-        if (await getPublicRepoRevision(pds, did, guard) === latest) {
+        const { bytes } = await jfetch(`${pds}/xrpc/com.atproto.sync.getRepo?${new URLSearchParams({ did })}`, { raw: true, timeout: 60000, maxBytes: MAX_REPO_BYTES, guard, deadline })
+        if (await getPublicRepoRevision(pds, did, { guard, deadline }) === latest) {
           repoCar = bytes
           repoRev = latest
         }
@@ -282,6 +330,7 @@ async function syncProfileLocked(ctx, did, { force, allowPending, activate }, fo
     const current = store.get(did)
     if (!current || !(current.status === 'active' || (allowPending && current.status === 'pending'))) return { skipped: 'enrollment changed during the sync' }
     writeCopy(dir, { records, blobs, repoCar, spaceStar, manifest })
+    fullChecks.delete(dir)
     store.update(did, {
       last_rev: rev, last_repo_rev: repoRev, last_synced_at: now, last_checked_at: now, ...confirmedPatch(publicRepo, now), record_count: records.length,
       blob_count: manifestBlobs.length, byte_count: total, digest, fail_count: 0, last_error: null, primary_down_since: null,
@@ -293,37 +342,51 @@ async function syncProfileLocked(ctx, did, { force, allowPending, activate }, fo
     return { changed: true, rev, records: records.length, blobs: manifestBlobs.length, digest }
   } catch (error) {
     if (found.pds) noteRateLimit(found.pds, error)
+    const down = classifyConnectionError(error).state === 'down'
+    // An outage that begins after the home had answered begins now, not when this sync started.
+    const failedAt = known?.at ?? (answered ? Date.now() : now)
     if (store.get(did)) {
-      // An outage that begins after the home had answered begins now, not when this sync started.
-      const failedAt = answered ? Date.now() : now
       store.update(did, {
-        last_checked_at: now, fail_count: e.fail_count + 1, last_error: String(error.message).slice(0, 300),
+        last_checked_at: now, fail_count: e.fail_count + 1, last_error: logText(error.message),
         primary_down_since: nextPrimaryDownSince(error, { primary_down_since: downSince }, failedAt),
-        ...(classifyConnectionError(error).state === 'down' ? { primary_down_seen_at: failedAt } : {}),
+        ...(down ? { primary_down_seen_at: failedAt } : {}),
       })
     }
+    // Is it the home, or only something about this member? Only a home that answers nothing at all is down for everybody.
+    if (silent && down && !known && await answersNothing(home, guard)) silent.set(home, { at: failedAt, error })
     throw error
   }
 }
 
+// Each home has a worker of its own that checks its members one after the other, so a slow home makes only its own
+// members wait. A home whose last round is not finished sits out the next one.
 export function startPolling(ctx, log = console) {
-  let running = false
-  const pass = async () => {
-    // Longest unchecked first, so members left out while their home was paused are the first ones afterwards.
-    const enrollments = ctx.store.all('active').sort((a, b) => (a.last_checked_at ?? 0) - (b.last_checked_at ?? 0)).values()
-    const worker = async () => {
-      for (let item = enrollments.next(); !item.done; item = enrollments.next()) {
-        const e = item.value
-        if (homePause(e.primary_pds)) continue
-        try { await syncEnrollment(ctx, e) } catch (error) { log.error(`sync ${e.did.slice(-6)}: ${error.message}`) }
+  const busy = new Set()
+  let waiting = []
+  const checkHome = async members => {
+    const silent = new Map()
+    let logged
+    for (const e of members) {
+      if (homePause(e.primary_pds)) return
+      try { await syncEnrollment(ctx, e, { silent }) } catch (error) {
+        // A silent home gives the same error for each of its members: one line is enough.
+        if (error !== logged) log.error(`sync ${e.did.slice(-6)}: ${logText(error.message)}`)
+        logged = error
       }
     }
-    await Promise.all(Array.from({ length: MAX_ACTIVE_SYNCS }, worker))
   }
-  const run = async () => {
-    if (running) return
-    running = true
-    try { await pass() } finally { running = false }
+  const startNext = () => {
+    while (waiting.length && busy.size < MAX_HOMES) {
+      const [home, members] = waiting.shift()
+      busy.add(home)
+      void checkHome(members).finally(() => { busy.delete(home); startNext() })
+    }
+  }
+  const run = () => {
+    // Longest unchecked first, so members left out while their home was paused are the first ones afterwards.
+    const enrollments = ctx.store.all('active').sort((a, b) => (a.last_checked_at ?? 0) - (b.last_checked_at ?? 0))
+    waiting = [...Map.groupBy(enrollments, e => originOf(e.primary_pds))].filter(([home]) => !busy.has(home))
+    startNext()
   }
   return setInterval(run, ctx.config.pollSeconds * 1000).unref()
 }

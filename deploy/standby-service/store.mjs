@@ -2,8 +2,23 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { blobMatchesCid, contentDigest } from './common.mjs'
 
 const slug = did => createHash('sha256').update(did).digest('hex').slice(0, 32)
+
+// The operator command and register-app.mjs run as root, the service runs as its own user. What root makes in the data
+// folder goes to the folder's owner, or the service could neither read, write nor delete it. Links are not followed.
+export function giveToOwner(dataDir, target, { deep = true } = {}) {
+  if (process.getuid?.() !== 0) return
+  const { uid, gid } = fs.statSync(dataDir)
+  const give = item => {
+    const found = fs.lstatSync(item, { throwIfNoEntry: false })
+    if (!found) return
+    if (deep && found.isDirectory()) for (const name of fs.readdirSync(item)) give(path.join(item, name))
+    if (found.uid !== uid || found.gid !== gid) fs.lchownSync(item, uid, gid)
+  }
+  give(target)
+}
 
 export function openStore(dataDir) {
   fs.mkdirSync(path.join(dataDir, 'copies'), { recursive: true, mode: 0o700 })
@@ -39,6 +54,7 @@ CREATE TABLE IF NOT EXISTS removals (did_hash TEXT PRIMARY KEY, enrollment_remov
     if (db.prepare('PRAGMA table_info(enrollments)').all().some(c => c.name === name)) continue
     try { db.exec(`ALTER TABLE enrollments ADD COLUMN ${name} ${type}`) } catch (error) { if (!/duplicate column/i.test(String(error.message))) throw error }
   }
+  for (const name of ['copies', 'standby.sqlite', 'standby.sqlite-wal', 'standby.sqlite-shm']) giveToOwner(dataDir, path.join(dataDir, name), { deep: false })
   const byDid = db.prepare('SELECT * FROM enrollments WHERE did=?')
   const columns = new Set(db.prepare('PRAGMA table_info(enrollments)').all().map(c => c.name))
   return {
@@ -58,6 +74,13 @@ CREATE TABLE IF NOT EXISTS removals (did_hash TEXT PRIMARY KEY, enrollment_remov
     },
     remove: did => db.prepare('DELETE FROM enrollments WHERE did=?').run(did),
     dir: did => path.join(dataDir, 'copies', slug(did)),
+    // Throws when this process cannot write where it has to. A database or a folder of another user can still be read,
+    // so without this everything looks well while no enrolment and no copy can be saved. Nothing is kept of the try.
+    checkWritable() {
+      db.exec('BEGIN IMMEDIATE')
+      try { db.prepare('INSERT OR REPLACE INTO removals (did_hash,enrollment_removed_at) VALUES (?,?)').run('write check', 0) } finally { db.exec('ROLLBACK') }
+      fs.accessSync(path.join(dataDir, 'copies'), fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK)
+    },
     recordRemoval: did => db.prepare('INSERT OR REPLACE INTO removals (did_hash,enrollment_removed_at) VALUES (?,?)').run(slug(did), Date.now()),
   }
 }
@@ -74,11 +97,33 @@ function recoverCopyPath(target) {
   if (current !== target) fs.renameSync(current, target)
 }
 
+// Wait until the disk really holds a file or folder. Without this a power cut can leave the new names with empty or
+// cut-off files behind them, after the generation before is gone.
+function flush(target, isFolder) {
+  // Windows cannot flush a folder.
+  if (isFolder && process.platform === 'win32') return
+  const fd = fs.openSync(target, isFolder ? 'r' : 'r+')
+  try { fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
+}
+function flushFolder(dir) {
+  for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (item.isDirectory()) flushFolder(path.join(dir, item.name))
+    else flush(path.join(dir, item.name), false)
+  }
+  flush(dir, true)
+}
+// Give a finished folder its place. It is complete on the disk before it gets its name.
+export function installFolder(from, to) {
+  flushFolder(from)
+  fs.renameSync(from, to)
+  flush(path.dirname(to), true)
+}
+
 function replaceCopyPath(staging, target) {
   const old = `${target}.old`
   fs.rmSync(old, { recursive: true, force: true })
   if (fs.existsSync(target)) fs.renameSync(target, old)
-  try { fs.renameSync(staging, target) }
+  try { installFolder(staging, target) }
   catch (error) { recoverCopyPath(target); throw error }
   fs.rmSync(old, { recursive: true, force: true })
 }
@@ -116,6 +161,28 @@ export function readCopy(dir) {
 
 export function readCopyManifest(dir) {
   return JSON.parse(fs.readFileSync(path.join(currentCopyPath(dir), 'manifest.json'), 'utf8'))
+}
+
+const holds = check => { try { return check() } catch { return false } }
+const blobFile = (dir, item) => path.join(currentCopyPath(dir), 'blobs', item.cid)
+// A media file of the copy is still there with its size (cheap to ask), and still has the very bytes that were fetched.
+export const blobPresent = (dir, item) => holds(() => fs.statSync(blobFile(dir, item)).size === item.size)
+export const blobIntact = (dir, item) => blobPresent(dir, item) && holds(() => blobMatchesCid(item.cid, fs.readFileSync(blobFile(dir, item))))
+
+// Read a whole copy back and say what is damaged in it: the profile records, the chat records, and each media file.
+// The two archives and the public repository carry no checksum here. A new home checks them itself when it takes them
+// in, and does so before the identity moves or with the records as the way out. `chatsExpected`: this member's chats
+// were copied, so a copy without them has lost them; otherwise it is a member who has none.
+export function copyDamage(dir, { chatsExpected = false } = {}) {
+  const current = currentCopyPath(dir)
+  const chats = currentCopyPath(path.join(current, 'chats'))
+  const recordsMatch = folder => holds(() => {
+    const read = name => JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8'))
+    return contentDigest(read('records.json')) === read('manifest.json').digest
+  })
+  let blobs = []
+  try { blobs = readCopyManifest(current).blobs } catch { /* counted as damaged records */ }
+  return { records: !recordsMatch(current), chats: fs.existsSync(chats) ? !recordsMatch(chats) : chatsExpected, media: blobs.filter(item => !blobIntact(current, item)) }
 }
 
 // The chat Space's copy, kept beside the profile copy: every record, the Space archive when the host gave one at the
@@ -170,7 +237,7 @@ export function writeSealedFile(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   const temp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`)
   try {
-    fs.writeFileSync(temp, JSON.stringify(value), { mode: 0o600 })
+    fs.writeFileSync(temp, JSON.stringify(value), { mode: 0o600, flush: true })
     fs.renameSync(temp, file)
   } catch (error) {
     fs.rmSync(temp, { force: true })
@@ -192,6 +259,9 @@ export function readAllSealed(dir) {
   return { sealed, unreadable }
 }
 
+// Is anything of a member's copy still on the disk, finished or not?
+export const holdsCopy = dir => ['', '.staging', '.old', '.takeover', '.takeover.partial'].some(end => fs.existsSync(`${dir}${end}`))
+
 // Remove the whole copy and report exactly what was deleted.
 export function destroyCopy(dir) {
   const tally = { records: 0, blobs: 0, sealed: 0, bytes: 0 }
@@ -211,6 +281,12 @@ export function destroyCopy(dir) {
     }
     count('blobs', 'blobs'); count('sealed', 'sealed')
   }
-  for (const target of [dir, `${dir}.staging`, `${dir}.old`, `${dir}.takeover`, `${dir}.takeover.partial`]) fs.rmSync(target, { recursive: true, force: true })
+  // The copy itself goes last: if anything before it cannot be deleted, the copy is still whole and the same call can be
+  // made again. A snapshot first gets the name of an unfinished one, so half of it is never taken for a whole one.
+  const [snapshot, partial] = [`${dir}.takeover`, `${dir}.takeover.partial`]
+  const remove = target => fs.rmSync(target, { recursive: true, force: true })
+  if (fs.existsSync(snapshot)) { remove(partial); fs.renameSync(snapshot, partial) }
+  for (const target of [partial, `${dir}.staging`, `${dir}.old`, dir]) if (target !== current) remove(target)
+  remove(current)
   return tally
 }

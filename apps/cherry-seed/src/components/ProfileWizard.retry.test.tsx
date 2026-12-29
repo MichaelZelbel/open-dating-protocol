@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DRAFT_KEY } from "@/lib/draft";
 import { draftFromGenders } from "@/lib/genders";
-import { createDemoState } from "@/protocol/demo-data";
 import type { State } from "@/protocol/types";
+import { madeUpState } from "@/test/made-up-state";
 
 // Creating a profile whose gallery fails to upload (a dropped mobile connection, a rate limit):
 // the profile is made, the files stay, and pressing the button again saves the gallery only. It
@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/state/demo", () => ({ useDemo: () => mocks.demo }));
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => mocks.navigate,
+  useBlocker: () => {},
   Link: ({ children }: { children: ReactNode }) => <a href="/">{children}</a>,
 }));
 vi.mock("@/lib/open-dating/gallery", () => ({
@@ -46,7 +47,7 @@ import { ProfileWizard } from "./ProfileWizard";
 
 // Sam has signed up and has no account details or profile yet; finishing makes both, for Sam
 // alone, as the draft says.
-const demoState = createDemoState(new Date());
+const demoState = madeUpState(new Date());
 const after: State = {
   ...demoState,
   households: demoState.households.map((h) =>
@@ -130,6 +131,7 @@ describe("creating a profile when the gallery upload fails", () => {
     await waitFor(() =>
       expect(notify).toHaveBeenCalledWith(
         expect.stringMatching(/Your profile is made, but its gallery was not saved/),
+        "stays",
       ),
     );
     expect(mocks.navigate).not.toHaveBeenCalled();
@@ -147,8 +149,51 @@ describe("creating a profile when the gallery upload fails", () => {
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith({ to: "/browse" }));
     expect(notify).toHaveBeenLastCalledWith(
       "Your profile is on. These are the profiles that fit you.",
+      "short",
     );
     expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+  });
+
+  it("says so when About you was not saved, and saves it before the gallery on the next press", async () => {
+    // an account with its details but without a profile
+    const bare = {
+      ...after,
+      listings: before.listings,
+      households: after.households.map((h) =>
+        h.id === "hh_sam_alex" ? { ...h, about: "", home_base: "" } : h,
+      ),
+    };
+    const run = vi
+      .fn()
+      .mockReturnValueOnce({
+        ok: true,
+        answer: Promise.resolve({ ok: false, code: "network", error: "No connection." }),
+      })
+      .mockReturnValueOnce({ ok: true, answer: Promise.resolve({ ok: true }) });
+    mocks.demo = {
+      ...mocks.demo,
+      state: bare,
+      me: { ...sam, household_id: "hh_sam_alex" },
+      run,
+    };
+    mocks.saveGallery.mockResolvedValue(undefined);
+    render(<ProfileWizard mode="create" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Create your profile" }));
+    expect(await screen.findByText(/what you wrote about yourself was not saved/)).toBeTruthy();
+    expect(mocks.saveGallery).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(localStorage.getItem(DRAFT_KEY)).toContain("Hello.");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Save again" }));
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith({ to: "/browse" }));
+    expect(run).toHaveBeenLastCalledWith({
+      type: "updateProfile",
+      about: "Hello.",
+      home_base: "",
+    });
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(mocks.demo["finish"]).toHaveBeenCalledTimes(1);
+    expect(mocks.saveGallery).toHaveBeenCalledTimes(1);
   });
 
   it("sends a person whose account has its profile already to that profile", async () => {
@@ -166,7 +211,7 @@ describe("creating a profile when the gallery upload fails", () => {
     await waitFor(() =>
       expect(mocks.navigate).toHaveBeenCalledWith({ to: "/profile", replace: true }),
     );
-    expect(mocks.demo["notify"]).toHaveBeenCalledWith(expect.stringMatching(/My profile/));
+    expect(mocks.demo["notify"]).toHaveBeenCalledWith(expect.stringMatching(/My profile/), "stays");
     expect(mocks.saveGallery).not.toHaveBeenCalled();
   });
 });

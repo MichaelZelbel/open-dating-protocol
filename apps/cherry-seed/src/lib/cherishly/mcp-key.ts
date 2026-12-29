@@ -30,7 +30,7 @@ import {
 import { isEarlierChat, ProtocolError } from "@/protocol/rules";
 import { MemoryStore } from "@/protocol/store";
 import type { AppChoices, Mandate, OpenTo, Person, State } from "@/protocol/types";
-import { DOOR_CALLS, listChats, readEarlier } from "./mcp-key-door";
+import { changeProfile, DOOR_CALLS, listChats, readEarlier } from "./mcp-key-door";
 import { call, type Rpc } from "./rpc";
 
 const READS = new Set(["find_matching_profiles", "get_profile", "list_likes"]);
@@ -199,10 +199,17 @@ export function keyCaller(
           else await call(rpc, "save_intimate_tags", { p_key: key, p_settings: a["intimate"] });
         }
         if (hasPeople || hasIntimate) return { ok: true };
-        return call(rpc, "edit_listing", {
+        const listing = changedListing(current, a);
+        return changeProfile(rpc, key, home, "edit_listing", {
           p_listing_id: current.id,
-          p_listing: definedOnly(changedListing(current, a)),
-          p_key: key,
+          // The server takes only what was named, and puts it into the listing as it is at that moment.
+          p_listing: home
+            ? Object.fromEntries(
+                Object.entries(listing)
+                  .filter(([field]) => a[field] !== undefined)
+                  .map(([field, value]) => [field, value ?? null]),
+              )
+            : definedOnly(listing),
         });
       }
       case "hide_profile": {
@@ -213,7 +220,10 @@ export function keyCaller(
           const v = await view();
           id = accountProfile(v.state, v.person_id, undefined).id;
         }
-        return call(rpc, "remove_listing", { p_listing_id: id, p_key: key });
+        const hide = (at?: AssistantHome) =>
+          changeProfile(rpc, key, at, "remove_listing", { p_listing_id: id });
+        // Hiding does not wait for a server that is away: hidden in the database is hidden.
+        return home ? hide(home).catch(() => hide()) : hide();
       }
       case "send_like":
         return call(rpc, "send_like", {
@@ -270,7 +280,7 @@ export function keyCaller(
         return requireHome(home).call("download-profile");
       default: {
         const door = DOOR_CALLS[name];
-        if (door) return door(rpc, key, a, view);
+        if (door) return door(rpc, key, a, view, home);
         const extra = extensionTools().find((e) => e.tool.name === name);
         if (!extra) throw new ProtocolError("unknown_tool", `Unknown tool: ${name}`);
         return extra.run(rpc, key, a);

@@ -2,6 +2,7 @@ import { DEFAULT_PRESET_ID, PRESETS } from "./presets";
 import { LOOK_VARS, type Picture, type Preset } from "./preset";
 import { configuredSpaceUri } from "../lib/space-address";
 import { BRAND } from "../lib/brand-defaults";
+import { appOriginOf } from "../../supabase/functions/_shared/app-origin";
 
 type Env = Record<string, string | undefined>;
 
@@ -30,6 +31,11 @@ export type Settings = {
   supportEmail: string;
   mailFrom: string;
   siteUrl: string;
+  /**
+   * What this app signs its listings with, from `ODP_APP_ORIGIN` (set the same for the server functions).
+   * Not the address in the browser's address bar: one site can be opened at two of them.
+   */
+  appOrigin: string;
   /** Who runs this site, shown on the imprint and privacy pages under an open preset. "" when not set. */
   operator: string;
   legal: Preset["legal"];
@@ -164,6 +170,7 @@ export function resolveSettings(
     supportEmail: text(env["APP_SUPPORT_EMAIL"]) || preset.supportEmail,
     mailFrom: preset.mailFrom,
     siteUrl: preset.siteUrl,
+    appOrigin: appOriginOf(text(env["ODP_APP_ID"]) || BRAND.appId, text(env["ODP_APP_ORIGIN"], 500)),
     operator: text(env["APP_OPERATOR"]),
     legal: preset.legal,
     vars,

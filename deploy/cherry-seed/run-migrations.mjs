@@ -4,6 +4,29 @@ import { migrate } from './migrate-local.mjs'
 const connectionString = process.env.DATABASE_URL
 const chatCopiesKey = process.env.CHERRY_SEED_CHAT_COPIES_KEY
 
+/** Who this app is, for its database: refusals, mails and the chats kept in members' own accounts name it. */
+const app = {
+  id: process.env.APP_ID,
+  name: process.env.APP_NAME,
+  site_url: process.env.APP_SITE_URL,
+  support_email: process.env.APP_SUPPORT_EMAIL || null,
+  mail_outbox: process.env.APP_MAIL_OUTBOX === 'true',
+}
+
+/** Written at every start, because a second run of the installer can change every one of them but the id. */
+async function configureApp() {
+  const db = new pg.Client({ connectionString })
+  await db.connect()
+  try {
+    await db.query('select public.set_own_app($1::jsonb)', [JSON.stringify(app)])
+    // Members' ages follow their birthdays.
+    await db.query('create extension if not exists pg_cron')
+    await db.query("select cron.schedule('birthday-ages', '7 0 * * *', 'select private.refresh_birthday_ages()')")
+  } finally {
+    await db.end()
+  }
+}
+
 async function configureChatCopies() {
   const db = new pg.Client({ connectionString })
   await db.connect()
@@ -42,6 +65,14 @@ try {
   })
 } catch (error) {
   console.error(error.message)
+  process.exit(1)
+}
+
+try {
+  await configureApp()
+} catch (error) {
+  // set_own_app answers with a plain sentence of its own (P0001), which names no secret.
+  console.error(`The app's own settings could not be saved: ${error.code === 'P0001' ? error.message : error.code ?? 'database error'}`)
   process.exit(1)
 }
 

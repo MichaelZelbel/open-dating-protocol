@@ -3,6 +3,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import { requestPasswordReset } from "@/lib/cherishly/api";
 import { CaptchaWidget, useCaptcha } from "@/components/Captcha";
+import { WrongAddress } from "@/components/SentTo";
 
 export const Route = createFileRoute("/forgot-password")({
   head: () => ({
@@ -14,7 +15,7 @@ export const Route = createFileRoute("/forgot-password")({
   component: Forgot,
 });
 
-function Forgot() {
+export function Forgot() {
   const id = useId();
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
@@ -47,6 +48,9 @@ function Forgot() {
           <p>
             If there is an account for <strong>{sentTo}</strong>, a link is on its way. It works
             once, for one hour.
+          </p>
+          <p>
+            <WrongAddress onChange={() => setSentTo(null)} />
           </p>
           <p className="pl-fine">
             It comes from {appName()}

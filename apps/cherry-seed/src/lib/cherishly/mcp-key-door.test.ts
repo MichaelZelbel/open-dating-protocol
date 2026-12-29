@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { createDemoState } from "@/protocol/demo-data";
+import { ProtocolError } from "@/protocol/rules";
 import type { State } from "@/protocol/types";
+import { madeUpState } from "@/test/made-up-state";
 import { mcpForKey } from "./mcp-key";
 import { queuesCheck } from "./check-queue";
 import type { Rpc } from "./rpc";
@@ -10,7 +11,7 @@ type Json = Record<string, any>;
 
 function fakeDb(refuse?: { fn: string; message: string; hint: string }) {
   const calls: { fn: string; args: Record<string, unknown> }[] = [];
-  const state: State = createDemoState(new Date());
+  const state: State = madeUpState(new Date());
   const rpc: Rpc = async (fn, args) => {
     calls.push({ fn, args });
     if (fn === "assistant_key_ok") return { data: args["p_key"] === "plk_good", error: null };
@@ -125,6 +126,85 @@ const CASES: { tool: string; args: Json; fn: string; sent: Json }[] = [
     sent: { p_token: "abc" },
   },
 ];
+
+// What changes the profile itself goes to the server, which also writes it into the record in the member's
+// account: a change made only in the database is gone with the next refresh.
+describe("a change of the profile, with the server that opens the member's account", () => {
+  const li = (state: State) => {
+    const own = state.households.find((h) => h.people.some((p) => p.id === "p_sam"))!;
+    return state.listings.find((l) => l.household_id === own.id)!.id;
+  };
+  const withHome = async (name: string, args: Json, answer: () => Promise<unknown>) => {
+    const { rpc, calls, state } = fakeDb();
+    const asked: Json[] = [];
+    const home = {
+      call: async (operation: string, given?: Json) => {
+        asked.push({ operation, ...given });
+        return answer();
+      },
+    };
+    const reply = await mcpForKey(rpc, "plk_good", msg(name, args), undefined, undefined, home);
+    const changed = calls.map(({ fn }) => fn).filter((fn) => !/_ok$|_view$|_choices$/.test(fn));
+    return { result: (reply?.body as Json)["result"], asked, changed, id: li(state) };
+  };
+  const done = async () => ({ ok: true, value: { id: "li_x", status: "on" } });
+
+  it.each<[string, Json, string, (id: string) => Json]>([
+    [
+      "change_profile",
+      { headline: "New words", city: 5, profile_id: undefined },
+      "edit_listing",
+      // only what was named: the server puts it into the listing as it is then
+      (id) => ({ p_listing_id: id, p_listing: { headline: "New words", city: null } }),
+    ],
+    ["hide_profile", {}, "remove_listing", (id) => ({ p_listing_id: id })],
+    ["show_profile", {}, "turn_back_on", (id) => ({ p_listing_id: id })],
+    ["show_profile", { profile_id: "li_9" }, "turn_back_on", () => ({ p_listing_id: "li_9" })],
+    [
+      "update_my_details",
+      { genders: ["Woman"], about: "", home_base: "Riga" },
+      "update_profile",
+      () => ({ p_genders: ["Woman"], p_about: "", p_home_base: "Riga" }),
+    ],
+    [
+      "update_partner_details",
+      { person_id: "p_2", name: "Alex", age: 40, genders: ["Man"] },
+      "update_partner",
+      () => ({ p_person_id: "p_2", p_name: "Alex", p_age: 40, p_genders: ["Man"] }),
+    ],
+  ])("%s %j asks it for %s", async (tool, args, action, values) => {
+    const { result, asked, changed, id } = await withHome(tool, args, done);
+    expect(asked).toEqual([{ operation: "change", action, values: values(id) }]);
+    expect(changed).toEqual([]);
+    // the assistant reads what the database answered, as before
+    expect(JSON.parse(result.content[0].text)).toEqual({ id: "li_x", status: "on" });
+  });
+
+  it("a refusal reaches the assistant, and the database is not asked instead", async () => {
+    const refuse = async () => {
+      throw new ProtocolError("partners_account", "Only that partner can change it.");
+    };
+    for (const [tool, args] of [
+      ["change_profile", { headline: "New words" }],
+      ["show_profile", {}],
+      ["update_my_details", { about: "x" }],
+      ["update_partner_details", { person_id: "p_2", name: "Alex" }],
+    ] as const) {
+      const { result, changed } = await withHome(tool, args, refuse);
+      expect(result.isError, tool).toBe(true);
+      expect(result.content[0].text).toContain("Only that partner can change it.");
+      expect(changed).toEqual([]);
+    }
+  });
+
+  it("hiding works in the database when the server cannot be reached", async () => {
+    const { result, changed } = await withHome("hide_profile", {}, async () => {
+      throw new ProtocolError("space_write", "away");
+    });
+    expect(result.isError).toBeUndefined();
+    expect(changed).toEqual(["remove_listing"]);
+  });
+});
 
 describe("the door tools that call one database function with the key", () => {
   for (const c of CASES) {

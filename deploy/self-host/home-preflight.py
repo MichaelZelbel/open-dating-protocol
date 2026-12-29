@@ -110,13 +110,24 @@ def is_loopback(host):
 
 
 def check_smtp(url, email_from, problems, notes, warnings):
-    parsed = urllib.parse.urlparse(url)
-    host = parsed.hostname
+    # A character such as / # ? or [ in the password ends the address early. What Python says about it repeats a part of
+    # the password, so it is never shown.
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host, port = parsed.hostname, parsed.port
+        readable = '@' not in parsed.path + parsed.query + parsed.fragment
+    except ValueError:
+        readable = False
+    if not readable:
+        problems.append('Mail: the SMTP address cannot be read. Write special characters in the user name and the password '
+                        'URL-encoded, for example %2F for /, %23 for #, %3F for ?, %40 for @ and %25 for %. '
+                        'The form is smtps://user:password@host:465/.')
+        return
     if not host:
         problems.append('Mail: the SMTP address has no host name.')
         return
     secure = parsed.scheme == 'smtps'
-    port = parsed.port or (465 if secure else 587)
+    port = port or (465 if secure else 587)
     user = urllib.parse.unquote(parsed.username or '')
     password = urllib.parse.unquote(parsed.password or '')
     try:

@@ -108,7 +108,7 @@ def installer_tree(root, existing_home=None):
     """A copy of install-cherry-seed.sh whose absolute paths point into `root`, so a dry run reads a pretend server."""
     folder = root / 'checkout' / 'deploy' / 'self-host'
     folder.mkdir(parents=True)
-    for helper in ('read-secret-file.sh', 'pds-rate-limits.sh'):
+    for helper in ('read-secret-file.sh', 'pds-rate-limits.sh', 'pds-user.sh'):
         shutil.copy(SELF_HOST / helper, folder)
     text = CHERRY.read_text(encoding='utf-8')
     for old, new in (('home_config=/etc/open-dating-protocol', f'home_config={root}/etc-odp'),
@@ -306,6 +306,22 @@ class MistypedAnswersAreAskedAgain(unittest.TestCase):
                 commands = (Path(tmp) / 'commands').read_text()
                 self.assertTrue(commands)
                 self.assertNotIn('secret', commands)
+
+    def test_an_address_that_cannot_be_read_does_not_stop_the_questions(self):
+        for path, var in ((HOME, 'ODP_SMTP_URL'), (CHERRY, 'CHERRY_SEED_SMTP_URL')):
+            for failed in ('smtps://u:pa55/word@h.example.org:465/', 'smtps://u:pa55#word@h.example.org:465/', 'smtps://u:[pa55@h.example.org:465/',
+                           'smtps://u:12/34@h.example.org:465/'):
+                with self.subTest(script=path.name, failed=failed):
+                    result = bash(textwrap.dedent(f'''
+                        set -Eeuo pipefail
+                        interactive=true; missing=()
+                        {function_source(path, 'ask')}
+                        {function_source(path, 'ask_smtp')}
+                        ask_smtp '{failed}'
+                        echo "BUILT ${var}"
+                    '''), input='smtp.example.org\n\nme\nb/a#d\n')
+                    self.assertIn('BUILT smtps://me:b%2Fa%23d@smtp.example.org:465/', result.stdout, result.stderr)
+                    self.assertNotIn('pa55', result.stdout + result.stderr)
 
 
 @linux
@@ -536,6 +552,21 @@ class TheAppsSnapshot(unittest.TestCase):
         self.assertGreaterEqual(self.log.read_text().count('docker unpause storagecontainer'), 1)
         self.assertEqual([p.name for p in (self.root / 'odp').iterdir()], ['apps'])
 
+    def test_a_run_that_was_killed_leaves_no_half_made_copy_and_no_frozen_file_store(self):
+        left = self.root / 'odp' / '.apps-demo.new.abc123'
+        left.mkdir(parents=True)
+        (left / 'instance.env').write_text('secret')
+        other = self.root / 'odp' / '.apps-demo-two.new.abc123'  # another app may be in the middle of its own run
+        other.mkdir()
+        stub = self.bin / 'docker'
+        stub.write_text(stub.read_text().replace('case "$1" in', 'case "$1" in\n  inspect) echo true; exit 0 ;;', 1))
+        result = self.run_script('demo')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(p.name for p in (self.root / 'odp').iterdir()), ['.apps-demo-two.new.abc123', 'apps'])
+        log = self.log.read_text()
+        self.assertLess(log.index('docker unpause storagecontainer'), log.index('docker pause storagecontainer'))
+        self.assertEqual(log.count('docker unpause storagecontainer'), 2)
+
     def test_the_second_good_run_replaces_the_snapshot(self):
         self.run_script('demo')
         (self.state / 'instance.env').write_text("CS_MANAGED_KEY='rotated'\n")
@@ -582,9 +613,13 @@ class TheAppsSnapshot(unittest.TestCase):
 
 @linux
 class TheSnapshotIsPartOfTheHomesBackup(unittest.TestCase):
-    def test_backup_sh_archives_apps_when_the_directory_is_there(self):
-        text = (SELF_HOST / 'backup.sh').read_text(encoding='utf-8')
-        self.assertIn('[[ ! -d "$DATA_PARENT/apps" ]] || entries+=(apps)', text)
+    def test_a_missed_snapshot_waits_for_the_app_after_a_restart_of_the_server(self):
+        text = (SELF_HOST / 'systemd' / 'cherry-seed-backup@.service').read_text(encoding='utf-8')
+        self.assertRegex(text, r'(?m)^After=.*\bcherry-seed-%i\.service\b')
+
+    def test_the_guide_removes_what_a_stopped_snapshot_leaves(self):
+        text = (SELF_HOST / 'README.md').read_text(encoding='utf-8')
+        self.assertIn('rm -rf /var/lib/open-dating-protocol/.apps-<slug>.*', text.split('**Remove** (one app')[1].split('## Backups')[0])
 
     def test_the_units_alert_like_the_other_checks_and_run_before_the_home_backup(self):
         systemd = SELF_HOST / 'systemd'

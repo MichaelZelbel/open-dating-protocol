@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationView, MessageView } from "@/protocol/types";
 
 const server: MessageView[] = [];
@@ -11,6 +11,7 @@ const readEarlierChat = vi.fn();
 const noteEarlierChat = vi.fn();
 const navigate = vi.fn();
 const params = vi.hoisted(() => ({ conversationId: "c1" }));
+const personId = vi.hoisted(() => ({ value: "me" }));
 // how the look at the member's own account stands, and a way to change it
 const look = vi.hoisted(() => {
   const listeners = new Set<() => void>();
@@ -45,7 +46,7 @@ vi.mock("@/lib/open-dating/chat-import", () => ({
 vi.mock("@/config/settings", () => ({ appName: () => "Cherishly" }));
 vi.mock("@/state/demo", () => ({
   useDemo: () => ({
-    me: { person_id: "me" },
+    me: { person_id: personId.value },
     now: new Date("2026-12-07T12:00:00Z"),
     notify: () => {},
   }),
@@ -86,9 +87,140 @@ beforeEach(() => {
   server.length = 0;
   look.forget();
   params.conversationId = "c1";
+  personId.value = "me";
+});
+
+describe("the chat when something is slow, or lost", () => {
+  const first = () => ({ ok: true, conversation, messages: [msg(1, false, "Hi there")] });
+  const LOST = { ok: false, code: "network", error: "No connection." };
+  const box = () => screen.findByLabelText<HTMLTextAreaElement>("Your message");
+
+  it("keeps what was typed while the message was on its way", async () => {
+    readMessages.mockResolvedValue(first());
+    let arrived: (r: unknown) => void = () => {};
+    sendMessage.mockReturnValue(new Promise((resolve) => (arrived = resolve)));
+    render(<Conversation />);
+    const composer = await box();
+    fireEvent.change(composer, { target: { value: "Hello Sam" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    fireEvent.change(composer, { target: { value: "Hello Sam\nAre you on tonight?" } });
+    await act(async () => arrived({ ok: true, message: msg(2, true, "Hello Sam") }));
+    expect(composer.value).toBe("Are you on tonight?");
+  });
+
+  it("empties the box when nothing more was typed", async () => {
+    readMessages.mockResolvedValue(first());
+    sendMessage.mockResolvedValue({ ok: true, message: msg(2, true, "Hello Sam") });
+    render(<Conversation />);
+    const composer = await box();
+    fireEvent.change(composer, { target: { value: "Hello Sam" } });
+    await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Send" })));
+    expect(composer.value).toBe("");
+  });
+
+  it("does not call a chat gone when only the connection was lost, and opens it with Try again", async () => {
+    readMessages.mockResolvedValueOnce(LOST);
+    render(<Conversation />);
+    expect(await screen.findByRole("heading", { name: "Could not reach Cherishly." })).toBeTruthy();
+    expect(screen.queryByText(/not here|closed/)).toBeNull();
+    readMessages.mockResolvedValue(first());
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await box()).toBeTruthy();
+  });
+
+  it("says the same for an earlier chat", async () => {
+    params.conversationId = "old_1";
+    readEarlierChat.mockResolvedValue(LOST);
+    render(<ChatPage />);
+    expect(await screen.findByRole("heading", { name: "Could not reach Cherishly." })).toBeTruthy();
+    readEarlierChat.mockResolvedValue({
+      ok: false,
+      code: "not_found",
+      error: "There is no such chat.",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "This chat is not here." })).toBeTruthy();
+  });
+});
+
+describe("Enter in the message box", () => {
+  const usual = window.matchMedia;
+  const finger = (touch: boolean) => {
+    window.matchMedia = ((query: string) => ({
+      ...usual(query),
+      matches: touch && query === "(pointer: coarse)",
+    })) as typeof window.matchMedia;
+  };
+  afterEach(() => void (window.matchMedia = usual));
+  const press = async () => {
+    readMessages.mockResolvedValue({ ok: true, conversation, messages: [] });
+    sendMessage.mockReturnValue(new Promise(() => {}));
+    render(<Conversation />);
+    const composer = await screen.findByLabelText("Your message");
+    fireEvent.change(composer, { target: { value: "Hello" } });
+    return fireEvent.keyDown(composer, { key: "Enter" });
+  };
+
+  it("sends on a computer", async () => {
+    finger(false);
+    await press();
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Enter sends, Shift\+Enter makes a new line\./)).toBeTruthy();
+  });
+
+  it("is a new line on a phone, and the line under the box says so", async () => {
+    finger(true);
+    // true: nothing kept the key from doing what it does in a text box
+    expect(await press()).toBe(true);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(
+      screen.getByText("Text only. Links and phone numbers are fine. Enter makes a new line."),
+    ).toBeTruthy();
+  });
 });
 
 describe("the chat", () => {
+  it("closes the composer when a chat ceases to be available", async () => {
+    readMessages.mockResolvedValue({
+      ok: true,
+      conversation,
+      messages: [msg(1, false, "Earlier text")],
+    });
+    sendMessage.mockResolvedValue({
+      ok: false,
+      code: "not_found",
+      error: "There is no conversation c1.",
+    });
+    render(<Conversation />);
+
+    const composer = await screen.findByLabelText("Your message");
+    fireEvent.change(composer, { target: { value: "Hi" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByRole("heading", { name: "This chat is closed." })).toBeVisible();
+    expect(screen.queryByLabelText("Your message")).toBeNull();
+    expect(screen.queryByText("Earlier text")).toBeNull();
+    expect(screen.queryByText(/conversation c1/)).toBeNull();
+  });
+
+  it("clears the previous account's chat while loading for a new account", async () => {
+    readMessages.mockResolvedValueOnce({
+      ok: true,
+      conversation,
+      messages: [msg(1, false, "Private text")],
+    });
+    const page = render(<ChatPage />);
+    expect(await screen.findByText("Private text")).toBeVisible();
+    readMessages.mockReturnValue(new Promise(() => {}));
+
+    personId.value = "someone-else";
+    page.rerender(<ChatPage />);
+
+    expect(screen.getByText(/Opening the chat/)).toBeVisible();
+    expect(screen.queryByText("Private text")).toBeNull();
+    expect(screen.queryByLabelText("Your message")).toBeNull();
+  });
+
   it("shows a message the other person sent just before mine was sent", async () => {
     server.push(msg(1, false, "first one"));
     // the database answers like read_messages: those after the given message, in order

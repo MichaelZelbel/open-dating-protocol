@@ -352,7 +352,7 @@ describe("deleting everything", () => {
   it("starts with the chats in an own account, and ends with the login", async () => {
     server({
       "leave-look": own,
-      retire: { did: DID, own: "own_account", ownSpaces: [], copyLeft: false },
+      "delete-everything": {},
     });
     member(1);
     expect(await deleteAccount("hh")).toEqual({ ok: true });
@@ -364,15 +364,33 @@ describe("deleting everything", () => {
       "sharing",
       "intimate",
       "own profile",
-      "server retire",
-      "picture",
-      "delete_my_account",
+      "server delete-everything",
       "permission",
     ]);
+    expect(mocks.call).toHaveBeenCalledWith(expect.any(Function), "hold_my_chat_copies", {
+      p_household_id: "hh",
+    });
+    expect(mocks.invoke).toHaveBeenLastCalledWith("odp-managed", {
+      body: {
+        operation: "delete-everything",
+        householdId: "hh",
+        personId: "p_me",
+        clearedOwnDid: DID,
+      },
+    });
+  });
+
+  it("stops before changing an own home if the database refuses the solo deletion", async () => {
+    server({ "leave-look": own });
+    member(1, {
+      hold_my_chat_copies: new ProtocolError("profile_changed", "Your profile changed."),
+    });
+    expect(await deleteAccount("hh")).toMatchObject({ ok: false, code: "profile_changed" });
+    expect(names()).toEqual(["server leave-look", "hold_my_chat_copies"]);
   });
 
   it("asks for the permission again when it is an older one, before anything is gone", async () => {
-    server({ "leave-look": own, retire: {} });
+    server({ "leave-look": own, "delete-everything": {} });
     member(1);
     mocks.fails = { chats: 403 };
     expect(await deleteAccount("hh")).toEqual({
@@ -386,11 +404,11 @@ describe("deleting everything", () => {
   it("never says it is done when a step failed, and goes on when asked again", async () => {
     for (const failing of ["chat readers", "sharing", "intimate", "own profile"]) {
       mocks.steps = [];
-      server({ "leave-look": own, retire: { copyLeft: false } });
+      server({ "leave-look": own, "delete-everything": {} });
       member(1);
       mocks.fails = { [failing]: 502 };
       expect(await deleteAccount("hh")).toMatchObject({ ok: false, error: stillHere });
-      expect(names()).not.toContain("delete_my_account");
+      expect(names()).not.toContain("server delete-everything");
       mocks.fails = {};
       expect(await deleteAccount("hh")).toEqual({ ok: true });
     }
@@ -399,12 +417,23 @@ describe("deleting everything", () => {
   });
 
   it("leaves everything at the home to the server when the app keeps the account", async () => {
-    server({ "leave-look": managed, retire: { did: DID } });
+    server({ "leave-look": managed, "delete-everything": {} });
     member(1);
     expect(await deleteAccount("hh")).toEqual({ ok: true });
-    expect(names()).toEqual(["server leave-look", "server retire", "picture", "delete_my_account"]);
-    server({ "leave-look": managed, retire: "backup_left" });
+    expect(names()).toEqual(["server leave-look", "server delete-everything"]);
+    server({ "leave-look": managed, "delete-everything": "backup_left" });
     expect(await deleteAccount("hh")).toMatchObject({ ok: false, code: "backup_left" });
+  });
+
+  it("does not claim the login survives a lost server response", async () => {
+    server({ "leave-look": managed });
+    member(1);
+    expect(await deleteAccount("hh")).toEqual({
+      ok: false,
+      code: "space_partial",
+      error: "Cherishly could not confirm that your account was deleted. Try signing in again to check.",
+    });
+    expect(names()).toEqual(["server leave-look", "server delete-everything"]);
   });
 
   it("takes only this app out of an own account when others stay in the profile", async () => {

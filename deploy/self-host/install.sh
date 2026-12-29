@@ -33,7 +33,7 @@ Usage: sudo bash deploy/self-host/install.sh --hostname pds.example.org --contac
 
 The PDS uses the pinned Spaces public beta image and binds to localhost.
 It does not change DNS, Caddy, or ports 80/443.
-Use --resume after a failed first start; it reuses the existing secrets.
+Use --resume after a failed first start, or to update the PDS; it reuses the existing secrets.
 EOF
 }
 
@@ -78,8 +78,9 @@ if [[ "$resume" == 'true' ]]; then
     echo 'No complete first-install configuration exists to resume.' >&2
     exit 1
   fi
-  # A home installed before the Spaces beta still has the alpha image and the old compose file: bring both
-  # up to the beta, and make sure the background Spaces migration is switched on (an existing value is kept).
+  pds_refuse_alpha_data "$DATA"
+  # Bring the image and the compose file up to this version, and make sure the background Spaces migration is
+  # switched on (an existing value is kept).
   echo 'Building the patched Spaces beta PDS image.'
   IMAGE="$(bash "$SOURCE/../pds-patched/build.sh")"
   # The server runs as the locked account odp-pds. The lock keeps the backup from starting the server while its

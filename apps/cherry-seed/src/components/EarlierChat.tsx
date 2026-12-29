@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { dayOf, timeOf } from "@/components/Chat";
+import { CouldNotReach } from "@/components/CouldNotReach";
 import {
   noteEarlierChat,
   readEarlierChat,
@@ -151,6 +152,7 @@ export function EarlierChatPage({
   const [older, setOlder] = useState<EarlierLine[]>([]);
   const [more, setMore] = useState(false);
   const [missing, setMissing] = useState("");
+  const [unreachable, setUnreachable] = useState(false);
   const [error, setError] = useState("");
   const list = useRef<HTMLOListElement>(null);
   const alive = useRef(true);
@@ -159,7 +161,9 @@ export function EarlierChatPage({
   const load = useCallback(async () => {
     const r = await readEarlierChat(chatId);
     if (!alive.current) return;
-    if (!r.ok) return setMissing((known) => (first.current ? r.error : known));
+    setUnreachable(!r.ok && r.code === "network" && first.current);
+    if (!r.ok)
+      return setMissing((known) => (first.current && r.code !== "network" ? r.error : known));
     // both are here now: the same chat, with a name and a box to write in
     if ("opened_as" in r)
       return void navigate({
@@ -218,6 +222,12 @@ export function EarlierChatPage({
     setOlder([...r.messages, ...lines]);
   };
 
+  if (unreachable && !missing)
+    return (
+      <main id="main" className="pl-page">
+        <CouldNotReach retry={load} />
+      </main>
+    );
   if (missing)
     return (
       <main id="main" className="pl-page">

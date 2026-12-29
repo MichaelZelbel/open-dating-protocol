@@ -2,18 +2,20 @@ import { appName } from "@/config/settings";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { ProviderButtons, SignInForm, SignUpForm } from "@/components/AccountForms";
+import { SAMPLES_LINE } from "@/components/samples-line";
 import { createProfileReplacement, signInNotes, useOpeningState } from "@/extensions/registry";
 import type { SignInNotes } from "@/extensions/types";
 import { linkErrorOf } from "@/lib/auth-links";
 import { ACCOUNT_PAGE } from "@/lib/open-dating/account-return";
 import { safeNext } from "@/lib/auth-next";
+import { providerLinkChecked, providerLinkHandled } from "@/lib/cherishly/client";
 import { useDemo } from "@/state/demo";
 
 // What the page says beside the form, unless a part of the build says something else (signInNotes).
 const BEFORE_YOU_START: SignInNotes = {
   title: "Before you start",
   lines: [
-    "You can browse fictional sample profiles before signing in.",
+    SAMPLES_LINE,
     "After signing in, create your profile to see real profiles that may fit yours.",
     "Nobody can message you until you have said yes to their like.",
   ],
@@ -49,22 +51,40 @@ function SignIn() {
   // The page asked for, if any: a new account's confirmation link leads on to it too.
   const followed = next && target === next ? next : undefined;
   const [providerFailed, setProviderFailed] = useState(false);
+  const [providerReady, setProviderReady] = useState(false);
   // opening day changes the words beside the form by itself (null while unknown reads as not open)
   const open = useOpeningState();
 
   // A cancelled or failed provider sign-in comes back here with the error in the address.
   useEffect(() => {
-    if (!linkErrorOf(window.location.hash, window.location.search)) return;
-    setProviderFailed(true);
-    const url = new URL(window.location.href);
-    url.searchParams.delete("error");
-    url.searchParams.delete("error_description");
-    window.history.replaceState(window.history.state, "", url.pathname + url.search);
-  }, []);
+    if (linkErrorOf(window.location.hash, window.location.search)) {
+      setProviderFailed(true);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("error");
+      url.searchParams.delete("error_description");
+      window.history.replaceState(window.history.state, "", url.pathname + url.search);
+    }
+    const callback = providerLinkChecked();
+    if (!callback) {
+      setProviderReady(true);
+      return;
+    }
+    let active = true;
+    void callback.then(async (success) => {
+      if (!active) return;
+      providerLinkHandled();
+      if (success) await reload();
+      else setProviderFailed(true);
+      if (active) setProviderReady(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [reload]);
 
   useEffect(() => {
-    if (ready && me) void navigate({ href: target, replace: true });
-  }, [ready, me, navigate, target]);
+    if (providerReady && ready && me) void navigate({ href: target, replace: true });
+  }, [providerReady, ready, me, navigate, target]);
 
   // "Welcome back" is for somebody who has a profile here; a new person is only told they are in.
   const done = async () => {
@@ -161,7 +181,16 @@ function SignIn() {
           <h2>{notes.title}</h2>
           <ul className="pl-plain">
             {notes.lines.map((line) => (
-              <li key={line}>{line}</li>
+              <li key={line}>
+                {line === SAMPLES_LINE ? (
+                  <>
+                    You can <Link to="/browse">browse fictional sample profiles</Link> before
+                    signing in.
+                  </>
+                ) : (
+                  line
+                )}
+              </li>
             ))}
           </ul>
         </aside>

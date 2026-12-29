@@ -12,6 +12,7 @@ import { minorRemembered, readBirthDate, rememberMinor } from "@/lib/birth-date"
 import { finishSignUp, signOut } from "@/lib/cherishly/api";
 import { safeNext } from "@/lib/auth-next";
 import { ACCOUNT_PAGE } from "@/lib/open-dating/account-return";
+import { StillLoading } from "@/components/StillLoading";
 import { useDemo, useRequireSignIn } from "@/state/demo";
 
 type Search = { next?: string };
@@ -58,7 +59,13 @@ function Welcome() {
     void navigate({ to: "/" });
   };
 
-  if (!signedIn || !me || me.finished) return <main id="main" className="pl-page" />;
+  if (!signedIn || !me)
+    return (
+      <main id="main" className="pl-page">
+        <StillLoading>One moment&hellip;</StillLoading>
+      </main>
+    );
+  if (me.finished) return <main id="main" className="pl-page" />;
   if (minor)
     return (
       <main id="main" className="pl-page pl-signin">

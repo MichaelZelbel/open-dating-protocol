@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { saveGallery, videoDurationMs } from "./gallery";
+import { readGallery, saveGallery, videoDurationMs } from "./gallery";
 import { restoreSpace } from "./auth";
 import { setKindOfNewPicture } from "./main-picture";
 
@@ -7,6 +7,28 @@ vi.mock("./auth", () => ({ restoreSpace: vi.fn(), requireOwnerSpace: vi.fn() }))
 vi.mock("@/lib/cherishly/api", () => ({
   squareOrFail: vi.fn(async () => ({ ok: true, blob: new Blob(["image"], { type: "image/webp" }) })),
 }));
+
+describe("reading the gallery", () => {
+  const account = (getProfile: () => Promise<unknown>) =>
+    vi.mocked(restoreSpace).mockResolvedValue({
+      did: "did:plc:abcdefghijklmnopqrstuvwx",
+      space: { getProfile },
+    } as unknown as Awaited<ReturnType<typeof restoreSpace>>);
+
+  it("is empty for an account without a profile, so the next save can write one", async () => {
+    account(async () => null);
+    expect(await readGallery()).toEqual({
+      snapshot: { images: [], videos: [] }, images: [], videos: [],
+    });
+  });
+
+  it("is never taken for empty when the account did not answer", async () => {
+    account(async () => { throw new Error("no answer"); });
+    await expect(readGallery()).rejects.toThrow("no answer");
+    vi.mocked(restoreSpace).mockResolvedValue(null);
+    await expect(readGallery()).rejects.toThrow("unavailable right now");
+  });
+});
 
 describe("wizard gallery save", () => {
   const putRawRecord = vi.fn();
@@ -160,6 +182,29 @@ describe("wizard gallery save", () => {
     expect(saved.picture).toEqual(saved.images[0]?.image);
     expect(saved.pictureKind).toBe("game-character");
     expect(saved.images.slice(1, 3)).toEqual([first, second]);
+  });
+
+  it("adds nothing twice when the answer to the first save got lost and save is pressed again", async () => {
+    // a home names a file after what is in it: the same file has the same name
+    uploadBlob.mockImplementation(async (blob: Blob) => ({ $type: "blob", ref: { $link: `cid-${blob.size}` }, mimeType: blob.type, size: blob.size }));
+    const { squareOrFail } = await import("@/lib/cherishly/api");
+    vi.mocked(squareOrFail).mockImplementation(async (file) => ({ ok: true, blob: file }));
+    let record: Record<string, unknown> = { $type: "com.opendatingprotocol.profile" };
+    vi.mocked(restoreSpace).mockResolvedValue({
+      did: "did:plc:abcdefghijklmnopqrstuvwx",
+      space: { getProfile: async () => record, uploadBlob, putRawRecord },
+    } as unknown as Awaited<ReturnType<typeof restoreSpace>>);
+    putRawRecord.mockImplementation(async (_did: string, _collection: string, next: Record<string, unknown>) => { record = next; });
+    const save = () => saveGallery({
+      lead: { blob: new Blob(["lead"]), remove: false, kind: "avatar" },
+      newImages: [new File(["second"], "2.png"), new File(["the third"], "3.png")], newVideos: [],
+    });
+    await save();
+    const once = structuredClone(record);
+    await save();
+    expect((once["images"] as unknown[])).toHaveLength(3);
+    expect(record).toEqual(once);
+    vi.mocked(squareOrFail).mockImplementation(async () => ({ ok: true, blob: new Blob(["image"], { type: "image/webp" }) }));
   });
 
   it("writes a saved picture chosen from the gallery first, with the old main picture behind it", async () => {

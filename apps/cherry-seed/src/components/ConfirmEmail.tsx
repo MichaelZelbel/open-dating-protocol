@@ -5,11 +5,11 @@ import { linkErrorOf } from "@/lib/auth-links";
 import { safeNext } from "@/lib/auth-next";
 import {
   acceptEmailLink,
-  arrivedVia,
   declineEmailLink,
   emailLinkChecked,
   emailLinkHeld,
 } from "@/lib/cherishly/client";
+import { useLoginId } from "@/lib/cherishly/use-login-id";
 import { hasDraft } from "@/lib/draft";
 import { useDemo } from "@/state/demo";
 import { SwitchAccountQuestion } from "./SwitchAccountQuestion";
@@ -24,27 +24,27 @@ import { SwitchAccountQuestion } from "./SwitchAccountQuestion";
  */
 export function ConfirmEmail({ next = null }: { next?: string | null }) {
   const { me, ready } = useDemo();
+  const loginId = useLoginId();
   const navigate = useNavigate();
   const target = safeNext(next);
-  const [linkError, setLinkError] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState(false);
   const [waited, setWaited] = useState(false);
   const [draft, setDraft] = useState(false);
-  const [confirmedHere, setConfirmedHere] = useState(false);
+  const [confirmedAccount, setConfirmedAccount] = useState<string | null>(null);
   const [held, setHeld] = useState(false);
   const [checking, setChecking] = useState(false);
 
   useEffect(() => {
-    setLinkError(linkErrorOf(window.location.hash, window.location.search));
+    setLinkError(Boolean(linkErrorOf(window.location.hash, window.location.search)));
     setDraft(hasDraft());
     setHeld(emailLinkHeld());
     const t = window.setTimeout(() => setWaited(true), 5000);
     let here = true;
-    void emailLinkChecked().then(() => {
+    void emailLinkChecked().then((result) => {
       if (!here) return;
       setChecking(false);
-      // read after the check: a link that waited counts only once the person chose to use it
-      if (arrivedVia() === "signup" && !linkErrorOf(window.location.hash, window.location.search))
-        setConfirmedHere(true);
+      if (result === "failed") setLinkError(true);
+      else if (result?.type === "signup") setConfirmedAccount(result.accountId);
     });
     return () => {
       here = false;
@@ -52,7 +52,9 @@ export function ConfirmEmail({ next = null }: { next?: string | null }) {
     };
   }, []);
 
-  const goOn = Boolean(me && target && confirmedHere);
+  const goOn = Boolean(
+    me && target && confirmedAccount && loginId === confirmedAccount && !linkError,
+  );
   useEffect(() => {
     if (goOn && target) void navigate({ href: target, replace: true });
   }, [goOn, target, navigate]);
@@ -94,7 +96,7 @@ export function ConfirmEmail({ next = null }: { next?: string | null }) {
       </main>
     );
 
-  if (me) {
+  if (me && !linkError) {
     return (
       <main id="main" className="pl-page pl-signin">
         <header className="pl-pagehead">

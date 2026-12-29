@@ -1,6 +1,8 @@
 import { appName } from "@/config/settings";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
+import { Confirm } from "@/components/Confirm";
+import { openerProps, useFocusMoves } from "@/components/confirm-focus";
 import { blockHousehold, reportHousehold } from "@/lib/cherishly/api";
 import {
   REPORT_KINDS,
@@ -33,6 +35,8 @@ export function SafetyActions({
   const [alsoBlock, setAlsoBlock] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // the report form is longer than a question: focus goes to its first heading, and back on closing
+  const reportFocus = useFocusMoves(mode === "report" ? `safety-${householdId}-report` : "");
 
   const done = async (text: string, left: boolean) => {
     await reload();
@@ -84,6 +88,7 @@ export function SafetyActions({
           <button
             type="button"
             className="pl-btn pl-btn-quiet pl-btn-sm"
+            {...openerProps(`safety-${householdId}-block`)}
             onClick={() => setMode("block")}
           >
             Block
@@ -91,6 +96,7 @@ export function SafetyActions({
           <button
             type="button"
             className="pl-btn pl-btn-quiet pl-btn-sm"
+            {...openerProps(`safety-${householdId}-report`)}
             onClick={() => setMode("report")}
           >
             Report
@@ -98,32 +104,22 @@ export function SafetyActions({
         </div>
       ) : mode === "block" ? (
         <div className="pl-safety-box">
-          <p>
-            Block {name}? You will not see each other in Browse any more, and your chat closes. You
-            can undo it in your account.
-          </p>
-          <div className="pl-row">
-            <button
-              type="button"
-              className="pl-btn pl-btn-danger pl-btn-sm"
-              disabled={busy}
-              onClick={() => void block()}
-            >
-              Yes, block
-            </button>
-            <button
-              type="button"
-              className="pl-btn pl-btn-ghost pl-btn-sm"
-              onClick={() => setMode("none")}
-            >
-              Cancel
-            </button>
-          </div>
+          <Confirm
+            openerKey={`safety-${householdId}-block`}
+            question={`Block ${name}? You will not see each other in Browse any more, and your chat closes. You can undo it in your account.`}
+            yes="Yes, block"
+            no="Cancel"
+            busy={busy}
+            onYes={() => void block()}
+            onNo={() => setMode("none")}
+          />
         </div>
       ) : (
         <form className="pl-safety-box" onSubmit={(e) => void report(e)} noValidate>
           <fieldset className="pl-fieldset">
-            <legend>Why are you reporting?</legend>
+            <legend ref={reportFocus as React.RefObject<HTMLLegendElement>} tabIndex={-1}>
+              Why are you reporting?
+            </legend>
             <div className="pl-report-kinds">
               {REPORT_KINDS.map((k) => (
                 <label key={k} className="pl-radio">

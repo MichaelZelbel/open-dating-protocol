@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useState, type RefObject } from "react";
 import { AllowButton } from "@/components/OwnAccount";
 import { SupportEmail } from "@/components/SupportEmail";
+import { openerProps, useFocusMoves } from "@/components/confirm-focus";
 import { appName } from "@/config/settings";
 import {
   deleteAccount,
@@ -29,6 +30,7 @@ export function LeaveOrDelete({ householdId, alone, hasProfile, busy, end }: Pro
   const [open, setOpen] = useState<Way | null>(null);
   const [look, setLook] = useState<LeavingLook | null>(null);
   const [error, setError] = useState("");
+  const question = useFocusMoves(open ?? "") as RefObject<HTMLDivElement>;
 
   const ask = async (way: Way) => {
     setOpen(way);
@@ -84,12 +86,15 @@ export function LeaveOrDelete({ householdId, alone, hasProfile, busy, end }: Pro
         </p>
         <div className="pl-leaving" aria-live="polite">
           {open === "leave" ? (
-            answer("leave")
+            <div className="pl-leaving" ref={question} tabIndex={-1}>
+              {answer("leave")}
+            </div>
           ) : (
             <button
               type="button"
               className="pl-btn pl-btn-ghost pl-btn-sm"
               disabled={busy}
+              {...openerProps("leave")}
               onClick={() => void ask("leave")}
             >
               Leave {appName()}
@@ -105,12 +110,15 @@ export function LeaveOrDelete({ householdId, alone, hasProfile, busy, end }: Pro
         </p>
         <div className="pl-leaving" aria-live="polite">
           {open === "delete" ? (
-            answer("delete")
+            <div className="pl-leaving" ref={question} tabIndex={-1}>
+              {answer("delete")}
+            </div>
           ) : (
             <button
               type="button"
               className="pl-btn pl-btn-danger pl-btn-sm"
               disabled={busy}
+              {...openerProps("delete")}
               onClick={() => void ask("delete")}
             >
               Delete everything
@@ -180,8 +188,8 @@ function Leaving({
       <p>
         Your profile and your chats stay in your account at <strong>{home}</strong>. Nobody sees you
         on {appName()} any more, and your likes, your intimate tags,{" "}
-        {look.own ? "and your assistant address" : "your assistant address and your backup copy"} are
-        deleted.
+        {look.own ? "and your assistant address" : "your assistant address and your backup copy"}{" "}
+        are deleted.
       </p>
       <h4>How you get in from another app</h4>
       {look.email ? (
@@ -343,6 +351,7 @@ function DeleteLogin({
   householdId,
 }: Pick<Props, "busy" | "end" | "householdId"> & { shared: boolean }) {
   const [sure, setSure] = useState(false);
+  const question = useFocusMoves(sure ? "delete-login" : "") as RefObject<HTMLDivElement>;
   return (
     <div className="pl-danger-zone">
       <h3>Delete account</h3>
@@ -352,19 +361,22 @@ function DeleteLogin({
           : "Removes you and everything you wrote: your login, your messages and your assistant address."}
       </p>
       {sure ? (
-        <Buttons
-          yes="Yes, delete my account"
-          no="Keep it"
-          busy={busy}
-          danger
-          onYes={() => void end(() => deleteAccount(householdId), "Your account is deleted.")}
-          onNo={() => setSure(false)}
-        />
+        <div ref={question} tabIndex={-1} aria-label="Delete your account?" role="group">
+          <Buttons
+            yes="Yes, delete my account"
+            no="Keep it"
+            busy={busy}
+            danger
+            onYes={() => void end(() => deleteAccount(householdId), "Your account is deleted.")}
+            onNo={() => setSure(false)}
+          />
+        </div>
       ) : (
         <button
           type="button"
           className="pl-btn pl-btn-danger pl-btn-sm"
           disabled={busy}
+          {...openerProps("delete-login")}
           onClick={() => setSure(true)}
         >
           Delete account

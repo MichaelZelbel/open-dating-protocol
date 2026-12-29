@@ -5,6 +5,7 @@ import socketserver
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -105,6 +106,20 @@ class SmtpTests(unittest.TestCase):
         problems, _ = self.check(f"smtp://u:p@127.0.0.1:{port}/")
         self.assertEqual(len(problems), 1)
         self.assertIn("cannot use", problems[0])
+
+    def test_a_password_that_is_not_url_encoded_is_explained_and_never_repeated(self):
+        for password in ("pa55/tail", "pa55#tail", "pa55?tail", "12/34", "12#34", "[pa55"):
+            with self.subTest(password=password):
+                problems, notes = self.check(f"smtps://mailer:{password}@smtp.example.org:465/")
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("URL-encoded", problems[0])
+                for part in ("pa55", "tail", "12", "34", "mailer"):
+                    self.assertNotIn(part, problems[0])
+                self.assertEqual(notes, [])
+
+    def test_an_encoded_password_is_read(self):
+        problems, _ = self.check(f"smtp://u:{urllib.parse.quote('b/a#d?[', safe='')}@127.0.0.1:{self.port}/")
+        self.assertIn("refused the user name or password", problems[0])
 
 
 class PlainSmtpClient:

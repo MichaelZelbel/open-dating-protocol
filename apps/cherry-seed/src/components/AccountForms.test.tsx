@@ -129,6 +129,64 @@ describe("the code form", () => {
   });
 });
 
+describe("a mistyped address", () => {
+  const seconds = async (n: number) => {
+    for (let i = 0; i < n; i++) await act(async () => void (await vi.advanceTimersByTimeAsync(1000)));
+  };
+  const box = (name: string) => screen.getByLabelText<HTMLInputElement>(name);
+
+  it("on the code form leads back to the address, ready to be corrected", async () => {
+    render(<SignInWithCode onDone={vi.fn()} />);
+    await askForCode("pat@exmaple.com");
+    expect(document.querySelector(".pl-sent-to")!.textContent).toBe(
+      "Sent to pat@exmaple.com. Wrong address? Change it",
+    );
+    await click("Change it");
+    await seconds(1);
+    expect(box("Email").value).toBe("pat@exmaple.com");
+    expect(document.activeElement).toBe(box("Email"));
+    // the new address waits for nothing
+    await askForCode("pat@example.com");
+    expect(mocks.signInWithOtp).toHaveBeenCalledTimes(2);
+  });
+
+  it("after signing up leads back to everything that was filled in", async () => {
+    mocks.signUp.mockResolvedValue({ data: { user: { identities: [{}] } }, error: null });
+    render(<SignUpForm submitLabel="Create my account" />);
+    fireEvent.change(box("Email"), { target: { value: "kt@exmaple.com" } });
+    fireEvent.change(box("Password"), { target: { value: "four words in a row" } });
+    fireEvent.change(box("First name"), { target: { value: "Kira" } });
+    birth("14", "3", "1996");
+    fireEvent.click(screen.getByRole("checkbox"));
+    await click("Create my account");
+    await click("Change it");
+    expect(box("Email").value).toBe("kt@exmaple.com");
+    expect(box("First name").value).toBe("Kira");
+    expect(screen.getByRole<HTMLInputElement>("checkbox").checked).toBe(true);
+  });
+
+  it("the link can be sent again, and once more after a minute", async () => {
+    mocks.signUp.mockResolvedValue({ data: { user: { identities: [{}] } }, error: null });
+    mocks.resend.mockResolvedValue({ error: null });
+    render(<SignUpForm submitLabel="Create my account" />);
+    fireEvent.change(box("Email"), { target: { value: "kt@example.com" } });
+    fireEvent.change(box("Password"), { target: { value: "four words in a row" } });
+    fireEvent.change(box("First name"), { target: { value: "Kira" } });
+    birth("14", "3", "1996");
+    fireEvent.click(screen.getByRole("checkbox"));
+    await click("Create my account");
+    const again = () =>
+      screen.getByRole<HTMLButtonElement>("button", { name: "Send the link again" });
+    await click("Send the link again");
+    expect(screen.getByText("Sent again. In a minute you can ask for one more.")).toBeTruthy();
+    expect(again().disabled).toBe(true);
+    await seconds(60);
+    expect(again().disabled).toBe(false);
+    await click("Send the link again");
+    expect(mocks.resend).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("the sign-in form", () => {
   it("starts with the emailed code for everyone, and the password is one tap away", async () => {
     render(<SignInForm onDone={vi.fn()} />);

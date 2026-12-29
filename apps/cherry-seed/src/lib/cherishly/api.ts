@@ -1,8 +1,9 @@
 import { matchesListingTarget } from "@/lib/space-address";
+import { isOwnListing } from "../../../supabase/functions/_shared/app-origin";
 // What the app (the people door) asks of its database, from the browser, as the signed-in person.
 // Sign-up and sign-in are Supabase Auth; everything else is a Postgres function that checks the
 // protocol's rules itself (rpc.ts). Every answer is { ok: true, ... } or a refusal in plain words.
-import { appName, PROVIDER_LABEL, type SignInProvider } from "@/config/settings";
+import { appName, PROVIDER_LABEL, settings, type SignInProvider } from "@/config/settings";
 import { plainText } from "@/lib/plain";
 import { confirmAddress, safeNext } from "@/lib/auth-next";
 import {
@@ -51,10 +52,10 @@ import type {
 import { runAfterSave } from "@/extensions/registry";
 import { TERMS_VERSION } from "@/lib/legal";
 import { BREACHED, PASSWORD_MIN } from "@/lib/password";
-import { db } from "./client";
+import { anonClient, db, storedLogin } from "./client";
 import { clearLocalLeftovers } from "./local-leftovers";
 import { queuesCheck } from "./check-queue";
-import { withIntimateTags, withoutIntimateTags } from "./intimate-tags";
+import { forgetIntimateTags, withIntimateTags, withoutIntimateTags } from "./intimate-tags";
 import { actionToRpc, call, type Rpc } from "./rpc";
 
 export { myIntimateTags, saveIntimateTags, type IntimateTagSettings } from "./intimate-tags";
@@ -94,7 +95,12 @@ const NETWORK = fail(
   `${appName()} could not reach its server. Check your connection and try again.`,
 );
 const spacePortraits = new Map<string, string>();
-const ownerPortraits = new Map<string, Promise<string>>();
+/**
+ * A main picture that could not be had (others get none while it is checked or when it was kept off, or its
+ * home is away) is asked for again after a minute, not with every look at the board.
+ */
+const PICTURE_AGAIN_MS = 60_000;
+const ownerPortraits = new Map<string, { picture: Promise<string>; missingSince?: number }>();
 let lastSpaceIndexSync = 0;
 let lastSpaceIndexDid = "";
 export function invalidateSpaceIndex(): void {
@@ -285,15 +291,18 @@ export async function loadBrowse(
           let picture = "";
           if (linked.cover_revision) {
             const key = `${me.person_id}:${household.id}:${linked.cover_revision}`;
-            let request = ownerPortraits.get(key);
-            if (!request) {
-              request = readOwnerMedia(household.id, "image", 0)
-                .then((blob) => (blob ? URL.createObjectURL(blob) : ""))
-                .catch(() => "");
-              ownerPortraits.set(key, request);
+            let asked = ownerPortraits.get(key);
+            if (!asked || (asked.missingSince ?? Infinity) + PICTURE_AGAIN_MS < Date.now()) {
+              asked = {
+                // the board waits for it
+                picture: readOwnerMedia(household.id, "image", 0, AbortSignal.timeout(20_000))
+                  .then((blob) => (blob ? URL.createObjectURL(blob) : ""))
+                  .catch(() => ""),
+              };
+              ownerPortraits.set(key, asked);
             }
-            picture = await request;
-            if (!picture) ownerPortraits.delete(key);
+            picture = await asked.picture;
+            if (!picture) asked.missingSince ??= Date.now();
           }
           return {
             ...household,
@@ -346,7 +355,7 @@ export async function loadBrowse(
           listing["$type"] !== "com.opendatingprotocol.listing" ||
           listing["status"] !== "on" ||
           !matchesListingTarget(listing["profile"], link.profile_uri) ||
-          listing["createdBy"] !== "https://cherishly.love" ||
+          !isOwnListing(listing["createdBy"], settings().appOrigin, true) ||
           !validTiming(listing["timing"])
         )
           continue;
@@ -475,8 +484,25 @@ export async function finishWizard(input: FinishInput): Promise<Done<{ listing: 
     if (!current.me) return fail("space_auth", `Sign in to ${appName()} first.`);
     // An account has one profile: creating a second is refused before anything is written, so a
     // retry of a profile that was made already cannot rewrite its Space records first.
-    if (!input.edit_listing_id && profileOf(current.state, current.me.household_id))
-      return HAS_PROFILE;
+    const made = !input.edit_listing_id ? profileOf(current.state, current.me.household_id) : null;
+    if (made) {
+      // The profile was made by an earlier press whose last step failed (its link to the member's own
+      // account): this press finishes that step. A profile that has its link is a real second one.
+      const { data: ownLink, error: ownLinkError } = await db().rpc("my_odp_link");
+      if (ownLinkError) throw ownLinkError;
+      if (ownLink?.did) return HAS_PROFILE;
+      try {
+        await bindPortableProfile();
+      } catch (error) {
+        console.error(error);
+        if (error instanceof AccountRefused) return fail("space_link", error.message);
+        return fail(
+          "space_link",
+          `Your profile was saved, but ${appName()} could not finish setting it up. Try again.`,
+        );
+      }
+      return { ok: true, listing: made };
+    }
     const connection = await restoreSpace();
     if (!connection)
       return fail(
@@ -521,12 +547,15 @@ export async function finishWizard(input: FinishInput): Promise<Done<{ listing: 
     }),
   );
   if (!r.ok && r.code === "has_profile") return HAS_PROFILE;
+  // A refusal with words of its own (an age, a boundary) is shown as it is: pressing Save again
+  // cannot help there. "Try the same save again" is for an answer that never came or says nothing.
+  if (!r.ok && !["network", "error", "function_missing"].includes(r.code)) return r;
   if (!r.ok)
     return fail(
       "space_partial",
       importedConnection
         ? "Your profile was left unchanged. Try again."
-        : "Your profile was partly saved. Please retry the same save.",
+        : "Your profile was only partly saved. Nothing you typed is lost. Press save again.",
     );
   runAfterSave();
   try {
@@ -777,6 +806,7 @@ export async function finishSignUp(d: FinishSignUpData): Promise<Done> {
 }
 
 export async function signOut(): Promise<Done> {
+  forgetIntimateTags();
   try {
     await db().auth.signOut({ scope: "local" });
     await clearLocalLeftovers();
@@ -787,16 +817,23 @@ export async function signOut(): Promise<Done> {
 }
 
 /**
- * Ends every session of this person, on every device. When the server could not end the others
- * (no connection, a server error), this device is still signed out, and the answer says that the
- * others are not yet: ending them needs a session, so the person signs in again and repeats it.
+ * Ends the person's assistant address and their sessions on every device. If a server step fails,
+ * sign out on this device and tell the person what they still need to end after signing in again.
  */
 export async function signOutEverywhere(): Promise<Done> {
+  forgetIntimateTags();
+  const assistant = await attempt(() => call(rpc, "revoke_my_assistant_key", {}));
+  const retry = "Sign in again and choose Sign out everywhere once more.";
   try {
     const { error } = await db().auth.signOut({ scope: "global" });
     if (!error) {
       await clearLocalLeftovers();
-      return { ok: true };
+      return assistant.ok
+        ? { ok: true }
+        : fail(
+            "assistant_not_revoked",
+            `You are signed out on every device. Your assistant address may still work. ${retry}`,
+          );
     }
   } catch {
     // the same as a refusal: this device is signed out below all the same
@@ -804,12 +841,18 @@ export async function signOutEverywhere(): Promise<Done> {
   try {
     await db().auth.signOut({ scope: "local" });
   } catch {
-    // the session is taken off this device even when the server cannot be told
+    // Supabase ordinarily removes local storage before trying the server. Check below either way.
   }
+  if (storedLogin())
+    return fail(
+      "sign_out_failed",
+      "This browser is still signed in. Try Sign out everywhere again.",
+    );
   await clearLocalLeftovers();
+  const assistantStatus = assistant.ok ? "" : " Your assistant address may still work.";
   return fail(
     "others_signed_in",
-    "You are signed out on this device, but your other devices could not be signed out yet. Sign in again and choose Sign out everywhere once more.",
+    `You are signed out on this device, but your other devices could not be signed out yet.${assistantStatus} ${retry}`,
   );
 }
 
@@ -825,10 +868,30 @@ export async function requestPasswordReset(email: string, captchaToken?: string)
   }
 }
 
-export async function setNewPassword(password: string): Promise<Done> {
+export async function setNewPassword(password: string, recoveryAccount: string): Promise<Done> {
   try {
-    const { error } = await db().auth.updateUser({ password });
-    return error ? authFail(error) : { ok: true };
+    const current = await db().auth.getSession();
+    const session = current.data.session;
+    const inactive = fail(
+      "recovery_ended",
+      "This reset link is no longer active. Ask for a new one.",
+    );
+    if (current.error || !session || session.user.id !== recoveryAccount) return inactive;
+
+    // updateUser reads the client's session again. Use an isolated client so another tab signing
+    // in cannot make this request change that tab's account instead of the recovery account.
+    const recovery = anonClient(`cherishly-recovery-${crypto.randomUUID()}`).auth;
+    try {
+      const { data, error } = await recovery.setSession({
+        access_token: session.access_token,
+        refresh_token: session.refresh_token,
+      });
+      if (error || data.session?.user.id !== recoveryAccount) return inactive;
+      const updated = await recovery.updateUser({ password });
+      return updated.error ? authFail(updated.error) : { ok: true };
+    } finally {
+      await recovery.dispose();
+    }
   } catch {
     return NETWORK;
   }
@@ -880,9 +943,14 @@ export type LeavingRefusal =
 type Answered = Record<string, unknown>;
 
 /** One operation on the member's dating account; a refusal keeps the server's code and words. */
-async function askAccount(operation: string): Promise<Done<{ value: Answered }>> {
+async function askAccount(
+  operation: string,
+  input: Answered = {},
+): Promise<Done<{ value: Answered }>> {
   try {
-    const { data, error } = await db().functions.invoke("odp-managed", { body: { operation } });
+    const { data, error } = await db().functions.invoke("odp-managed", {
+      body: { ...input, operation },
+    });
     if (!error && data?.ok === true) return { ok: true, value: data as Answered };
     const reply =
       error?.context instanceof Response
@@ -971,7 +1039,7 @@ const UNFINISHED = () =>
 async function clearOwnAccount(
   own: DatingAccount,
   facts: Answered,
-  everything: boolean,
+  deleteHousehold?: string,
 ): Promise<Done> {
   const connection = await openOwnAccount(own);
   const allowFirst = fail(
@@ -979,8 +1047,11 @@ async function clearOwnAccount(
     `${appName()} needs your permission on this device first.`,
   );
   if (!connection) return allowFirst;
+  const everything = deleteHousehold !== undefined;
   if (everything) {
-    const held = await attempt(() => call<boolean>(rpc, "hold_my_chat_copies", {}));
+    const held = await attempt(() =>
+      call<boolean>(rpc, "hold_my_chat_copies", { p_household_id: deleteHousehold }),
+    );
     if (!held.ok) return held;
     if (!held.value)
       return fail(
@@ -1007,8 +1078,20 @@ async function clearOwnAccount(
 }
 
 /** The app forgets the account. For one of the member's own, a backup copy may still be there. */
-async function forgetAccount(operation: "leave" | "retire" | "intimate-retire") {
-  const done = await askAccount(operation);
+async function forgetAccount(
+  operation: "leave" | "retire" | "intimate-retire" | "delete-everything",
+  input?: Answered,
+) {
+  const done = await askAccount(operation, input);
+  if (
+    !done.ok &&
+    operation === "delete-everything" &&
+    (done.code === "network" || done.code === "space_partial")
+  )
+    return fail(
+      done.code,
+      `${appName()} could not confirm that your account was deleted. Try signing in again to check.`,
+    );
   if (!done.ok)
     return done.code === "space_partial" || !done.error
       ? fail(done.code, UNFINISHED())
@@ -1038,6 +1121,11 @@ async function endLogin(
     return r.code === "copies_waiting"
       ? fail(r.code, `${r.error} Your login is still here. Try again in a minute.`)
       : fail("space_partial", UNFINISHED());
+  return await clearEndedLogin(own);
+}
+
+/** Local cleanup after the server confirmed that the login is deleted. */
+async function clearEndedLogin(own: DatingAccount | null): Promise<Done> {
   if (own) await dropPermission(own.did).catch(() => undefined);
   try {
     await db().auth.signOut({ scope: "local" });
@@ -1059,7 +1147,7 @@ export async function leaveCherishly(householdId: string | null): Promise<Done> 
         "copies_waiting",
         "Some of your messages are not in your account yet. Your login is still here. Try again in a minute.",
       );
-    const cleared = await clearOwnAccount(own, seen.value, false);
+    const cleared = await clearOwnAccount(own, seen.value);
     if (!cleared.ok) return cleared;
   }
   const left = await forgetAccount("leave");
@@ -1074,29 +1162,33 @@ export async function deleteAccount(
   const source = await attempt(() => call<{ state: State; me: Me | null }>(rpc, "browse_view", {}));
   if (!source.ok) return source;
   const ownId = source.value.me?.household_id;
+  if (householdId && ownId !== householdId)
+    return fail("profile_changed", "Your profile changed. Open your account and try again.");
   const household = source.value.state.households.find((h) => h.id === ownId);
   const alone = !ownId || household?.people.filter((p) => p.joined).length === 1;
-  let own: DatingAccount | null = null;
   if (ownId && alone) {
     const seen = await lookAtAccount();
     if (!seen.ok) return fail(seen.code, UNFINISHED());
-    own = ownOf(seen.value);
-    const cleared = own ? await clearOwnAccount(own, seen.value, true) : null;
+    const own = ownOf(seen.value);
+    const cleared = own ? await clearOwnAccount(own, seen.value, ownId) : null;
     if (cleared && !cleared.ok) return cleared;
+    if (seen.value["account"] !== "someone_else") {
+      const gone = await forgetAccount("delete-everything", {
+        householdId: ownId,
+        personId: source.value.me?.person_id,
+        clearedOwnDid: own?.did,
+      });
+      return gone.ok ? await clearEndedLogin(own) : gone;
+    }
   }
   const gone = await forgetAccount(alone ? "retire" : "intimate-retire");
   if (!gone.ok) return gone;
   // Named only for a dating account of the member's own. When others stay in the profile, or nothing of
   // it was ever used here, the account keeps what is in it.
-  const warning =
-    !own && Array.isArray(gone.value["ownSpaces"])
-      ? await leaveOwnAccount(listOf(gone.value["ownSpaces"]))
-      : undefined;
-  const ended = await endLogin(
-    "delete_my_account",
-    householdId && ownId === householdId && alone ? householdId : null,
-    own,
-  );
+  const warning = Array.isArray(gone.value["ownSpaces"])
+    ? await leaveOwnAccount(listOf(gone.value["ownSpaces"]))
+    : undefined;
+  const ended = await endLogin("delete_my_account", ownId && alone ? ownId : null, null);
   return ended.ok ? { ok: true, ...(warning ? { warning } : {}) } : ended;
 }
 

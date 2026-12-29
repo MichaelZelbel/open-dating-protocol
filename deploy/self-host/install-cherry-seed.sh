@@ -7,6 +7,8 @@ self_host="$source_dir/deploy/self-host"
 source "$self_host/read-secret-file.sh"
 # shellcheck source=deploy/self-host/pds-rate-limits.sh
 source "$self_host/pds-rate-limits.sh"
+# shellcheck source=deploy/self-host/pds-user.sh
+source "$self_host/pds-user.sh"
 cherry="$source_dir/deploy/cherry-seed"
 home_config=/etc/open-dating-protocol
 home_data=/var/lib/open-dating-protocol
@@ -37,12 +39,13 @@ Unattended runs pass the same answers as flags or CHERRY_SEED_* environment vari
   --look ID             CHERRY_SEED_LOOK           look preset: cherry-seed (default), harbour or meadow
   --purpose TEXT        CHERRY_SEED_PURPOSE        what the app is for (kept with your answers; the app has no setting for it yet)
   --domain D            CHERRY_SEED_DOMAIN         the app's domain; the API answers at api.<domain>
-  --contact-email E     CHERRY_SEED_CONTACT_EMAIL  operator contact address
+  --contact-email E     CHERRY_SEED_CONTACT_EMAIL  your contact address: members see it, and their reports go to it
   --email-from E        CHERRY_SEED_EMAIL_FROM     sender of sign-up mail (asked for; required with --non-interactive)
   --smtp-url-file F     root-owned mode-600 file with one SMTP URL (URL-encode special characters)
   --smtp-url URL        CHERRY_SEED_SMTP_URL       deprecated flag, use --smtp-url-file
   --home local|existing CHERRY_SEED_HOME           install a home on this server too (default), or use the home
-                                                   already installed on this server
+                                                   already installed on this server. With the name of a home that is
+                                                   already here, local does the same as existing
   --home-pds-host H     CHERRY_SEED_HOME_PDS_HOST  the home's account server name, e.g. pds.example.org
   --home-accounts-host H CHERRY_SEED_HOME_ACCOUNTS_HOST   the home's admission service name (default accounts.<rest of pds name>)
   --home-name N         CHERRY_SEED_HOME_NAME      name members see for a NEW home (default: the app's name)
@@ -62,9 +65,11 @@ Unattended runs pass the same answers as flags or CHERRY_SEED_* environment vari
   --dry-run             print every step, file and command, with secrets as placeholders; change nothing
 
 Answers are saved to /etc/cherry-seed/<name>.env (mode 600); running the command again reuses them, keeps
-every secret and all data, and updates the instance. Answers given again (ports, look, name) change the app;
-its id cannot change. With --home existing the home keeps its own name, contact, sender, mail account and
-authority: only the app's entry is added to the home's partners file. A home for members of another operator
+every secret and all data, and updates the instance. Answers given again (ports, look, domain) change the app;
+its id cannot change. The name says which app is meant: another name installs a second app beside the first, with
+its own data, and needs its own domain and ports. A home that is already on this server keeps its own name,
+contact, sender, mail account and authority: only the app's entry is added to the home's partners file. To change
+those of the home, run install-home.sh. A home for members of another operator
 is not supported in this release: it needs an age-check endpoint that Cherry Seed does not have yet.
 
 The app's data is snapshotted every night at 03:00 UTC (database, uploaded files, secrets) into
@@ -204,7 +209,7 @@ ask CHERRY_SEED_PURPOSE 'What is the app for (one line)' 'An open sample dating 
   'Use a short, single-line text.' --purpose
 ask CHERRY_SEED_DOMAIN "The app's domain (a DNS name you control, e.g. dates.example.org)" '' "$domain_re" \
   'Use a full lower-case domain name.' --domain
-ask CHERRY_SEED_CONTACT_EMAIL 'Operator contact email' '' "$email_re" 'Use an email address.' --contact-email
+ask CHERRY_SEED_CONTACT_EMAIL 'Contact email (members see it, and their reports go to it)' '' "$email_re" 'Use an email address.' --contact-email
 # The sender is a setting of its own: an unattended run that omits it is told so; a person is offered a suggestion.
 email_from_default=''
 if $interactive; then email_from_default="no-reply@${CHERRY_SEED_DOMAIN:-example.org}"; fi
@@ -218,8 +223,13 @@ ask_smtp() {
     # In the environment, not on the command line: every user of this server can list command lines.
     { read -r host; read -r port; read -r user; } < <(FAILED_SMTP_URL="$1" python3 - <<'PY'
 import os, urllib.parse
-parts = urllib.parse.urlparse(os.environ['FAILED_SMTP_URL'])
-print(parts.hostname or ''); print(parts.port or ''); print(urllib.parse.unquote(parts.username or ''))
+try:
+    parts = urllib.parse.urlparse(os.environ['FAILED_SMTP_URL'])
+    if '@' in parts.path + parts.query + parts.fragment: raise ValueError
+    found = parts.hostname or '', parts.port or '', urllib.parse.unquote(parts.username or '')
+except ValueError:  # an address that cannot be read has no parts to offer
+    found = '', '', ''
+print(*found, sep='\n')
 PY
 )
   fi
@@ -253,13 +263,27 @@ EOF
 fi
 CHERRY_SEED_HOME="${CHERRY_SEED_HOME:-local}"
 [[ "$CHERRY_SEED_HOME" == local || "$CHERRY_SEED_HOME" == existing ]] || die '--home must be local or existing.' 2
-if [[ "$CHERRY_SEED_HOME" == existing && -f "$home_config/pds.env" ]]; then
-  : "${CHERRY_SEED_HOME_PDS_HOST:=$(sed -n 's/^PDS_HOSTNAME=//p' "$home_config/pds.env")}"
-  : "${CHERRY_SEED_HOME_ACCOUNTS_HOST:=$(sed -n 's#^ODP_ACCOUNTS_ORIGIN=https://##p' "$home_config/admission.env" 2>/dev/null || true)}"
-  : "${CHERRY_SEED_HOME_NAME:=$(sed -n 's/^PDS_SERVICE_NAME=//p' "$home_config/pds.env")}"
-fi
+home_here=''  # the account server name of the home on this server, when there is one
+if [[ -f "$home_config/pds.env" ]]; then home_here="$(sed -n 's/^PDS_HOSTNAME=//p' "$home_config/pds.env")"; fi
+if [[ "$CHERRY_SEED_HOME" == existing ]]; then : "${CHERRY_SEED_HOME_PDS_HOST:=$home_here}"; fi
 ask CHERRY_SEED_HOME_PDS_HOST "The home's account server name (e.g. pds.example.org)" '' "$domain_re" \
   'Use a full lower-case domain name.' --home-pds-host
+on_this_server=false
+if [[ -n "$home_here" && "$home_here" == "${CHERRY_SEED_HOME_PDS_HOST:-}" ]]; then on_this_server=true; fi
+home_settings_file="${CHERRY_SEED_HOME_SETTINGS_FILE:-$home_settings_default}"
+# A home that is already here belongs to its operator: `local` must not write this app's answers over its name,
+# contact, sender and mail account. A server with only the PDS of install.sh has no such home yet: `local` completes it.
+if [[ "$CHERRY_SEED_HOME" == local ]] && $on_this_server &&
+   [[ -f "$home_config/admission.env" || ( -f "$home_config/authority.env" && -f "$home_settings_file" ) ]]; then
+  CHERRY_SEED_HOME=existing
+  step "The home $home_here is already on this server. It is updated with its own saved settings: its name, contact, sender and mail account stay as they are."
+fi
+if [[ "$CHERRY_SEED_HOME" == existing ]] && $on_this_server; then
+  # What the app is told about the home comes from the home.
+  CHERRY_SEED_HOME_NAME="$(sed -n 's/^PDS_SERVICE_NAME=//p' "$home_config/pds.env")"
+  home_accounts="$(sed -n 's#^ODP_ACCOUNTS_ORIGIN=https://##p' "$home_config/admission.env" 2>/dev/null || true)"
+  CHERRY_SEED_HOME_ACCOUNTS_HOST="${home_accounts:-${CHERRY_SEED_HOME_ACCOUNTS_HOST:-}}"
+fi
 accounts_default=''
 if [[ "${CHERRY_SEED_HOME_PDS_HOST:-}" == pds.*.* ]]; then accounts_default="accounts.${CHERRY_SEED_HOME_PDS_HOST#pds.}"; fi
 ask CHERRY_SEED_HOME_ACCOUNTS_HOST "The home's invite and admission service name" "$accounts_default" "$domain_re" \
@@ -306,11 +330,11 @@ if $no_email_confirm && ! $allow_real_domain && ! [[ "$CHERRY_SEED_DOMAIN" =~ $t
   die "--no-email-confirm lets anyone sign up with any address, unconfirmed. $CHERRY_SEED_DOMAIN looks like a real domain: use a test name (ending in .test, e.g. dates.example.test), or add --allow-real-domain if you mean it." 2
 fi
 
-# A home run by someone else would need an age-check endpoint the app does not have.
-on_this_server=false
-if [[ -f "$home_config/pds.env" && "$(sed -n 's/^PDS_HOSTNAME=//p' "$home_config/pds.env")" == "$CHERRY_SEED_HOME_PDS_HOST" ]]; then
-  on_this_server=true
+if [[ "$CHERRY_SEED_HOME" == local && -n "$home_here" ]] && ! $on_this_server; then
+  die "This server already has a home, $home_here, so a second one ($CHERRY_SEED_HOME_PDS_HOST) cannot be installed on it. To use the home that is here, run this again with --home existing --home-pds-host $home_here. Nothing was changed." 2
 fi
+if $on_this_server; then pds_refuse_alpha_data "$home_data/pds"; fi
+# A home run by someone else would need an age-check endpoint the app does not have.
 if [[ "$CHERRY_SEED_HOME" == existing ]] && ! $on_this_server; then
   die "$CHERRY_SEED_HOME_PDS_HOST is not a home installed on this server. A Cherry Seed instance joining a home run by someone else needs an age-check endpoint, which is not in this release. Choose the home on this server instead: run again with --home local." 2
 fi
@@ -321,16 +345,18 @@ if [[ -e "$instance_env.restoring" && ! -e "$instance_env" ]]; then
   die "A restore of this app's data did not finish. Run restore-cherry-seed.sh again first (it starts over by itself), then this installer."
 fi
 unit="cherry-seed-$slug.service"
+site_file="$home_config/sites/$slug.caddy"
 # The home's partners file is the home's own (it saves the path in its settings and reads it on every update). Homes
 # an older installer made may point at /etc/cherry-seed/<name>.partners.json: the next run moves them over.
 old_partners_file="$answers_dir/$slug.partners.json"
-home_settings_file=''
+saved_partners=''
 home_partners="$home_partners_default"
-if [[ "$CHERRY_SEED_HOME" == existing ]]; then
-  home_settings_file="${CHERRY_SEED_HOME_SETTINGS_FILE:-$home_settings_default}"
-  if [[ ! -f "$home_settings_file" ]]; then
-    die "The home on this server has no saved settings file ($home_settings_file). It was installed before the installer saved its answers, or from a settings file of its own. Either pass that file with --home-settings-file <file>, or run install-home.sh once more with the answers the home was installed with (it saves them), and then run this installer again. Nothing was changed." 2
-  fi
+if [[ "$CHERRY_SEED_HOME" != existing ]]; then
+  home_settings_file="$home_settings_default"  # what install-home.sh reads when it is given no file
+elif [[ ! -f "$home_settings_file" ]]; then
+  die "The home on this server has no saved settings file ($home_settings_file). It was installed before the installer saved its answers, or from a settings file of its own. Either pass that file with --home-settings-file <file>, or run install-home.sh once more with the answers the home was installed with (it saves them), and then run this installer again. Nothing was changed." 2
+fi
+if [[ -f "$home_settings_file" ]]; then
   [[ "$(stat -c %u:%a "$home_settings_file")" == "${EUID:-$(id -u)}:600" ]] || die "$home_settings_file must be root-owned, mode 600." 2
   saved_partners="$(
     # The home's own root-owned answers file; the same file install-home.sh sources.
@@ -342,6 +368,42 @@ fi
 partners_file="$home_partners"
 feed_token_file="$home_config/partner-$CHERRY_SEED_APP_ID-feed-token"
 redacted_smtp='smtps://<secret>@<smtp host>/'
+
+# ---- the app's two names ----------------------------------------------------------------------
+# domain_taken DOMAIN: prints who on this server already answers at DOMAIN or api.DOMAIN, and succeeds when somebody
+# does. Caddy refuses a configuration that names a host twice, and then no site on this server starts again.
+domain_taken() {
+  python3 - "$1" "$site_file" "$CHERRY_SEED_HOME_PDS_HOST" "$CHERRY_SEED_HOME_ACCOUNTS_HOST" \
+    "$home_config/Caddyfile" "$home_config"/sites/*.caddy <<'PY'
+import re, sys
+domain, own_file, pds, accounts, *files = sys.argv[1:]
+names = [domain, f'api.{domain}']
+for name in names:
+    if name in (pds, accounts):
+        print(f'{name} is a name of the home'); raise SystemExit(0)
+for path in files:
+    if path == own_file:
+        continue
+    try:
+        with open(path, encoding='utf-8', errors='replace') as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        continue
+    depth = 0  # the names of a site stand outside all braces
+    for line in lines:
+        line = re.sub(r'(^|\s)#.*', '', line)
+        if depth == 0:
+            hosts = {re.sub(r'^https?://', '', word.lower()).split('/')[0].split(':')[0] for word in re.split(r'[\s,{}]+', line)}
+            for name in names:
+                if name in hosts:
+                    print(f'{name} already has a site in {path}'); raise SystemExit(0)
+        depth += line.count('{') - line.count('}')
+raise SystemExit(1)
+PY
+}
+if taken="$(domain_taken "$CHERRY_SEED_DOMAIN")"; then
+  die "The app cannot use the domain $CHERRY_SEED_DOMAIN: $taken. Give this app a domain of its own with --domain. If you meant to update an app that is already here, give its name with --name (another name is another app). Nothing was changed." 2
+fi
 
 # ---- the app's two ports ----------------------------------------------------------------------
 # port_is_free PORT: nothing listens on 127.0.0.1:PORT (the address the app publishes it on).
@@ -441,7 +503,7 @@ check_mail() {
 # Until both checks pass: unattended, say which answer to change and where it is saved; at a terminal, ask again
 # for the answer that failed (the same value would only fail again).
 check_dns_and_mail() {
-  local dns_ok mail_ok reply
+  local dns_ok mail_ok reply taken
   while :; do
     dns_ok=true mail_ok=true
     check_dns || dns_ok=false
@@ -455,7 +517,9 @@ check_dns_and_mail() {
     if ! $dns_ok; then
       read -r -p "Domain [$CHERRY_SEED_DOMAIN] (Enter keeps it: add the DNS records first; type a name to change it; Ctrl-C stops): " reply
       if [[ -n "$reply" ]]; then
-        if [[ "$reply" =~ $domain_re ]]; then CHERRY_SEED_DOMAIN="$reply"; save_answers no; else echo '  Use a full lower-case domain name.'; fi
+        if [[ ! "$reply" =~ $domain_re ]]; then echo '  Use a full lower-case domain name.'
+        elif taken="$(domain_taken "$reply")"; then echo "  $taken. Use another domain."
+        else CHERRY_SEED_DOMAIN="$reply"; save_answers no; fi
       fi
     fi
     if ! $mail_ok; then
@@ -482,7 +546,7 @@ run bash "$self_host/install-prerequisites.sh"
 step "Create the instance's secrets in $instance_env if it does not exist (a second run keeps them), then set the public addresses, the mail account, the ports and the look."
 lib=(node "$cherry/lib.mjs")
 # The answers of this run reach the app too: init never touches an existing instance, production applies them.
-production_args=(--domain "$CHERRY_SEED_DOMAIN" --email-from "$CHERRY_SEED_EMAIL_FROM" --name "$name" --app-id "$CHERRY_SEED_APP_ID"
+production_args=(--domain "$CHERRY_SEED_DOMAIN" --email-from "$CHERRY_SEED_EMAIL_FROM" --support-email "$CHERRY_SEED_CONTACT_EMAIL" --name "$name" --app-id "$CHERRY_SEED_APP_ID"
   --app-port "$CHERRY_SEED_APP_PORT" --api-port "$CHERRY_SEED_API_PORT" --look "$CHERRY_SEED_LOOK")
 if $no_email_confirm; then
   production_args+=(--no-email-confirm)
@@ -527,23 +591,30 @@ else
     --authority-email "$CHERRY_SEED_AUTHORITY_EMAIL" --partners-file "$partners_file" --skip-partner-check)
   [[ -f "$home_config/admission.env" ]] || home_args+=(--home-app-id "$CHERRY_SEED_APP_ID")
   [[ -z "${CHERRY_SEED_RECOVERY_DID:-}" ]] || home_args+=(--recovery-did "$CHERRY_SEED_RECOVERY_DID")
-  [[ -z "${CHERRY_SEED_SERVER_IP:-}" ]] || home_args+=(--server-ip "$CHERRY_SEED_SERVER_IP")
   $print_key_once && home_args+=(--print-recovery-key-once)
 fi
+[[ -z "${CHERRY_SEED_SERVER_IP:-}" ]] || home_args+=(--server-ip "$CHERRY_SEED_SERVER_IP")
 $non_interactive && home_args+=(--non-interactive)
 $skip_dns && home_args+=(--skip-dns-check)
 $skip_smtp && home_args+=(--skip-smtp-check)
 
-# The apps the home already has: its own partners file when there is one, else the copy the account service runs on.
+# The apps the home already has: from the partners file its saved settings name, which is where an operator takes an
+# app out, else from the copy the account service runs on. Any other file that lies at the default path may be old
+# and hold an app that was taken out, so it counts only on a server without a home.
 partner_base="$home_data/admission/partners.json"
-[[ ! -f "$partners_file" ]] || partner_base="$partners_file"
+if [[ -n "$saved_partners" && -f "$saved_partners" ]]; then partner_base="$saved_partners"
+elif [[ ! -f "$partner_base" && -f "$partners_file" ]]; then partner_base="$partners_file"; fi
 step "Register the app at the home: its entry (the supabase-adult adapter, keys and webhook) joins the apps the home already has, in $partners_file."
 if $dry_run; then
-  echo "    $ node $cherry/lib.mjs partner $state $partners_file ${partner_base:-$home_data/admission/partners.json}   (the entry holds the API keys: <generated, never printed>)"
+  echo "    $ node $cherry/lib.mjs partner $state $partners_file $partner_base   (the entry holds the API keys: <generated, never printed>)"
   echo "    file $partners_file (mode 600, owner root): { \"$CHERRY_SEED_APP_ID\": { \"type\": \"supabase-adult\", \"url\": \"https://api.$CHERRY_SEED_DOMAIN\", \"publicKey\": \"<secret>\", \"serviceKey\": \"<secret>\", ... } } plus every app already at the home"
   echo "    file $feed_token_file (mode 600, owner root): <the app's feed token, from $instance_env>"
 else
-  install -d -m 0700 "$home_config" "$(dirname "$partners_file")"
+  # Only a folder that is missing is made: setting the mode of one that exists would take away the access the home's
+  # services have to $home_config, and change a folder of the operator's.
+  for directory in "$home_config" "$(dirname "$partners_file")"; do
+    [[ -d "$directory" ]] || install -d -m 0700 "$directory"
+  done
   "${lib[@]}" partner "$state" "$partners_file" "$partner_base"
   feed_token="$(sed -n "s/^CS_FEED_TOKEN='\(.*\)'$/\1/p" "$instance_env")"
   if [[ -f "$feed_token_file" ]]; then
@@ -641,7 +712,6 @@ fi
 
 # ---- HTTPS ------------------------------------------------------------------------------------
 caddyfile="$home_config/Caddyfile"
-site_file="$home_config/sites/$slug.caddy"
 site_text="$CHERRY_SEED_DOMAIN {
   reverse_proxy 127.0.0.1:$CHERRY_SEED_APP_PORT
 }
@@ -655,8 +725,18 @@ if $dry_run; then
   echo "    $ caddy validate --config $caddyfile --adapter caddyfile"
   echo '    $ systemctl restart odp-caddy.service'
 else
+  # A site Caddy refuses would keep the home and every other app offline from the next restart on, so when the check
+  # fails the file goes back to what it was. The copy's name does not end in .caddy: Caddy never reads it.
+  site_before="$site_file.before"
+  rm -f "$site_before"
+  [[ ! -f "$site_file" ]] || cp -p "$site_file" "$site_before"
   put_file "$site_file" 0644 root:root "$site_text"
-  "$(command -v caddy)" validate --config "$caddyfile" --adapter caddyfile >/dev/null
+  if ! caddy_answer="$("$(command -v caddy)" validate --config "$caddyfile" --adapter caddyfile 2>&1)"; then
+    if [[ -f "$site_before" ]]; then mv "$site_before" "$site_file"; else rm -f "$site_file"; fi
+    tail -n 5 <<<"$caddy_answer" >&2
+    die "Caddy does not accept its configuration with the site of this app; the reason is above. $site_file was put back as it was and the proxy was not restarted, so the home and the other apps answer as before. Correct what Caddy names, then run this installer again."
+  fi
+  rm -f "$site_before"
   systemctl restart odp-caddy.service
   systemctl is-active --quiet odp-caddy.service
 fi

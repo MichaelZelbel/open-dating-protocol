@@ -29,6 +29,7 @@ const closedAlso = Object.assign({}, ...Object.values(CLOSED).map((m) => m.DOOR_
 const OPEN_MAP: Record<string, Entry> = {
   // src/lib/cherishly/api.ts
   invalidateSpaceIndex: { notAnAction: "A cache the app keeps for itself." },
+  forgetIntimateTags: { notAnAction: "The same, emptied when somebody signs out." },
   loadBrowse: { tool: ["find_matching_profiles", "get_profile", "list_likes"] },
   runAction: { notAnAction: "The carrier of the actions below, not an action." },
   finishWizard: {

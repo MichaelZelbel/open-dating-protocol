@@ -22,6 +22,7 @@ import { pathToFileURL } from 'node:url'
 import { api, browse, eventually, ownerSession, rpc, signUp, syncHomes } from './app-client.mjs'
 import { startMailCatcher } from './lab-mail.mjs'
 import { partnerEntry, readInstance, renderEnv } from '../deploy/cherry-seed/lib.mjs'
+import { signUpData } from '../deploy/cherry-seed/app-page.mjs'
 
 const pdsPackage = fs.realpathSync('/app/node_modules/@atproto/pds')
 const requirePds = createRequire(path.join(pdsPackage, 'package.json'))
@@ -405,14 +406,8 @@ async function writeChatCopy(connection, { chatKey = tid(), mine, peer, app = ap
   }
   return { chatKey, messageKeys: keys }
 }
-/** Reads from a person's home with the app's own open session of the account (the home answers; the app's database is not asked). */
-function managedReader(person, session) {
-  return { did: person.did, async xrpc(method, { query } = {}) {
-    const response = await fetch(xrpc(person.home.pds, method, query ?? {}), { headers: { authorization: `Bearer ${session.accessJwt}` }, signal: AbortSignal.timeout(15_000) })
-    const text = await response.text()
-    return { status: response.status, ok: response.ok, body: text ? JSON.parse(text) : undefined }
-  } }
-}
+/** Reads from a person's home the way the app's page does (the home answers; the app's database is not asked). */
+const managedReader = (person, session) => ({ did: person.did, xrpc: session.xrpc })
 async function readChatSpace(connection, did = connection.did) {
   const space = chatSpaceUri(did)
   const list = async collection => {
@@ -508,7 +503,7 @@ async function rpcFunction(app, name, token, body) {
 /** A person signs up in an app: a real account at the app and, through the app's own server, at its home. */
 /** Like signUp, but the wizard makes the household the caller names (a couple, with the partner still to join). */
 async function signUpAs(app, person, household, listing) {
-  await api(app, '/auth/v1/signup', { body: { email: person.email, password: person.password, data: { name: person.name, age: 30, adult: true, consent: true } } })
+  await api(app, '/auth/v1/signup', { body: { email: person.email, password: person.password, data: signUpData({ name: person.name }) } })
   const session = await api(app, '/auth/v1/token?grant_type=password', { body: { email: person.email, password: person.password } })
   await rpc(app, 'finish_wizard', session.access_token, { p_household: household,
     p_listing: listing ?? { meet: ['Woman'], open_to: household.kind === 'couple' ? ['social', 'invite_single'] : ['dating'], where: ['vrchat'], headline: person.headline } })
@@ -575,7 +570,7 @@ async function connectExistingAccount(person, app) {
   //    (In the lab the app's own login needs no emailed code: its mail setting confirms an address at once.)
   const login = { email: person.email, password: `${person.password}-${app.id}` }
   // (a login that is already there, from an earlier sign-in of this person, is used again)
-  await api(app, '/auth/v1/signup', { body: { ...login, data: { name: person.name, age: 30, adult: true, consent: true } } }).catch(error => { if (!/already|registered|exists/i.test(String(error.message))) throw error })
+  await api(app, '/auth/v1/signup', { body: { ...login, data: signUpData({ name: person.name }) } }).catch(error => { if (!/already|registered|exists/i.test(String(error.message))) throw error })
   const appToken = (await api(app, '/auth/v1/token?grant_type=password', { body: login })).access_token
   // 2. The home's own page: an emailed code, the person's own password, allow. Read from the lab's mail catcher.
   const connection = await signInAtHome(person, app)
@@ -1233,8 +1228,8 @@ try {
     assert((await rpc(app1, 'my_account', ruth.token)).household_id, "Ruth's login lost its profile")
   }, { needs: ['5.4'] })
   await step('5.6', 5, 'Ruth leaves; profile and chats stay in her own account; Cherry Seed no longer shows her', async () => {
-    const policyBefore = await spacePolicy(managedReader(ruth, await ownerSession(app1, ruth.token)), ruth.spaceUri)
-    assert((policyBefore?.allowedApps ?? []).some(item => clientIdsOf(app1, ruth).includes(item)), `${app1.name} is not on Ruth's sharing list before she leaves`)
+    const before = await asking(app1, ruth)('profile-sharing')
+    assert(before.sharing?.appIds.includes(app1.id), `${app1.name} is not on Ruth's sharing list before she leaves`)
     await drainCopies(app1, async () => (await lookAtAccount(app1, ruth)).waiting === 0 || 'a copy still waits')
     await leave(app1, ruth)
     const connection = await connectExistingAccount(ruth, app2)   // she gets in with the code the home mails, from City Walks
@@ -1292,7 +1287,7 @@ try {
     await joinApp(app1, cora, { household: { kind: 'couple', me: { genders: ['Woman'] }, partners: [{ name: 'Dov', genders: ['Man'], age: 34 }] } })
     const [invite] = await rpc(app1, 'my_invites', cora.token)
     assert(invite?.token, 'The couple has no invitation for the partner')
-    await api(app1, '/auth/v1/signup', { body: { email: dov.email, password: dov.password, data: { name: dov.name, age: 34, adult: true, consent: true } } })
+    await api(app1, '/auth/v1/signup', { body: { email: dov.email, password: dov.password, data: signUpData({ name: dov.name, age: 34 }) } })
     dov.token = (await api(app1, '/auth/v1/token?grant_type=password', { body: { email: dov.email, password: dov.password } })).access_token
     await rpc(app1, 'accept_invite', dov.token, { p_token: invite.token })
     await joinApp(app1, pim, { household: { kind: 'single', me: { genders: ['Woman'] }, partners: [] }, listing: { meet: ['couples'], open_to: ['meet_couple'], where: ['vrchat'], headline: pim.headline } })

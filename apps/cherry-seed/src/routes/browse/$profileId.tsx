@@ -1,6 +1,6 @@
 import { appName } from "@/config/settings";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Boundaries, ListingFacts, PersonFacts, Portrait } from "@/components/ListingCard";
 import { WaitingNotice } from "@/components/ReadingNotice";
 import { HeldNotice } from "@/components/HeldNotice";
@@ -26,6 +26,7 @@ import {
 import { inCommon } from "@/protocol/tags";
 import type { LikeKind } from "@/protocol/types";
 import { useDemo } from "@/state/demo";
+import { StillLoading } from "@/components/StillLoading";
 
 export const Route = createFileRoute("/browse/$profileId")({
   head: () => ({
@@ -48,13 +49,19 @@ function ListingPage() {
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [kind, setKind] = useState<LikeKind | "">("");
+  const [sending, setSending] = useState(false);
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
 
   if (!state || !ready) {
     return (
       <main id="main" className="pl-page">
-        <div className="pl-loading" aria-busy="true">
-          <p>Opening the profile&hellip;</p>
-        </div>
+        <StillLoading>Opening the profile&hellip;</StillLoading>
       </main>
     );
   }
@@ -110,9 +117,10 @@ function ListingPage() {
       : [];
   // one fitting kind is the answer; with two, the person chooses
   const chosen = kinds.length === 1 ? kinds[0] : kind;
-  const { left, per_day } = me
-    ? likesLeftToday(state, me.person_id, now)
-    : { left: 0, per_day: 10 };
+  const counted = me ? likesLeftToday(state, me.person_id, now) : { left: 0, per_day: 10 };
+  const { per_day } = counted;
+  // the like on its way is counted already, and it is the one this form is about
+  const left = counted.left + (sending ? 1 : 0);
   const len = reason.trim().length;
   const existing = mineH
     ? state.likes.find(
@@ -124,14 +132,20 @@ function ListingPage() {
     : undefined;
   const saidNo = mineH && !mine ? declinedBefore(state.likes, mineH.id, owner.id) : false;
 
-  const submit = (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (sending) return;
     setError("");
     if (!chosen) return setError("Choose whether this like means a date or friends.");
     const r = run({ type: "sendLike", listing_id: listing.id, reason, kind: chosen });
     if (!r.ok) return setError(r.error);
+    // The page stays, with the words in it, until the server has the like. When it does not, the
+    // notice says why and the form is still there to send again.
+    setSending(true);
+    const answer = await r.answer;
+    if (!answer.ok) return setSending(false);
     notify(`You sent ${owner.display_name} a ${chosen} like with your message.`);
-    void navigate({ to: "/likes", search: { tab: "outgoing" } });
+    if (here.current) void navigate({ to: "/likes", search: { tab: "outgoing" } });
   };
 
   return (
@@ -290,14 +304,14 @@ function ListingPage() {
             </p>
           ) : !live ? (
             <p>This profile is not on right now, so nobody can like it.</p>
-          ) : existing ? (
+          ) : existing && !sending ? (
             <>
               <p>Your profile already liked this one. The answers show up under Likes.</p>
               <Link to="/likes" search={{ tab: "outgoing" }} className="pl-btn pl-btn-ghost">
                 See your likes
               </Link>
             </>
-          ) : saidNo ? (
+          ) : saidNo && !sending ? (
             <p>{DECLINED_BEFORE_REFUSAL}</p>
           ) : liveListingsOf(state, mineH, now).length === 0 ? (
             <>
@@ -312,8 +326,8 @@ function ListingPage() {
           ) : fit && !fit.fits ? (
             <p>This profile does not fit you: {plainText(fit.reason)}</p>
           ) : (
-            <form onSubmit={submit} noValidate>
-              <fieldset className="pl-fieldset">
+            <form onSubmit={(e) => void submit(e)} noValidate aria-busy={sending}>
+              <fieldset className="pl-fieldset" disabled={sending}>
                 <legend>What does this like mean?</legend>
                 {kinds.map((k) => (
                   <label key={k} className="pl-radio">
@@ -340,6 +354,7 @@ function ListingPage() {
                 name="reason"
                 rows={5}
                 value={reason}
+                readOnly={sending}
                 onChange={(e) => setReason(e.target.value)}
                 aria-describedby="reason-help reason-count reason-error"
                 maxLength={REASON_MAX + 40}
@@ -360,8 +375,12 @@ function ListingPage() {
               <p id="reason-error" className="pl-error" role="alert">
                 {error}
               </p>
-              <button type="submit" className="pl-btn pl-btn-ink pl-btn-block" disabled={left <= 0}>
-                Send like and message
+              <button
+                type="submit"
+                className="pl-btn pl-btn-ink pl-btn-block"
+                disabled={left <= 0 || sending}
+              >
+                {sending ? "Sending\u2026" : "Send like and message"}
               </button>
             </form>
           )}

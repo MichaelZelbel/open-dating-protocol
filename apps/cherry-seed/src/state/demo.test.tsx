@@ -1,14 +1,16 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastLine } from "@/components/ToastLine";
 import { isQuietPath } from "@/extensions/registry";
 import { createBrowseState, createDemoState } from "@/protocol/demo-data";
+import { madeUpState } from "@/test/made-up-state";
 import { DemoProvider, useDemo } from "./demo";
 
 let path = "/";
 let onAuth: ((event: string, session?: { user: { id: string } } | null) => void) | null = null;
 const loadBrowse = vi.fn(() => new Promise<never>(() => {}));
+const finishWizard = vi.fn();
 const runAction = vi.fn((_action: unknown): Promise<unknown> => new Promise(() => {}));
 // whether the browser holds a login (the session in local storage)
 let stored = false;
@@ -20,7 +22,7 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 vi.mock("@/lib/cherishly/api", () => ({
   loadBrowse: () => loadBrowse(),
-  finishWizard: vi.fn(),
+  finishWizard: (input: unknown) => finishWizard(input),
   invalidateSpaceIndex: vi.fn(),
   pendingInvite: vi.fn(() => Promise.resolve(null)),
   runAction: (action: unknown) => runAction(action),
@@ -73,6 +75,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   loadBrowse.mockReset();
   loadBrowse.mockImplementation(() => new Promise<never>(() => {}));
+  finishWizard.mockReset();
   runAction.mockReset();
   runAction.mockImplementation(() => new Promise(() => {}));
   chats.bring.mockReset();
@@ -86,6 +89,57 @@ describe("the browse behind every page", () => {
     path = "/";
     render(<DemoProvider>page</DemoProvider>);
     expect(loadBrowse).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the Browse read after a profile save when an earlier read finishes later", async () => {
+    path = "/profile/new";
+    const now = new Date();
+    const freshBoard = createBrowseState(now);
+    const staleBoard = madeUpState(now);
+    const me = { person_id: "p1", name: "Pat", finished: true, household_id: "hh_pat" };
+    const read = (state: typeof freshBoard) => ({ ok: true, me, state });
+    let finishSave!: (result: unknown) => void;
+    let finishStaleRead!: (result: unknown) => void;
+    finishWizard.mockReturnValue(
+      new Promise((resolve) => {
+        finishSave = resolve;
+      }),
+    );
+    loadBrowse.mockResolvedValueOnce(read(freshBoard) as never);
+    loadBrowse.mockImplementationOnce(
+      (() =>
+        new Promise((resolve) => {
+          finishStaleRead = resolve;
+        })) as never,
+    );
+    loadBrowse.mockResolvedValueOnce(read(freshBoard) as never);
+
+    const { result } = renderHook(useDemo, { wrapper: DemoProvider });
+    await act(async () => {});
+    const listing = staleBoard.listings[0]!;
+    let saving!: ReturnType<typeof result.current.finish>;
+    let stale!: ReturnType<typeof result.current.reload>;
+    await act(async () => {
+      saving = result.current.finish({ listing });
+      window.dispatchEvent(new Event("focus"));
+      expect(loadBrowse).toHaveBeenCalledTimes(1);
+      stale = result.current.reload();
+    });
+
+    await act(async () => {
+      finishSave({ ok: true, listing });
+      expect(await saving).toMatchObject({ ok: true });
+    });
+    const fresh = result.current.state;
+
+    await act(async () => {
+      finishStaleRead(read(staleBoard));
+      await stale;
+    });
+    expect(result.current.state).toBe(fresh);
+    expect(result.current.state?.listings.map(({ id }) => id)).toEqual(
+      freshBoard.listings.map(({ id }) => id),
+    );
   });
 });
 
@@ -349,7 +403,15 @@ describe("the queue of actions sent to the database", () => {
         kind: "single",
         display_name: "Sam",
         people: [
-          { id: "p_sam", name: "Sam", age: 30, genders: [], boundaries: [], interests: [], joined: true },
+          {
+            id: "p_sam",
+            name: "Sam",
+            age: 30,
+            genders: [],
+            boundaries: [],
+            interests: [],
+            joined: true,
+          },
         ],
         about: "",
         picture: "",
@@ -397,6 +459,57 @@ describe("the queue of actions sent to the database", () => {
     expect(
       screen.getByText("Could not reach the server. Your last change may not have been saved."),
     ).toBeTruthy();
+  });
+
+  it("says what the server answered, and takes a refused change back off the screen", async () => {
+    path = "/";
+    let answer: (value: unknown) => void = () => {};
+    runAction.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    loadBrowse.mockImplementationOnce((() =>
+      Promise.resolve({ ok: true, me: sam, state: samState() })) as never);
+    const { result } = renderHook(useDemo, { wrapper: DemoProvider });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const verified = () => result.current.state!.households[0]!.people[0]!.verified;
+    const told = vi.fn();
+    await act(async () => {
+      const r = result.current.run({ type: "verifyPerson" });
+      if (r.ok) void r.answer.then(told);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    // on the screen at once, but nobody is told that it is saved yet
+    expect(verified()).toBe(true);
+    expect(told).not.toHaveBeenCalled();
+    // no connection: the read that follows does not come back either
+    loadBrowse.mockImplementation(() => new Promise<never>(() => {}));
+    await act(async () => {
+      answer({ ok: false, code: "network", error: "offline" });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(told).toHaveBeenCalledWith(expect.objectContaining({ ok: false, code: "network" }));
+    expect(verified()).toBeFalsy();
+  });
+
+  it("drops a read that began before an action and comes back after it", async () => {
+    path = "/";
+    await show();
+    let staleRead: (value: unknown) => void = () => {};
+    loadBrowse.mockImplementationOnce(
+      (() => new Promise((resolve) => (staleRead = resolve))) as never,
+    );
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    runAction.mockResolvedValueOnce({ ok: true });
+    const after = { ...sam, name: "Sam after" };
+    loadBrowse.mockImplementationOnce((() =>
+      Promise.resolve({ ok: true, me: after, state: samState() })) as never);
+    fireEvent.click(screen.getByRole("button", { name: "act as Sam" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByRole("button", { name: "act as Sam after" })).toBeTruthy();
+    await act(async () => staleRead({ ok: true, me: sam, state: samState() }));
+    expect(screen.getByRole("button", { name: "act as Sam after" })).toBeTruthy();
   });
 
   it("says nothing of the earlier account's action once another account signed in", async () => {

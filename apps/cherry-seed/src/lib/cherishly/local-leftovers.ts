@@ -12,10 +12,17 @@ export const TOGETHER_HIDDEN_KEY = "cherishly-together-hidden";
 export const TOGETHER_KEEP_KEY = "cherishly-together-keep";
 /** The results made in this browser, so its owner sees the save box (closed/together/together-mine.ts). */
 export const TOGETHER_MINE_KEY = "cherishly-together-mine";
+/** The unfinished Together Test's answers, kept in this tab only (closed/together/together-progress.ts). */
+export const TOGETHER_PROGRESS_KEY = "cherishly-together-progress";
+export const TOGETHER_PROGRESS_LINK_KEY = "cherishly-together-progress-link";
 /** Who made the profile drafts: {"id": "<account id>"} or {"id": null} for a signed-out visitor. */
 export const DRAFT_OWNER_KEY = "cherishly-draft-owner";
 /** The login (session user id) this browser last saw signed in, to notice a different one. */
 export const LAST_ACCOUNT_KEY = "cherishly-last-account";
+
+/** What the Bluesky sign-in keeps while a person is at Bluesky, and after a join from there (closed/bluesky/bluesky.ts). */
+export const BLUESKY_ATTEMPT_KEY = "cherishly-bluesky-attempt";
+export const BLUESKY_JOIN_KEY = "cherishly-bluesky-join";
 
 /** Where the sign-in library notes the dating account this browser was last allowed to open. */
 export const HOME_PERMISSION_KEY = "@@atproto/oauth-client-browser(sub)";
@@ -45,7 +52,21 @@ export async function clearProfileDrafts(): Promise<void> {
 
 /** Everything this browser kept for the person who was signed in. Never throws. */
 export async function clearLocalLeftovers(): Promise<void> {
-  remove(TOGETHER_HIDDEN_KEY, TOGETHER_KEEP_KEY, TOGETHER_MINE_KEY, LAST_ACCOUNT_KEY, LEAVING_KEY);
+  remove(
+    TOGETHER_HIDDEN_KEY,
+    TOGETHER_KEEP_KEY,
+    TOGETHER_MINE_KEY,
+    LAST_ACCOUNT_KEY,
+    LEAVING_KEY,
+    BLUESKY_ATTEMPT_KEY,
+    BLUESKY_JOIN_KEY,
+  );
+  try {
+    window.sessionStorage.removeItem(TOGETHER_PROGRESS_KEY);
+    window.sessionStorage.removeItem(TOGETHER_PROGRESS_LINK_KEY);
+  } catch {
+    // storage blocked: nothing was kept here
+  }
   endHomePermission();
   await clearProfileDrafts();
 }

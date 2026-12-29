@@ -36,7 +36,7 @@ export async function readSession(response) {
     return { signature: unavailable ? 'managed-profile-unavailable' : 'other-json' }
   }
   const nonEmptyString = (value) => typeof value === 'string' && value.length > 0
-  if (session?.ok && [session.did, session.accessJwt, session.spaceUri].every(nonEmptyString)) return { session }
+  if (session?.ok && [session.did, session.handle, session.spaceUri].every(nonEmptyString)) return { session }
   return { signature: 'invalid-session' }
 }
 

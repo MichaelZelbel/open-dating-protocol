@@ -162,11 +162,11 @@ Deno.test(
 /** What each file may ask with a plain `fetch`: addresses that are no home. */
 const NOT_A_HOME: Record<string, string[]> = {
   "_shared/home-fetch.ts": ["url, {"],
+  "_shared/did-document.ts": ["didUrl,"],
   "_shared/delete-as-person.ts": ["`${url}/functions/v1/odp-managed`"],
   "_shared/owner-spaces.ts": ["`${home.accounts}/v1/apps`"],
   "odp-bind/homes.ts": ["`${home.accounts}/v1/profile-directory?${query}`"],
   "odp-bind/index.ts": [
-    "didUrl,",
     "`${sharedSpaceHome().accounts}/v1/space/changes?${q}`",
     "`${sharedSpaceHome().accounts}/v1/space/credential`",
   ],

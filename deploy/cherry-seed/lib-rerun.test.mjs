@@ -95,3 +95,29 @@ test('Docker Compose reads the same values back from the env file', { skip: comp
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('the contact address reaches the app, and a call without one keeps the saved one', () => {
+  const values = generateInstance({ name: 'Cherry Seed', slug: 'cherry-seed', appId: 'cherry-seed', appPort: 3000, apiPort: 54321, withHome: true })
+  const args = { domain: 'dates.example.org', smtpUrl: 'smtps://u:p@smtp.example.org:465/', emailFrom: 'hello@example.org' }
+  const saved = { ...values, ...productionSettings(values, { ...args, supportEmail: 'help@example.org' }) }
+  assert.equal(saved.CS_SUPPORT_EMAIL, 'help@example.org')
+  assert.equal({ ...saved, ...productionSettings(saved, args) }.CS_SUPPORT_EMAIL, 'help@example.org')
+})
+
+test('the command works when the checkout is reached through a link', { skip: process.platform === 'win32' && 'links need special rights on Windows' }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-link-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  fs.symlinkSync(import.meta.dirname, path.join(dir, 'link'))
+  for (const script of ['lib.mjs', 'instance-tools.mjs']) {
+    const run = spawnSync(process.execPath, [path.join(dir, 'link', script)], { encoding: 'utf8' })
+    assert.match(run.stderr, new RegExp(`^Usage: node ${script}`), `${script} did nothing`)
+  }
+})
+
+test('a script that only loads one of the commands does not start it, whatever its first argument is', () => {
+  for (const script of ['lib.mjs', 'instance-tools.mjs', 'send-mail.mjs', '../authority-service/examples.mjs']) {
+    const load = `import ${JSON.stringify(new URL(script, import.meta.url).href)}; console.log('loaded')`
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', load, 'No such file'], { encoding: 'utf8' })
+    assert.equal(run.stdout.trim(), 'loaded', `${script}: ${run.stderr}`)
+  }
+})

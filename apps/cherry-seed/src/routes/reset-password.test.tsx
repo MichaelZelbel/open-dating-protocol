@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   breached: vi.fn(),
   navigate: vi.fn(),
   notify: vi.fn(),
+  emailLinkChecked: vi.fn(),
+  loginId: "reset-login",
 }));
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => (o: Record<string, unknown>) => o,
@@ -18,12 +20,9 @@ vi.mock("@/lib/cherishly/client", () => ({
   acceptEmailLink: vi.fn(),
   declineEmailLink: vi.fn(),
   emailLinkHeld: () => false,
-  // the page was opened from a reset link
-  arrivedVia: () => "recovery",
-  db: () => ({
-    auth: { onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }) },
-  }),
+  emailLinkChecked: mocks.emailLinkChecked,
 }));
+vi.mock("@/lib/cherishly/use-login-id", () => ({ useLoginId: () => mocks.loginId }));
 vi.mock("@/state/demo", () => ({
   useDemo: () => ({ me: { email: "pat@b.co" }, ready: true, notify: mocks.notify }),
 }));
@@ -39,6 +38,7 @@ const Reset = (Route as unknown as { component: () => React.JSX.Element }).compo
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  mocks.loginId = "reset-login";
 });
 
 function set(pw: string, again = pw) {
@@ -48,10 +48,11 @@ function set(pw: string, again = pw) {
 }
 
 describe("setting a new password", () => {
-  it("has the same rule, bar and eye as signing up; the eye shows both fields", () => {
+  it("has the same rule, bar and eye as signing up; the eye shows both fields", async () => {
+    mocks.emailLinkChecked.mockResolvedValue({ type: "recovery", accountId: "reset-login" });
     render(<Reset />);
     expect(
-      screen.getByText("At least 12 characters. A few words in a row work well."),
+      await screen.findByText("At least 12 characters. A few words in a row work well."),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Show password" }));
     expect((screen.getByLabelText("New password") as HTMLInputElement).type).toBe("text");
@@ -59,9 +60,11 @@ describe("setting a new password", () => {
   });
 
   it("refuses 11 characters and a breached password, and saves a good one", async () => {
+    mocks.emailLinkChecked.mockResolvedValue({ type: "recovery", accountId: "reset-login" });
     mocks.breached.mockImplementation(async (pw: string) => pw === "password1234");
     mocks.setNewPassword.mockResolvedValue({ ok: true });
     render(<Reset />);
+    await screen.findByLabelText("New password");
     set("eleven char");
     expect((await screen.findByRole("alert")).textContent).toBe(
       "The password needs at least 12 characters.",
@@ -72,6 +75,24 @@ describe("setting a new password", () => {
     );
     expect(mocks.setNewPassword).not.toHaveBeenCalled();
     set("kettle river purple");
-    await waitFor(() => expect(mocks.setNewPassword).toHaveBeenCalledWith("kettle river purple"));
+    await waitFor(() =>
+      expect(mocks.setNewPassword).toHaveBeenCalledWith("kettle river purple", "reset-login"),
+    );
+  });
+
+  it("keeps the form closed while the link is checked and if verification fails", async () => {
+    mocks.emailLinkChecked.mockResolvedValue("failed");
+    render(<Reset />);
+    expect(screen.queryByLabelText("New password")).toBeNull();
+    expect(await screen.findByText(/This link does not work/)).toBeVisible();
+    expect(screen.queryByLabelText("New password")).toBeNull();
+  });
+
+  it("never offers to reset an account other than the one the link confirmed", async () => {
+    mocks.loginId = "other-login";
+    mocks.emailLinkChecked.mockResolvedValue({ type: "recovery", accountId: "reset-login" });
+    render(<Reset />);
+    expect(await screen.findByText(/A new password is set from your email/)).toBeVisible();
+    expect(screen.queryByLabelText("New password")).toBeNull();
   });
 });

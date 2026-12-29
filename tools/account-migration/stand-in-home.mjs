@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import http from 'node:http'
 import { registerHooks } from 'node:module'
-import { stable } from './lib.mjs'
+import { hostDid, stable } from './lib.mjs'
 
 // Two small stand-in homes and an identity directory for migrate.test.mjs, so a whole move can be tested without
 // Docker and without the packages. They answer as the pinned PDS does where it matters here: a stored policy gets
@@ -59,7 +59,7 @@ class Home {
   constructor(name, options = {}) {
     Object.assign(this, { name, options, account: null, spaces: new Map(), blobs: new Map(), requests: [], uploads: 0, points: 0, ticks: 0 })
     this.public = { rev: null, records: new Map() }
-    this.limits = { uploads: 1000, points: 5000, bypassKey: undefined }
+    this.limits = { uploads: 1000, points: 5000, blob: 16 * 1024 * 1024, bypassKey: undefined }
   }
 
   // ---- what an app or the member does at this home, outside the tool ----
@@ -126,6 +126,7 @@ class Home {
       this.account = { password: input.password, active: false }
       return { did, handle: input.handle, accessJwt: `session-${this.name}` }
     }
+    if (nsid === 'com.atproto.server.describeServer') return { did: hostDid(this.origin), blobUploadLimit: this.limits.blob }
     if (nsid === 'com.atproto.repo.describeRepo') { if (!this.account?.active) throw new Refusal(400, 'RepoDeactivated'); return { did } }
     if (nsid === 'com.atproto.sync.getBlob' && !this.publicBlobs().includes(query.cid)) throw new Refusal(400, 'BlobNotFound')
     if (request.headers.authorization !== `Bearer session-${this.name}`) throw new Refusal(401, 'AuthMissing')
@@ -149,6 +150,7 @@ class Home {
       case 'com.atproto.repo.importRepo': this.public = { rev: this.tick(), records: new Map(JSON.parse(body)) }; return undefined
       case 'com.atproto.repo.listMissingBlobs': return { blobs: this.publicBlobs().filter(cid => !this.blobs.has(cid)).map(cid => ({ cid, recordUri: 'at://public' })) }
       case 'com.atproto.repo.uploadBlob': {
+        if (body.length > this.limits.blob) throw new Refusal(413, 'PayloadTooLarge', 'request entity too large')
         this.spend(request, 'uploads', 1)
         const mime = request.headers['content-type']
         return { blob: this.addBlob(body, mime) }
@@ -229,7 +231,7 @@ async function listen(handler) {
     for await (const part of request) parts.push(part)
     try {
       const answer = await handler(request, Buffer.concat(parts))
-      if (answer?.bytes) response.writeHead(200, { 'content-type': answer.mime }).end(answer.bytes)
+      if (answer?.bytes) response.writeHead(answer.status ?? 200, { 'content-type': answer.mime }).end(answer.bytes)
       else if (Buffer.isBuffer(answer)) response.writeHead(200, { 'content-type': 'application/octet-stream' }).end(answer)
       else response.writeHead(200, { 'content-type': 'application/json' }).end(answer === undefined ? '' : JSON.stringify(answer))
     } catch (error) {
@@ -247,6 +249,8 @@ async function startHome(name, options) {
     const nsid = url.pathname.replace('/xrpc/', '')
     home.requests.push({ nsid, headers: request.headers })
     home.beforeRequest?.(nsid)
+    // What answers in the place of a home that is not there any more: { status, bytes, mime }.
+    if (home.front) return home.front
     return home.answer(nsid, Object.fromEntries(url.searchParams), body, request)
   })
   return Object.assign(home, { server, origin })

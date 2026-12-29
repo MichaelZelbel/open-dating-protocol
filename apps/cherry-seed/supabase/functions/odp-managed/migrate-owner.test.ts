@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1";
 import { type SupabaseClient } from "@supabase/supabase-js";
 import { canonicalPolicy, currentHome, LISTING_COLLECTION, ownerSpaceUri, PROFILE_COLLECTION } from "../_shared/owner-spaces.ts";
-import { type OwnerLink, moveExistingOwner } from "./migrate-owner.ts";
+import { type OwnerLink, moveExistingOwner, removeOwnedProfileSource } from "./migrate-owner.ts";
 
 const DID = "did:plc:abcdefghijklmnopqrstuvwx";
 const USER = "00000000-0000-4000-8000-000000000001";
@@ -140,5 +140,51 @@ Deno.test("owner migration verifies canonical profile, listing and media before 
     globalThis.fetch = originalFetch;
     if (originalSecret === undefined) Deno.env.delete("ODP_CHERISHLY_APP_JWK");
     else Deno.env.set("ODP_CHERISHLY_APP_JWK", originalSecret);
+  }
+});
+
+Deno.test("hiding a profile takes this app's listing out of the account and no other app's", async () => {
+  const names = ["ODP_APP_ID", "ODP_APP_ORIGIN"];
+  const before = names.map((name) => [name, Deno.env.get(name)] as const);
+  const originalFetch = globalThis.fetch;
+  const kept = new Map<string, unknown>();
+  globalThis.fetch = (url, init) => {
+    const target = new URL(String(url));
+    const inputs = init?.body ? JSON.parse(String(init.body)) : Object.fromEntries(target.searchParams.entries());
+    const path = `${inputs.collection}/${inputs.rkey}`;
+    const route = target.pathname.split(".").at(-1);
+    if (route === "listRecords")
+      return Promise.resolve(json({ records: [...kept].filter(([key]) => key.startsWith(`${inputs.collection}/`))
+        .map(([key, value]) => ({ rkey: key.split("/")[1], value })) }));
+    if (route === "getRecord")
+      return Promise.resolve(kept.has(path)
+        ? json({ uri: `${inputs.space}/${inputs.repo}/${path}`, value: kept.get(path) }) : json({ error: "RecordNotFound" }, 404));
+    if (route === "deleteRecord") { kept.delete(path); return Promise.resolve(json({})); }
+    throw new Error(`Unexpected request: ${route}`);
+  };
+  const [cherishly, walks, former] = ["2222222222222", "3333333333333", "4444444444444"];
+  const linkTo = (key: string) => `${SPACE}/${DID}/${LISTING_COLLECTION}/${key}`;
+  const left = async (linked: string | null) => {
+    kept.clear();
+    kept.set(`${PROFILE_COLLECTION}/self`, { $type: PROFILE_COLLECTION, people: [] });
+    for (const [key, createdBy] of [[cherishly, "https://cherishly.love"], [walks, "https://walks.example.org"], [former, "https://cherishly.love"]])
+      kept.set(`${LISTING_COLLECTION}/${key}`, { $type: LISTING_COLLECTION, createdBy, profile: profileUri(SPACE) });
+    await removeOwnedProfileSource(DID, "local-owner-token", linked);
+    return [...kept.keys()].map((key) => key.split("/")[1]);
+  };
+  try {
+    Deno.env.set("ODP_APP_ID", "walks");
+    Deno.env.set("ODP_APP_ORIGIN", "https://walks.example.org");
+    assertEquals(await left(null), [cherishly, former]);
+    assertEquals(await left(linkTo(walks!)), [cherishly, former]);
+    assertEquals(await left(linkTo(former!)), [cherishly]);
+    // Cherishly's own rule is as it was: every listing with its address, whatever the link says
+    for (const name of names) Deno.env.delete(name);
+    assertEquals(await left(null), [walks]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const [name, value] of before)
+      if (value === undefined) Deno.env.delete(name);
+      else Deno.env.set(name, value);
   }
 });

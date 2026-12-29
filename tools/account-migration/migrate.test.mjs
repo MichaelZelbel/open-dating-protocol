@@ -311,7 +311,8 @@ test('an app named without a Space is refused when it could mean two Spaces, or 
 })
 
 test('the backup home reads the chats at the new home only when it is named for them', async t => {
-  const { dest, config, lines } = await river(t, { chats: 3 })
+  const { dest, config, lines, identity } = await river(t, { chats: 3 })
+  identity.rotationKeys.push('did:key:zBackup')
   await planMove(config({ allowedApp: [...APPS, `chats=${BACKUP}`] }))
   assert.ok(lines.some(line => /WARNING: a backup home is named for the chats/.test(line)))
   lines.length = 0
@@ -436,6 +437,76 @@ test('--source-gone does not hide a home that answers with an error', async t =>
   source.options.missing = ['com.atproto.space.listSpaces']
   await assert.rejects(() => switchIdentity(config({ allowedApp: APPS, sourceGone: true })), /listSpaces/)
   assert.equal(homeNow(), source.origin)
+})
+
+test('a dead home behind a web server that still answers is gone as well, when the operator says so', async t => {
+  const page = status => ({ status, bytes: Buffer.from('<html>nobody is here</html>'), mime: 'text/html' })
+  const json = (status, body) => ({ status, bytes: Buffer.from(JSON.stringify(body)), mime: 'application/json' })
+  const { source, dest, config, homeNow } = await river(t, { chats: 3 })
+  const move = given => config({ allowedApp: APPS, ...given })
+  await exportAccount(move())
+  await createAccount(move())
+  // The home itself says something is wrong: it is there, and no flag hides that.
+  for (const [front, expected] of [[json(500, { error: 'InternalServerError' }), /HTTP 500/], [json(401, { error: 'AuthenticationRequired' }), /HTTP 401/], [json(503, { error: 'ServiceUnavailable', message: 'busy' }), /HTTP 503/], [page(429), /rate limit/]]) {
+    source.front = front
+    for (const sourceGone of [false, true]) await assert.rejects(() => switchIdentity(move({ sourceGone })), error => expected.test(error.message) && !error.message.includes('--source-gone'))
+  }
+  for (const front of [page(502), page(503), page(504), json(502, { message: 'no upstream' }), page(200), page(404), page(500)]) {
+    source.front = front
+    await assert.rejects(() => switchIdentity(move()), new RegExp(`does not answer[^]*HTTP ${front.status}[^]*was not moved[^]*switch-identity --source-gone`))
+  }
+  assert.equal(homeNow(), source.origin)
+  await switchIdentity(move({ sourceGone: true }))
+  assert.equal(homeNow(), dest.origin)
+})
+
+test('when the old home dies after the identity moved, the same command finishes the move', async t => {
+  for (const dead of ['switched off', 'behind a web server']) {
+    const { source, dest, config, homeNow, lines } = await river(t, { chats: 3 })
+    const move = config({ allowedApp: APPS })
+    await exportAccount(move)
+    await createAccount(move)
+    if (dead === 'switched off') await new Promise(resolve => { source.server.close(resolve); source.server.closeAllConnections() })
+    else source.front = { status: 502, bytes: Buffer.from('Bad Gateway'), mime: 'text/plain' }
+    // Before the identity moved, the old home is needed, and the message says what is left to do.
+    await assert.rejects(() => runAll(move), /does not answer[^]*Nothing was changed[^]*switch-identity --source-gone/)
+    assert.equal(homeNow(), source.origin)
+    await switchIdentity({ ...move, sourceGone: true })
+    await runAll(move)
+    assert.deepEqual([dest.values(CHATS), dest.values(PROFILE_SPACE)], [source.values(CHATS), source.values(PROFILE_SPACE)])
+    assert.equal(dest.account.active, true)
+    assert.ok(lines.some(line => /goes on with activate/.test(line)))
+  }
+})
+
+test('a file larger than the new home takes stops the move before the identity moves', async t => {
+  const { source, dest, config, homeNow, photo } = await river(t)
+  const move = config({ allowedApp: APPS })
+  dest.limits.blob = 6
+  await assert.rejects(() => runAll(move), error => [photo, 'profile', 'at most 6 bytes', '7 bytes', 'was not moved', 'PDS_BLOB_UPLOAD_LIMIT', 'same command'].every(text => error.message.includes(text)))
+  assert.deepEqual([homeNow(), dest.account.active, dest.spaces.size], [source.origin, false, 0])
+  dest.limits.blob = 7
+  await exportAccount(move)
+  await createAccount(move)
+  await switchIdentity(move)
+  // The limit went down in between. The message names both ways on.
+  dest.limits.blob = 6
+  await assert.rejects(() => runAll(move), error => [photo, 'PDS_BLOB_UPLOAD_LIMIT', 'same command', 'switch-back'].every(text => error.message.includes(text)))
+  dest.limits.blob = 7
+  await runAll(move)
+  assert.deepEqual(dest.values(PROFILE_SPACE), source.values(PROFILE_SPACE))
+})
+
+test('only a key that the identity has can be kept', async t => {
+  const { source, config, homeNow, identity } = await river(t)
+  identity.rotationKeys.push('did:key:zBackup')
+  const before = structuredClone(identity)
+  await assert.rejects(() => runAll(config({ allowedApp: APPS, keepRotationKey: ['did:key:zBackup', 'did:key:zBackupp'] })), error => /zBackupp\b/.test(error.message) && /was not moved/.test(error.message))
+  assert.deepEqual([homeNow(), identity], [source.origin, before])
+  const move = config({ allowedApp: APPS, keepRotationKey: ['did:key:zBackup'] })
+  await runAll(move)
+  assert.deepEqual(identity.rotationKeys, ['did:key:zMine', 'did:key:zdestRotation', 'did:key:zBackup'])
+  await runAll(move)
 })
 
 test('importing again needs the flag, and the flag destroys exactly the Space it names', async t => {

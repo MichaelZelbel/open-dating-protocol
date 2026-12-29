@@ -6,6 +6,7 @@ import { PictureStep } from "./ProfileWizard";
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => vi.fn(),
+  useBlocker: () => {},
   Link: ({ children }: { children: unknown }) => children,
 }));
 vi.mock("@/state/demo", () => ({ useDemo: () => ({}) }));
@@ -59,6 +60,7 @@ function Harness({
       setSavedVideos={setSavedVideos}
       galleryReady
       galleryError=""
+      onGalleryRetry={() => {}}
       onBusy={() => {}}
     />
   );

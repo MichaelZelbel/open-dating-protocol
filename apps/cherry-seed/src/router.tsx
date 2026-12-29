@@ -2,6 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { createRouter } from "@tanstack/react-router";
 import { siteAddress, sitePage } from "./extensions/registry";
 import { hasBrokenEncoding, safeAddressPath } from "./lib/address";
+import { openAtTopWhenHashNamesNothing } from "./lib/scroll-top";
 import { routeTree } from "./routeTree.gen";
 
 function hostOf(origin: string): string {
@@ -23,7 +24,8 @@ export const getRouter = () => {
     context: { queryClient, host: (): string => hostOf(router.origin) },
     // Off on purpose: the router's scroll restoration saves every page's scroll position in
     // sessionStorage, and the site promises to keep nothing a visitor did not choose to keep.
-    // New pages still open at the top: the router resets scroll on navigation without it.
+    // New pages open at the top: the router resets scroll on navigation, except to an address with a
+    // hash (a result's code), which openAtTopWhenHashNamesNothing below takes care of.
     scrollRestoration: false,
     rewrite: {
       input: ({ url }) => {
@@ -51,5 +53,6 @@ export const getRouter = () => {
     defaultPreloadStaleTime: 0,
   });
 
+  openAtTopWhenHashNamesNothing(router);
   return router;
 };

@@ -27,6 +27,17 @@ export const plcClient = plcUrl => new Client(plcUrl, { fetch: plcFetch })
 export const plcDocument = (plcUrl, did) => jfetch(`${plcUrl}/${did}`, { maxBytes: PLC_DOCUMENT_BYTES })
 export const plcData = (plcUrl, did) => jfetch(`${plcUrl}/${did}/data`, { maxBytes: PLC_DOCUMENT_BYTES })
 
+// The directory answers 404 or 410 for an identity that was deleted. Every other error is trouble with the directory and
+// says nothing about the identity.
+export const identityDeleted = error => error?.answered === true && (error.status === 404 || error.status === 410)
+// Is the key of this standby still on the member's identity? A deleted identity has no keys any more.
+export async function keyOnIdentity(plcUrl, { did, rotation_did }) {
+  try { return (await plcData(plcUrl, did)).rotationKeys.includes(rotation_did) } catch (error) {
+    if (identityDeleted(error)) return false
+    throw new HttpError(502, 'The PLC directory did not answer; try again', 'PlcUnavailable')
+  }
+}
+
 export function pdsEndpoint(doc) {
   const service = doc.service?.find(item => item.id.endsWith('#atproto_pds'))
   if (!service?.serviceEndpoint) throw new HttpError(502, 'The identity has no home server')

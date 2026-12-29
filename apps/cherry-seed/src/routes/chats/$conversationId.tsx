@@ -2,8 +2,10 @@ import { appName } from "@/config/settings";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChatAvatar, MessageText, timeOf } from "@/components/Chat";
+import { CouldNotReach } from "@/components/CouldNotReach";
 import { EarlierChatPage } from "@/components/EarlierChat";
 import { SafetyActions } from "@/components/SafetyActions";
+import { useTouch } from "@/components/touch";
 import { markRead, readMessages, sendMessage } from "@/lib/cherishly/api";
 import { bringInMyChats } from "@/lib/open-dating/chat-import";
 import { LIKE_KIND_LABEL } from "@/protocol/matching";
@@ -15,6 +17,7 @@ import {
 } from "@/protocol/rules";
 import type { ConversationView, MessageView } from "@/protocol/types";
 import { useDemo, useRequireSignIn } from "@/state/demo";
+import { StillLoading } from "@/components/StillLoading";
 
 export const Route = createFileRoute("/chats/$conversationId")({
   head: () => ({
@@ -32,17 +35,17 @@ export function ChatPage() {
   const { conversationId } = Route.useParams();
   const { me, now } = useDemo();
   const allowed = useRequireSignIn();
-  if (!isEarlierChat(conversationId)) return <Conversation />;
   if (!allowed || !me)
     return (
       <main id="main" className="pl-page">
-        <div className="pl-loading" aria-busy="true">
-          <p>Opening the chat&hellip;</p>
-        </div>
+        <StillLoading>Opening the chat&hellip;</StillLoading>
       </main>
     );
-  return (
-    <EarlierChatPage key={conversationId} chatId={conversationId} me={me.person_id} now={now} />
+  const key = `${me.person_id}:${conversationId}`;
+  return isEarlierChat(conversationId) ? (
+    <EarlierChatPage key={key} chatId={conversationId} me={me.person_id} now={now} />
+  ) : (
+    <Conversation key={key} />
   );
 }
 
@@ -78,6 +81,9 @@ export function Conversation() {
   const [conv, setConv] = useState<ConversationView | null>(null);
   const [messages, setMessages] = useState<MessageView[]>([]);
   const [missing, setMissing] = useState("");
+  // the connection was lost before the first page came: the chat may well be there
+  const [unreachable, setUnreachable] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const [more, setMore] = useState(false);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -87,6 +93,18 @@ export function Conversation() {
   const stick = useRef(true);
   /** which state of the older history is on screen */
   const history = useRef<number | undefined>(undefined);
+  // A read already in flight cannot put an older, writable chat back on screen after a refusal.
+  const closeVersion = useRef(0);
+  const alive = useRef(true);
+  const touch = useTouch();
+
+  const closeUnavailableChat = useCallback(() => {
+    closeVersion.current += 1;
+    setUnavailable(true);
+    setConv(null);
+    setMessages([]);
+    setText("");
+  }, []);
 
   // `moveMarker` is true only for what the database returned in order (the first page and the
   // poll): a message I just sent shows in the list but must not move the marker past one the other
@@ -115,30 +133,41 @@ export function Conversation() {
   );
 
   // first page
+  const open = useCallback(async () => {
+    const r = await readMessages(conversationId, { limit: 50 });
+    if (!alive.current) return;
+    setUnreachable(!r.ok && r.code === "network");
+    if (r.ok) showNewest(r);
+    else if (r.code === "not_found") closeUnavailableChat();
+    else if (r.code !== "network") setMissing(r.error);
+  }, [conversationId, showNewest, closeUnavailableChat]);
   useEffect(() => {
     if (!allowed) return;
-    let alive = true;
+    alive.current = true;
     bringInMyChats();
-    void readMessages(conversationId, { limit: 50 }).then((r) => {
-      if (!alive) return;
-      if (!r.ok) return setMissing(r.error);
-      showNewest(r);
-    });
+    void open();
     return () => {
-      alive = false;
+      alive.current = false;
     };
-  }, [allowed, conversationId, showNewest]);
+  }, [allowed, open]);
 
   // what is new, every few seconds while visible, and once right after a send
   const loaded = conv !== null;
   const poll = useCallback(async () => {
     if (document.visibilityState !== "visible") return;
+    const version = closeVersion.current;
     const r = await readMessages(conversationId, last.current ? { after: last.current } : {});
-    if (!r.ok) return;
+    if (version !== closeVersion.current) return;
+    if (!r.ok) {
+      if (r.code === "not_found") closeUnavailableChat();
+      return;
+    }
     if (r.conversation.history !== history.current) {
       // lines from another app came in, among those shown already: read the page again
       const again = await readMessages(conversationId, { limit: 50 });
+      if (version !== closeVersion.current) return;
       if (again.ok) showNewest(again);
+      else if (again.code === "not_found") closeUnavailableChat();
       return;
     }
     setConv(r.conversation);
@@ -146,13 +175,14 @@ export function Conversation() {
       adopt(r.messages, "end", true);
       if (r.messages.some((m) => !m.mine)) void markRead(conversationId);
     }
-  }, [conversationId, adopt, showNewest]);
+  }, [conversationId, adopt, showNewest, closeUnavailableChat]);
   useEffect(() => {
     if (!allowed || !loaded) return;
     const t = window.setInterval(() => void poll(), POLL_MS);
     const onVisible = () => void poll();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      closeVersion.current += 1;
       window.clearInterval(t);
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -167,8 +197,14 @@ export function Conversation() {
   const older = async () => {
     const first = messages[0];
     if (!first) return;
+    const version = closeVersion.current;
     const r = await readMessages(conversationId, { before: first.id, limit: 50 });
-    if (!r.ok) return notify(r.error);
+    if (version !== closeVersion.current) return;
+    if (!r.ok) {
+      if (r.code === "not_found") closeUnavailableChat();
+      else notify(r.error, "stays");
+      return;
+    }
     stick.current = false;
     setMore(r.messages.length >= 50);
     adopt(r.messages, "start");
@@ -176,24 +212,41 @@ export function Conversation() {
 
   const send = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (sending || !text.trim()) return;
+    if (sending || !conv || conv.closed || !text.trim()) return;
     setSending(true);
     setError("");
-    const r = await sendMessage(conversationId, text);
+    const version = closeVersion.current;
+    const sent = text;
+    const r = await sendMessage(conversationId, sent);
     setSending(false);
-    if (!r.ok) return setError(r.error);
-    setText("");
+    if (version !== closeVersion.current) return;
+    if (!r.ok) {
+      if (r.code === "not_found") closeUnavailableChat();
+      else if (r.code === "closed") {
+        closeVersion.current += 1;
+        setConv((current) => current && { ...current, closed: true });
+      } else setError(r.error);
+      return;
+    }
+    // what was typed while the message was on its way stays: it was not sent
+    setText((now) => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now));
     stick.current = true;
     adopt([r.message], "end");
     void poll();
   };
 
-  if (missing) {
+  if (unreachable)
+    return (
+      <main id="main" className="pl-page">
+        <CouldNotReach retry={open} />
+      </main>
+    );
+  if (unavailable || missing) {
     return (
       <main id="main" className="pl-page">
         <div className="pl-empty">
-          <h1>This chat is not here.</h1>
-          <p>{missing}</p>
+          <h1>{unavailable ? "This chat is closed." : "This chat is not here."}</h1>
+          {missing ? <p>{missing}</p> : null}
           <Link to="/chats" className="pl-btn pl-btn-ink">
             Back to your chats
           </Link>
@@ -204,9 +257,7 @@ export function Conversation() {
   if (!allowed || !me || !conv) {
     return (
       <main id="main" className="pl-page">
-        <div className="pl-loading" aria-busy="true">
-          <p>Opening the chat&hellip;</p>
-        </div>
+        <StillLoading>Opening the chat&hellip;</StillLoading>
       </main>
     );
   }
@@ -293,7 +344,9 @@ export function Conversation() {
             {MADE_UP_NOTICE}. {FICTIONAL_SAMPLE_REFUSAL}
           </p>
         ) : conv.closed ? (
-          <p className="pl-chat-closed">This conversation is closed.</p>
+          <p className="pl-chat-closed" role="status">
+            This chat is closed.
+          </p>
         ) : (
           <form className="pl-composer" onSubmit={(e) => void send(e)} noValidate>
             <label htmlFor="msg" className="pl-sr">
@@ -306,8 +359,10 @@ export function Conversation() {
               maxLength={MESSAGE_MAX + 200}
               placeholder={`Write to ${conv.other.display_name}`}
               onChange={(e) => setText(e.target.value)}
+              enterKeyHint={touch ? "enter" : "send"}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                // a phone has no Shift and Enter together: there Enter is a new line, Send sends
+                if (e.key === "Enter" && !touch && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   void send();
                 }
@@ -324,7 +379,9 @@ export function Conversation() {
             <p id="msg-hint" className={`pl-fine ${len > MESSAGE_MAX ? "pl-error" : ""}`}>
               {len > MESSAGE_MAX - 200
                 ? `${len} of ${MESSAGE_MAX} characters`
-                : "Text only. Links and phone numbers are fine. Enter sends, Shift+Enter makes a new line."}
+                : `Text only. Links and phone numbers are fine. ${
+                    touch ? "Enter makes a new line." : "Enter sends, Shift+Enter makes a new line."
+                  }`}
             </p>
             <p id="msg-error" className="pl-error" role="alert">
               {error}

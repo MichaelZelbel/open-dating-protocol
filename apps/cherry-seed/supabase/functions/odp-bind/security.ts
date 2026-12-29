@@ -4,6 +4,7 @@ import { labMode } from "../_shared/lab.ts";
 export { labMode, plcDirectory } from "../_shared/lab.ts";
 
 import { PRODUCTION_ORIGIN } from "../_shared/origins.ts";
+import { pinnedRequest, type PinnedConnect } from "../odp-managed/pinned-get.ts";
 
 export const ODP_BIND_ORIGIN = PRODUCTION_ORIGIN;
 
@@ -130,6 +131,53 @@ export async function publicAddress(
   return addresses[0]!;
 }
 
+export type CheckedNetwork = {
+  lookup?: Parameters<typeof publicAddress>[1];
+  connect?: PinnedConnect;
+};
+
+/** The address we check is the one we dial. Redirects are refused without opening another host. */
+export async function requestCheckedAddress(
+  url: URL,
+  options: { headers?: HeadersInit; body?: string; timeoutMs: number },
+  network: CheckedNetwork = {},
+) {
+  safeRemoteBase(url.origin);
+  const address = await publicAddress(url.hostname, network.lookup);
+  const response = await pinnedRequest(url, address, {
+    ...options,
+    ...(network.connect ? { connect: network.connect } : {}),
+  });
+  if (
+    response.status < 200 ||
+    response.status > 599 ||
+    (response.status >= 300 && response.status < 400)
+  ) {
+    response.close();
+    throw new Error("The AT host did not return a usable response");
+  }
+  return response;
+}
+
+/** PDS and identity JSON at an externally chosen host. */
+export async function fetchCheckedJson(
+  url: URL,
+  options: { headers?: HeadersInit; body?: string } = {},
+  network: CheckedNetwork = {},
+): Promise<Response> {
+  const headers = new Headers(options.headers);
+  headers.set("accept", "application/json");
+  const response = await requestCheckedAddress(url, { ...options, headers, timeoutMs: 8000 }, network);
+  try {
+    const body = response.status === 204 || response.status === 205
+      ? null
+      : await response.body(MAX_JSON_BYTES);
+    return new Response(body, { status: response.status, headers: response.headers });
+  } finally {
+    response.close();
+  }
+}
+
 async function dohLookup(name: string, type: "A" | "AAAA"): Promise<string[]> {
   const q = new URLSearchParams({ name, type });
   const response = await fetch(`https://cloudflare-dns.com/dns-query?${q}`, {
@@ -153,6 +201,11 @@ export async function readJsonLimited<T>(response: Response): Promise<T> {
     if (size > MAX_JSON_BYTES) { await reader.cancel(); throw new Error("AT host response too large"); }
     chunks.push(value);
   }
-  const text = new TextDecoder().decode(Uint8Array.from(chunks.flatMap((chunk) => Array.from(chunk))));
-  return JSON.parse(text) as T;
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return JSON.parse(new TextDecoder().decode(bytes)) as T;
 }

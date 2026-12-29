@@ -162,9 +162,11 @@ export function mayServe(
 /**
  * The gallery's shape. Others get only what they may see, each at the index it has in the record;
  * the owner gets everything, with the fixed sentence on a picture or video that others do not see,
- * and what the check is doing with each (`state`), when the gate says.
+ * and what the check is doing with each (`state`), when the gate says. The description in the record
+ * is the member's own text and nobody checked it: only they read it. Others get a text made here with
+ * `name`, the name they already see, counted over what they see.
  */
-export function pictureManifest(profile: Value, gates: Gates, owner: boolean) {
+export function pictureManifest(profile: Value, gates: Gates, owner: boolean, name = "") {
   const items = sampleMediaRows(withLegacyLead(profile));
   const entry = (row: { kind: "image" | "video"; position: number; alt: string }) => {
     const gate =
@@ -183,7 +185,12 @@ export function pictureManifest(profile: Value, gates: Gates, owner: boolean) {
     items
       .filter((row) => row.kind === kind)
       .map(entry)
-      .filter((item): item is NonNullable<typeof item> => item !== null);
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .map((item, shown) => {
+        if (owner) return item;
+        const what = `${kind === "image" ? "Picture" : "Video"} ${shown + 1}`;
+        return { ...item, alt: name ? `${what} of ${name}` : what };
+      });
   return { images: list("image"), videos: list("video") };
 }
 

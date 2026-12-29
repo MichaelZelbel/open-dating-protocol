@@ -1,6 +1,9 @@
 import { assertEquals, assertRejects } from "jsr:@std/assert";
 import { pinnedGet, type PinnedConnect } from "./pinned-get.ts";
 import { readSource } from "./assistant-home.ts";
+import { fetchCheckedJson } from "../odp-bind/security.ts";
+import { fetchProfileBlob } from "../odp-bind/blob-fetch.ts";
+import { BlobMismatch } from "../odp-bind/blob-hash.ts";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 const enc = (text: string) => new TextEncoder().encode(text);
@@ -45,6 +48,139 @@ function fakeHost(answer: Uint8Array, piece = 5) {
 
 const ok = (headers: string, body: Uint8Array) =>
   join(enc(`HTTP/1.1 200 OK\r\n${headers}\r\n`), body);
+
+const profileBlobUrl = new URL(
+  "https://pds.example.com/xrpc/com.atproto.space.getBlob?repo=fixture",
+);
+const profileBlob = {
+  cid: "bafkreicdkoq547qnzrhionioelk4t3u7hzyortu4gfjt5smrx3uiodcicq",
+  mime: "image/png",
+  size: PNG.length,
+};
+const publicProfileHost = (_name: string, type: "A" | "AAAA") =>
+  Promise.resolve(type === "A" ? ["104.16.0.1"] : []);
+
+Deno.test(
+  "an external profile's media is checked before any of the pinned bytes are returned",
+  async () => {
+    const host = fakeHost(ok(`Content-Length: ${PNG.length}\r\n`, PNG));
+    const result = await fetchProfileBlob(
+      profileBlobUrl,
+      profileBlob,
+      { authorization: "Atproto-Space-Credential fixture" },
+      false,
+      { lookup: publicProfileHost, connect: host.connect },
+    );
+    assertEquals(result, PNG);
+    assertEquals(host.seen.address, "104.16.0.1");
+    assertEquals(host.seen.serverName, "pds.example.com");
+    assertEquals(
+      host.seen.request.includes("authorization: Atproto-Space-Credential fixture\r\n"),
+      true,
+    );
+    assertEquals(host.seen.closed, true);
+  },
+);
+
+Deno.test(
+  "external media with a different CID or size is refused and its connection is closed",
+  async () => {
+    const different = new Uint8Array(PNG.length);
+    for (const data of [different, PNG.slice(0, -1), join(PNG, enc("more"))]) {
+      const host = fakeHost(ok(`Content-Length: ${data.length}\r\n`, data));
+      await assertRejects(
+        () =>
+          fetchProfileBlob(profileBlobUrl, profileBlob, {}, false, {
+            lookup: publicProfileHost,
+            connect: host.connect,
+          }),
+        BlobMismatch,
+      );
+      assertEquals(host.seen.closed, true);
+    }
+  },
+);
+
+Deno.test(
+  "configured samples keep the native stream, and an external credential refusal stays retryable",
+  async () => {
+    const sample = new Response(PNG);
+    const oldCid = "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG";
+    const stream = await fetchProfileBlob(
+      profileBlobUrl,
+      { ...profileBlob, cid: oldCid },
+      {},
+      true,
+      {
+        lookup: publicProfileHost,
+        fetch: (_url, init) => {
+          assertEquals(init?.redirect, "error");
+          return Promise.resolve(sample);
+        },
+      },
+    );
+    assertEquals(stream === sample.body, true);
+    await sample.body?.cancel();
+
+    const host = fakeHost(enc("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"));
+    await assertRejects(
+      () =>
+        fetchProfileBlob(profileBlobUrl, profileBlob, {}, false, {
+          lookup: publicProfileHost,
+          connect: host.connect,
+        }),
+      Error,
+      "Space media credential refused (403)",
+    );
+    assertEquals(host.seen.closed, true);
+  },
+);
+
+Deno.test(
+  "external AT JSON posts use the checked address, original TLS name and exact byte length",
+  async () => {
+    const host = fakeHost(ok("Content-Type: application/json\r\nContent-Length: 2\r\n", enc("{}")));
+    const reply = await fetchCheckedJson(
+      new URL("https://pds.example.com/xrpc/an.operation"),
+      { headers: { "content-type": "application/json" }, body: '{"name":"Léa"}' },
+      {
+        lookup: (_name, type) => Promise.resolve(type === "A" ? ["104.16.0.1"] : []),
+        connect: host.connect,
+      },
+    );
+
+    assertEquals(await reply.json(), {});
+    assertEquals(host.seen.address, "104.16.0.1");
+    assertEquals(host.seen.serverName, "pds.example.com");
+    const [head, body] = host.seen.request.split("\r\n\r\n");
+    assertEquals(
+      head!.startsWith("POST /xrpc/an.operation HTTP/1.1\r\nHost: pds.example.com\r\n"),
+      true,
+    );
+    assertEquals(head!.endsWith(`Content-Length: ${enc(body!).length}`), true);
+    assertEquals(body, '{"name":"Léa"}');
+    assertEquals(host.seen.closed, true);
+  },
+);
+
+Deno.test("external AT JSON closes the connection if the response redirects", async () => {
+  const host = fakeHost(enc("HTTP/1.1 302 Found\r\nLocation: https://next.example.com/\r\n\r\n"));
+  await assertRejects(
+    () =>
+      fetchCheckedJson(
+        new URL("https://pds.example.com/"),
+        {},
+        {
+          lookup: (_name, type) => Promise.resolve(type === "A" ? ["104.16.0.1"] : []),
+          connect: host.connect,
+        },
+      ),
+    Error,
+    "did not return a usable response",
+  );
+  assertEquals(host.seen.connects, 1);
+  assertEquals(host.seen.closed, true);
+});
 
 Deno.test(
   "the GET goes to the checked address, with TLS for the name and the name as Host",

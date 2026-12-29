@@ -1,5 +1,5 @@
 import { assertEquals, assertMatch } from "jsr:@std/assert";
-import { unzipSync } from "npm:fflate@0.8.3";
+import { unzipSync } from "npm:fflate@0.8.4";
 import {
   canonicalPolicy,
   LISTING_COLLECTION,
@@ -7,7 +7,7 @@ import {
   PROFILE_COLLECTION,
 } from "../_shared/owner-spaces.ts";
 import { type Value } from "./assistant-home.ts";
-import { handle } from "./index.ts";
+import { handle, profileLease } from "./index.ts";
 
 const user = "11111111-1111-4111-8111-111111111111";
 const person = "p_fay";
@@ -39,6 +39,9 @@ async function fixture(
     appProfile: { exists: boolean };
     audits: string[];
     signOuts: string[];
+    /** the lease on the member's account; `refresh` is what odp-bind answers when asked to refresh Browse */
+    server: { lease: string | null; refresh: () => Response; writes: number };
+    interests: (people: Value) => Promise<Response>;
   }) => Promise<void>,
 ) {
   const env = {
@@ -88,8 +91,14 @@ async function fixture(
   const audits: string[] = [];
   const signOuts: string[] = [];
   const stored = new Map<string, Uint8Array>();
+  const server = {
+    lease: null as string | null,
+    refresh: () => Response.json({ ok: true }),
+    writes: 0,
+  };
   const previous = new Map(Object.keys(env).map((name) => [name, Deno.env.get(name)]));
   const originalFetch = globalThis.fetch;
+  const originalDelays = profileLease.delaysMs;
   for (const [name, value] of Object.entries(env)) Deno.env.set(name, value);
   globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
@@ -116,6 +125,23 @@ async function fixture(
         }
         case "/rest/v1/odp_connected_accounts":
           return Response.json([]);
+        case "/rest/v1/rpc/claim_odp_owner_migration":
+          if (server.lease) return Response.json(null);
+          return Response.json((server.lease = crypto.randomUUID()));
+        case "/rest/v1/rpc/finish_odp_owner_migration":
+          if ((await request.json()).p_claimed === server.lease) server.lease = null;
+          return Response.json(null);
+        case "/rest/v1/rpc/prepare_assistant_tag_write": {
+          const { p_people } = await request.json();
+          return Response.json({
+            user_id: user,
+            did,
+            profile_uri: `${ownerSpaceUri(did)}/${did}/${PROFILE_COLLECTION}/self`,
+            changes: p_people,
+          });
+        }
+        case "/rest/v1/rpc/project_assistant_tag_write":
+          return Response.json({ message: "Browse is busy" }, { status: 503 });
         case "/rest/v1/odp_managed_accounts":
           assertEquals(url.searchParams.get("user_id"), `eq.${user}`);
           return Response.json(row.current);
@@ -153,7 +179,13 @@ async function fixture(
             const bind = await request.json();
             assertEquals(bind.operation, "bindOwner");
             assertEquals(typeof bind.ownerMemberKey, "string");
-          } else assertEquals(await request.json(), { operation: "refreshOwner" });
+          } else {
+            assertEquals(await request.json(), { operation: "refreshOwner" });
+            // odp-bind works under the same lease, so nobody may hold it while asking
+            if (server.lease)
+              return Response.json({ error: "Your profile is updating." }, { status: 409 });
+            return server.refresh();
+          }
           return Response.json({ ok: true });
       }
     }
@@ -194,11 +226,15 @@ async function fixture(
       }
       if (url.pathname.endsWith("uploadBlob")) {
         const bytes = new Uint8Array(await request.arrayBuffer());
-        stored.set("bafy-test-picture", bytes);
+        // the address of a file is made of its bytes: the same file twice has the same one
+        const cid =
+          [...stored].find(([, old]) => b64(old) === b64(bytes))?.[0] ??
+          `bafy-test-picture${stored.size || ""}`;
+        stored.set(cid, bytes);
         return Response.json({
           blob: {
             $type: "blob",
-            ref: { $link: "bafy-test-picture" },
+            ref: { $link: cid },
             mimeType: request.headers.get("content-type"),
             size: bytes.length,
           },
@@ -211,7 +247,9 @@ async function fixture(
         if (data.collection === LISTING_COLLECTION) listings.push(data.record);
         else {
           assertEquals(data.collection, PROFILE_COLLECTION);
+          await new Promise((resolve) => setTimeout(resolve, 5));
           profile.current = data.record;
+          server.writes += 1;
         }
         return Response.json({ ok: true });
       }
@@ -229,10 +267,19 @@ async function fixture(
       }),
     );
   };
+  const interests = (people: Value) =>
+    handle(
+      new Request(`${supabase}/functions/v1/odp-managed`, {
+        method: "POST",
+        body: JSON.stringify({ operation: "assistant-interests", key, people }),
+      }),
+    );
   try {
-    await run({ media, row, profile, listings, appProfile, audits, signOuts });
+    await run({ media, row, profile, listings, appProfile, audits, signOuts, server, interests });
   } finally {
     globalThis.fetch = originalFetch;
+    // a test may shorten the pauses, and the next one needs the real ones
+    profileLease.delaysMs = originalDelays;
     for (const [name, value] of previous) {
       if (value === undefined) Deno.env.delete(name);
       else Deno.env.set(name, value);
@@ -289,6 +336,113 @@ Deno.test("the assistant edits an existing gallery and downloads its private arc
     profile.current = null;
     const gone = await handle(new Request(address.url));
     assertEquals(gone.status, 404);
+  });
+});
+
+Deno.test(
+  "the download address is the API's public one where the functions use another",
+  async () => {
+    await fixture(async ({ media, profile }) => {
+      for (const publicUrl of ["https://api.walks.example.org", "https://api.walks.example.org/"]) {
+        Deno.env.set("ODP_PUBLIC_API_URL", publicUrl);
+        try {
+          const { url } = (await (await media("download-profile")).json()) as { url: string };
+          assertMatch(
+            url,
+            /^https:\/\/api\.walks\.example\.org\/functions\/v1\/odp-managed\?download=/,
+          );
+          // everything else, reading the archive too, goes on over the functions' own address
+          const files = unzipSync(
+            new Uint8Array(await (await handle(new Request(url))).arrayBuffer()),
+          );
+          assertEquals(
+            JSON.parse(new TextDecoder().decode(files["profile.json"])),
+            profile.current,
+          );
+        } finally {
+          Deno.env.delete("ODP_PUBLIC_API_URL");
+        }
+      }
+    });
+  },
+);
+
+const picture = (n: number) => {
+  const png = new Uint8Array(25);
+  const header = new DataView(png.buffer);
+  header.setUint32(0, 0x89504e47);
+  header.setUint32(16, 128);
+  header.setUint32(20, 128);
+  png[24] = n;
+  return `data:image/png;base64,${b64(png)}`;
+};
+const cids = (profile: { current: Value | null }) =>
+  ((profile.current?.images ?? []) as Value[]).map(
+    (item) => ((item.image as Value).ref as Value).$link,
+  );
+
+Deno.test("pictures added at the same time are all kept", async () => {
+  await fixture(async ({ media, profile, server }) => {
+    const answers = await Promise.all(
+      [1, 2, 3].map((n) => media("add-picture", { source: picture(n) })),
+    );
+    assertEquals(
+      answers.map(({ status }) => status),
+      [200, 200, 200],
+    );
+    assertEquals(cids(profile).length, 3);
+    assertEquals(new Set(cids(profile)).size, 3);
+    assertEquals(server.lease, null);
+  });
+});
+
+Deno.test("a saved picture is a success even when Browse cannot follow yet", async () => {
+  await fixture(async ({ media, profile, server, audits }) => {
+    server.refresh = () => Response.json({ error: "Your profile is updating." }, { status: 409 });
+    const added = await media("add-picture", { source: picture(1) });
+    assertEquals([added.status, (await added.json()).pictures.length], [200, 1]);
+    // an assistant that asks again anyway, after a lost answer say, does not double it
+    assertEquals((await media("add-picture", { source: picture(1) })).status, 200);
+    assertEquals([cids(profile).length, server.writes], [1, 1]);
+    assertEquals(audits, ["add-picture:succeeded", "add-picture:succeeded"]);
+  });
+});
+
+Deno.test(
+  "while somebody else changes the profile nothing is written, and the assistant may ask again",
+  async () => {
+    await fixture(async ({ media, profile, server, interests }) => {
+      server.lease = "somebody else";
+      profileLease.delaysMs = [1, 1];
+      const refused = await media("add-picture", { source: picture(1) });
+      assertEquals([refused.status, (await refused.json()).code], [409, "try_again"]);
+      const tags = await interests([] as unknown as Value);
+      assertEquals([tags.status, (await tags.json()).code], [409, "try_again"]);
+      assertEquals([cids(profile), server.writes, server.lease], [[], 0, "somebody else"]);
+    });
+  },
+);
+
+Deno.test("interests and a picture changed at the same time are both kept", async () => {
+  await fixture(async ({ media, profile, interests }) => {
+    profile.current = {
+      $type: PROFILE_COLLECTION,
+      people: [{ memberKey: "fay", name: "Fay", interests: [{ value: "tea" }] }],
+    };
+    const [tags, added] = await Promise.all([
+      interests([
+        { memberKey: "fay", previous: ["tea"], interests: ["tea", "chess"] },
+      ] as unknown as Value),
+      media("add-picture", { source: picture(1) }),
+    ]);
+    // saved in the account: the copy here follows with the next refresh when it cannot at once
+    assertEquals([tags.status, added.status], [200, 200]);
+    assertEquals(cids(profile).length, 1);
+    const [fay] = profile.current?.people as { interests: Value[] }[];
+    assertEquals(
+      fay?.interests.map(({ value }) => value),
+      ["tea", "chess"],
+    );
   });
 });
 

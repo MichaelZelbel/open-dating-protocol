@@ -36,6 +36,10 @@ member wrote anything there in between, it stops and asks for a new export. It n
 wrote at the new home unless it is told to destroy exactly that (`--overwrite-destination`). If the new home fails, `switch-back`
 gives the identity the entry it had before the move, signed with the member's recovery key, as long as the old account exists.
 
+**If the old home dies on the way.** After the identity has moved, `run` finishes the move from the export. Before that, a move
+is still possible once the export and the account at the new home are there: `switch-identity --source-gone`, then `run`. What
+the member wrote at the old home after the export is lost then, so the operator has to say it with that option.
+
 ## What has been proven
 
 The sequence was exercised
@@ -110,7 +114,8 @@ version of this page put it before; on the real server that fails.
    It starts deactivated. Import the public CAR with `com.atproto.repo.importRepo`
    (this works while deactivated) and upload the files that
    `com.atproto.repo.listMissingBlobs` names.
-3. Compare the revisions with the source again, and export again if one differs. Ask the destination for `com.atproto.identity.getRecommendedDidCredentials`.
+3. Compare the revisions with the source again, and export again if one differs. Compare the size of each saved blob with
+   `blobUploadLimit` in the destination's `com.atproto.server.describeServer`: a larger one would be missing after the move. Ask the destination for `com.atproto.identity.getRecommendedDidCredentials`.
    With the user's independent recovery private key, sign a PLC operation that
    changes the PDS service endpoint, the handle and the signing/KEM verification
    methods to the destination values. Keep the user's recovery public key first in
@@ -131,8 +136,9 @@ version of this page put it before; on the real server that fails.
    the source once more. Only then deactivate the
    source with `com.atproto.server.deactivateAccount`.
 
-This is a migration procedure, not an automatic backup. The live ODP PDS has
-daily local backups, but an encrypted off-host restore has not been proven.
+This is a migration procedure, not an automatic backup. Each live home makes
+a daily local backup and sends an encrypted copy of it to another server. Such a copy was decrypted and checked, but
+starting a whole home from one on a new server has not been proven.
 The [Spaces beta notice](https://atproto.com/blog/getting-ready-for-the-spaces-public-beta)
 warned that alpha data may not migrate smoothly to the beta, so moving a home
 from the alpha to the beta is an account migration, not an upgrade in place, and it must

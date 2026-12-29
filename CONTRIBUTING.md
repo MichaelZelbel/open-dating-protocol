@@ -8,6 +8,13 @@ Open an issue with the "Something is broken" form. Say what happened, what you d
 
 Everything you write in an issue or pull request is public. Take keys, passwords, tokens and real personal data out of anything you paste. A problem that someone could misuse (for example one that could expose a private profile, a photo or an account) never goes in a public issue. Write to support@opendatingprotocol.com instead. See [SECURITY.md](SECURITY.md).
 
+## Change the sample app
+
+Cherry Seed (`apps/cherry-seed/`) is copied here from the app it was made from, so a change made in that folder would be lost with
+the next copy. Found a bug in it, or want to improve it? Open an issue here and say what should be different; a patch in the
+issue is welcome. We make the change at the source, and it arrives here with the next copy. How the app is started and installed
+(`deploy/cherry-seed/`, `deploy/self-host/`) lives in this repository, so a pull request works for that.
+
 ## Propose a protocol change
 
 Open an issue first, with the "Protocol change" form, and wait for a reply before you write the change. This saves you work if the idea does not fit.

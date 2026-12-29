@@ -77,7 +77,7 @@ git -C open-dating-protocol pull
 sudo bash open-dating-protocol/deploy/self-host/install-home.sh
 ```
 
-The last command needs no flags: it finds `/root/odp-home.env` (or name your own settings file as the only argument, as on the first run). It stops before changing anything when something does not fit, for example another authority email than the home was made with. Check afterwards: `curl https://pds.example.org/xrpc/_health` and `curl https://accounts.example.org/health`.
+The last command needs no flags: it finds `/root/odp-home.env` (or name your own settings file as the only argument, as on the first run). It stops before changing anything when something does not fit: another account server name, accounts name, local port or authority email than the home was made with, or a home that still holds data of the Spaces alpha (that one is moved, not updated: [ACCOUNT-MIGRATION.md](../../docs/ACCOUNT-MIGRATION.md)). When the nightly backup is running, it says so and waits for it. Check afterwards: `curl https://pds.example.org/xrpc/_health` and `curl https://accounts.example.org/health`.
 
 ### Remove a home
 

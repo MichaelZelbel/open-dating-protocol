@@ -511,7 +511,8 @@ async function readFromCurrentHome(app, member) {
     return Buffer.from(await response.arrayBuffer())
   }
   assert.deepEqual(await blob(profile.images[0].image.ref.$link), png)
-  assert.deepEqual(await blob(profile.videos[0].video.ref.$link), mp4)
+  if (member.lostVideo) assert.equal(profile.videos, undefined)
+  else assert.deepEqual(await blob(profile.videos[0].video.ref.$link), mp4)
   return { home, profile, listing }
 }
 
@@ -766,13 +767,23 @@ try {
   pass('an unfinished takeover for Ash on home C was undone: her identity has its old signing key again, the half-made account is gone, and the enrolment is active')
   // Ash's standby has no archive (as if the host had refused to give one): her takeover must still restore every record.
   fs.rmSync(path.join(copyDir(homeC, ash.did), 'space.star'), { force: true })
-  const planAsh = await operator(homeC, 'run', ash.did)
+  // One file of the copy goes bad on the disk, and the home it could be fetched from again is gone.
+  const lost = ash.profile.videos[0].video.ref.$link
+  fs.writeFileSync(path.join(copyDir(homeC, ash.did), 'blobs', lost), mp4.subarray(1))
+  const stopped = await operator(homeC, 'run', ash.did)
+  assert.equal(stopped.status, 1, stopped.stdout)
+  assert(stopped.stderr.includes('is damaged') && stopped.stderr.includes(`run ${ash.did} --skip-media ${lost}`), stopped.stderr)
+  assert.equal(await signingKey(ash.did), ashSigningKey)
+  pass('a damaged video in Ash\'s copy stopped the takeover before anything changed outside the standby, and the message named the file and the command to go on without it')
+  const planAsh = await operator(homeC, 'run', ash.did, '--skip-media', lost)
   assert.equal(planAsh.status, 0, planAsh.stderr)
   assert.match(planAsh.stdout, /"imported": false/)
   assert.match(planAsh.stdout, /"removed": 0/)
   assert.match(planAsh.stdout, /"records": 2/)
   assert.match(planAsh.stdout, /"memberEmail": "none"/)
   assert.match(planAsh.stdout, /"restored": false/)
+  assert.match(planAsh.stdout, new RegExp(`"skippedMedia": \\[\\s*\\{\\s*"cid": "${lost}"`))
+  ash.lostVideo = true
   pass('takeover ran on B for River (the Space archive imported in one step; an old archive that held one extra record had it removed again) and on C for Ash (no archive: every record written one by one)')
 
   step('9. After the takeover')
@@ -825,7 +836,7 @@ try {
   const ashResult = await fetchTakeover(homeC.svc, ash.did, ash.delivery.get('c').privateJwk, { intimate: intimateKey.privateJwk })
   for (const app of apps) assert.equal((await readFromCurrentHome(app, ash)).home, homeC)
   assert.equal(ashResult.sealed.intimate.toString(), intimate)
-  pass('Ash, who had switched to C, is served by home C after the same takeover')
+  pass('Ash, who had switched to C, is served by home C after the same takeover, with everything but the damaged video')
 
   step('10. The reader protocol on the beta (docs/STANDBY-HOME.md, open points 1, 3 and 4)')
   const { data: ashDoc } = await json(`http://plc:3000/${ash.did}`)

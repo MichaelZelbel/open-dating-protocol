@@ -1,7 +1,7 @@
 // The member's own profile Space, as only this browser may change it (issue #331): the Space is made
 // when the account has none, and this app is added to the list of apps that may show the profile.
 // Whatever the member shares with other apps stays as it is.
-import { CHERISHLY_CLIENT_URI, SpaceError, type DatingSpace, type SpaceTransport } from "./space";
+import { SpaceError, type DatingSpace, type SpaceTransport } from "./space";
 import { matchesListingTarget, SPACE_TYPE } from "../space-address";
 import { chatSpaceUri } from "../../../supabase/functions/_shared/chat-copies";
 
@@ -92,12 +92,8 @@ type OwnConnection = { did: string; space: DatingSpace; request: SpaceTransport 
 /** Takes this app's listing out of the member's own account. The profile stays theirs. */
 export async function removeOurListing({ did, space }: OwnConnection): Promise<void> {
   const target = `${spaceOf(did)}/${did}/com.opendatingprotocol.profile/self`;
-  for (const { rkey, value } of await space.listRecords(did, "com.opendatingprotocol.listing"))
-    if (
-      value["createdBy"] === CHERISHLY_CLIENT_URI &&
-      matchesListingTarget(value["profile"], target)
-    )
-      await space.deleteListing(did, rkey);
+  for (const { rkey, value } of await space.ownListings(did))
+    if (matchesListingTarget(value["profile"], target)) await space.deleteListing(did, rkey);
 }
 
 /** Takes this app off the list of apps that may show the profile; the other apps keep their place. */

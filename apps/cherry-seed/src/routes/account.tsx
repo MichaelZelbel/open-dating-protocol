@@ -1,6 +1,9 @@
 import { appName, PROVIDER_LABEL, type SignInProvider } from "@/config/settings";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { TryAgain } from "@/components/CouldNotReach";
+import { Confirm } from "@/components/Confirm";
+import { openerProps } from "@/components/confirm-focus";
 import { Portrait } from "@/components/ListingCard";
 import {
   myBlocks,
@@ -20,6 +23,7 @@ import { LeaveOrDelete } from "@/components/LeaveOrDelete";
 import { OwnAccountSettings } from "@/components/OwnAccount";
 import { ProfileHomeSettings } from "@/components/ProfileHomeSettings";
 import { plainText } from "@/lib/plain";
+import { useProfileLinked, type ProfileLink } from "@/lib/cherishly/use-profile-link";
 import {
   ago,
   householdSummary,
@@ -35,6 +39,7 @@ import { householdOfPerson, mandateOf, profileOf } from "@/protocol/ops";
 import { activityDoorLabel, isLive } from "@/protocol/rules";
 import type { Household, Listing, Mandate, State } from "@/protocol/types";
 import { useDemo, useRequireSignIn, type Me } from "@/state/demo";
+import { StillLoading } from "@/components/StillLoading";
 
 export const Route = createFileRoute("/account")({
   head: () => ({
@@ -117,13 +122,16 @@ function ProfileState({
   now,
   held,
   reading,
+  linked,
 }: {
   l: Listing;
   now: Date;
   held?: boolean;
   reading?: boolean;
+  /** whether the profile has its link to the member's own account */
+  linked?: ProfileLink;
 }) {
-  const on = isLive(l, now) && !held && !reading;
+  const on = isLive(l, now) && !held && !reading && linked === true;
   return (
     <p className="pl-what">
       <span className={`pl-state ${on ? "pl-state-on" : ""}`}>
@@ -131,11 +139,15 @@ function ProfileState({
           ? "Hidden from Browse"
           : held
             ? "Hidden while we look at it"
-            : reading
+            : reading || linked === false
               ? "Not in Browse yet"
-              : on
-                ? "Visible in Browse"
-                : "Its time window is over"}
+              : linked === null
+                ? "Checking Browse"
+                : linked === "failed"
+                  ? "Browse could not be checked. Trying again."
+                  : on
+                    ? "Visible in Browse"
+                    : "Its time window is over"}
       </span>
     </p>
   );
@@ -150,9 +162,7 @@ export function Account() {
         <header className="pl-pagehead">
           <h1>Your account</h1>
         </header>
-        <div className="pl-loading" aria-busy="true">
-          <p>Loading your account&hellip;</p>
-        </div>
+        <StillLoading heading="h2">Loading your account&hellip;</StillLoading>
       </main>
     );
   }
@@ -191,12 +201,35 @@ export function AssistantWaitsForProfile() {
   );
 }
 
-function BlockedSection() {
+export function BlockedSection() {
   const { notify, reload } = useDemo();
   const [list, setList] = useState<Blocked[] | null>(null);
-  useEffect(() => {
-    void myBlocks().then((r) => setList(r.ok ? r.blocks : []));
+  const [failed, setFailed] = useState(false);
+  // the profile that is being unblocked right now
+  const [busy, setBusy] = useState("");
+  const read = useCallback(async () => {
+    const r = await myBlocks();
+    setFailed(!r.ok);
+    if (r.ok) setList(r.blocks);
   }, []);
+  useEffect(() => void read(), [read]);
+  const unblock = async (b: Blocked) => {
+    setBusy(b.household_id);
+    const r = await unblockHousehold(b.household_id);
+    setBusy("");
+    if (!r.ok) return notify(r.error, "stays");
+    setList((l) => (l ?? []).filter((x) => x.household_id !== b.household_id));
+    await reload();
+    notify(`${b.display_name} is unblocked.`);
+  };
+  if (failed && !list)
+    return (
+      <section className="pl-section" aria-labelledby="blocked">
+        <h2 id="blocked">Blocked</h2>
+        <p role="alert">We could not load the profiles you blocked. They are still blocked.</p>
+        <TryAgain small retry={read} />
+      </section>
+    );
   if (!list || list.length === 0) return null;
   return (
     <section className="pl-section" aria-labelledby="blocked">
@@ -213,16 +246,11 @@ function BlockedSection() {
             <button
               type="button"
               className="pl-btn pl-btn-ghost pl-btn-sm"
-              onClick={() =>
-                void unblockHousehold(b.household_id).then(async (r) => {
-                  if (!r.ok) return notify(r.error);
-                  setList((l) => (l ?? []).filter((x) => x.household_id !== b.household_id));
-                  await reload();
-                  notify(`${b.display_name} is unblocked.`);
-                })
-              }
+              disabled={Boolean(busy)}
+              onClick={() => void unblock(b)}
             >
-              Unblock
+              {busy === b.household_id ? "Unblocking\u2026" : "Unblock"}{" "}
+              <span className="pl-sr">{b.display_name}</span>
             </button>
           </li>
         ))}
@@ -237,6 +265,7 @@ function AccountOf({ state, me, h }: { state: State; me: Me; h: Household }) {
   const profile = profileOf(state, h.id);
   const activity = state.activity.filter((a) => a.household_id === h.id).slice(0, 8);
   const mandate = mandateOf(state, me.person_id);
+  const linked = useProfileLinked(h.id);
 
   const [invites, setInvites] = useState<{ person_id: string; name: string; token: string }[]>([]);
   const pendingCount = h.people.filter((p) => !p.joined).length;
@@ -256,7 +285,7 @@ function AccountOf({ state, me, h }: { state: State; me: Me; h: Household }) {
 
   const copy = (text: string, done: string) => {
     void copyText(text).then((ok) =>
-      notify(ok ? done : "Copy did not work here. Select the text instead."),
+      ok ? notify(done) : notify("Copy did not work here. Select the text instead.", "stays"),
     );
   };
 
@@ -288,6 +317,7 @@ function AccountOf({ state, me, h }: { state: State; me: Me; h: Household }) {
                 now={now}
                 held={Boolean(me?.held)}
                 reading={Boolean(me?.reading)}
+                linked={linked}
               />
             ) : null}
             {h.about ? <p className="pl-about">{h.about}</p> : null}
@@ -304,7 +334,7 @@ function AccountOf({ state, me, h }: { state: State; me: Me; h: Household }) {
                       className="pl-btn pl-btn-ghost pl-btn-sm"
                       onClick={() => {
                         const r = run({ type: "removeListing", listing_id: profile.id });
-                        if (!r.ok) notify(r.error);
+                        if (!r.ok) notify(r.error, "stays");
                       }}
                     >
                       Hide from Browse
@@ -315,7 +345,7 @@ function AccountOf({ state, me, h }: { state: State; me: Me; h: Household }) {
                       className="pl-btn pl-btn-ghost pl-btn-sm"
                       onClick={() => {
                         const r = run({ type: "turnBackOn", listing_id: profile.id });
-                        if (!r.ok) notify(r.error);
+                        if (!r.ok) notify(r.error, "stays");
                       }}
                     >
                       Show in Browse again
@@ -356,9 +386,9 @@ function AccountOf({ state, me, h }: { state: State; me: Me; h: Household }) {
                         <div className="pl-details-body">
                           <p className="pl-fine">
                             Not needed: you can do everything for your profile. If {p.name} would
-                            like to answer and write too, send this personal link. It works once. With a login,{" "}
-                            {p.name} can read all the chats of your profile, also earlier ones from
-                            another app.
+                            like to answer and write too, send this personal link. It works once.
+                            With a login, {p.name} can read all the chats of your profile, also
+                            earlier ones from another app.
                           </p>
                           <div className="pl-copyrow">
                             <code>{link}</code>
@@ -426,6 +456,9 @@ function ListingSummary({ l }: { l: Listing }) {
   );
 }
 
+/** The most likes a day anybody may allow, as the server keeps it. */
+const LIKES_PER_DAY_MOST = 50;
+
 // Where date likes exist, the reply switch also names the third answer to one.
 const ANSWER_WITH_FRIENDS =
   "Yes, yes as friends, or not this time. A yes is a match and starts a chat.";
@@ -442,7 +475,7 @@ function AssistantSection({ me, mandate }: { me: Me; mandate: Mandate }) {
   const make = () => {
     setConfirm(false);
     void rotateKey().then((r) => {
-      if (!r.ok) return notify(r.error);
+      if (!r.ok) return notify(r.error, "stays");
       setFresh(r.key);
       void reload();
     });
@@ -478,6 +511,7 @@ function AssistantSection({ me, mandate }: { me: Me; mandate: Mandate }) {
               type="button"
               className="pl-btn pl-btn-ghost"
               aria-label="One like fewer per day"
+              disabled={mandate.likes_per_day <= 0}
               onClick={() => run({ type: "setMandate", likes_per_day: mandate.likes_per_day - 1 })}
             >
               &minus;
@@ -489,6 +523,7 @@ function AssistantSection({ me, mandate }: { me: Me; mandate: Mandate }) {
               type="button"
               className="pl-btn pl-btn-ghost"
               aria-label="One like more per day"
+              disabled={mandate.likes_per_day >= LIKES_PER_DAY_MOST}
               onClick={() => run({ type: "setMandate", likes_per_day: mandate.likes_per_day + 1 })}
             >
               +
@@ -512,9 +547,9 @@ function AssistantSection({ me, mandate }: { me: Me; mandate: Mandate }) {
                 className="pl-btn pl-btn-ghost pl-btn-sm"
                 onClick={() =>
                   void copyText(address).then((ok) =>
-                    notify(
-                      ok ? "Address copied." : "Copy did not work here. Select the text instead.",
-                    ),
+                    ok
+                      ? notify("Address copied.")
+                      : notify("Copy did not work here. Select the text instead.", "stays"),
                   )
                 }
               >
@@ -529,35 +564,33 @@ function AssistantSection({ me, mandate }: { me: Me; mandate: Mandate }) {
           </p>
         ) : (
           <p>
-            Create an address and give it to your assistant. It speaks MCP over HTTP and acts for
-            you on the same profiles you see here.
+            Create an address and give it to your assistant. With it, your assistant can act for you
+            on the same profiles you see here.
           </p>
         )}
         {confirm ? (
-          <div className="pl-row">
-            <button type="button" className="pl-btn pl-btn-danger pl-btn-sm" onClick={make}>
-              Yes, replace it
-            </button>
-            <button
-              type="button"
-              className="pl-btn pl-btn-ghost pl-btn-sm"
-              onClick={() => setConfirm(false)}
-            >
-              Keep the old one
-            </button>
-          </div>
+          <Confirm
+            openerKey="assistant-address"
+            question="Make a new address? The old one stops working at once."
+            yes="Yes, replace it"
+            no="Keep the old one"
+            onYes={make}
+            onNo={() => setConfirm(false)}
+          />
         ) : (
           <button
             type="button"
             className="pl-btn pl-btn-ghost pl-btn-sm"
+            {...openerProps("assistant-address")}
             onClick={() => (me.has_assistant_key || fresh ? setConfirm(true) : make())}
           >
             {me.has_assistant_key || fresh ? "Create a new address" : "Create my address"}
           </button>
         )}
         <p className="pl-fine">
-          Also accepted as a header: <code>Authorization: Bearer</code> and the part after{" "}
-          <code>key=</code>.{" "}
+          If your assistant asks for a key, use the part of the address after <code>key=</code>. If
+          it asks for a header, use the name <code>Authorization</code> and the value{" "}
+          <code>Bearer</code>, a space, and then the key.{" "}
           <Link to="/protocol" hash="connect">
             How to connect one
           </Link>
@@ -611,7 +644,7 @@ function EmailSwitch({ me }: { me: Me }) {
             void setEmailNotifications(on).then(async (r) => {
               if (!r.ok) {
                 setEmails(!on);
-                return notify(r.error);
+                return notify(r.error, "stays");
               }
               await reload();
               notify(on ? "Emails are on." : "Emails are off.");
@@ -654,11 +687,12 @@ export function AccountSection({
     const res = await fn();
     setBusy(false);
     if (!res.ok) {
-      notify(res.error);
+      notify(res.error, "stays");
       return res;
     }
     await reload();
-    notify("warning" in res && typeof res.warning === "string" ? res.warning : text);
+    if ("warning" in res && typeof res.warning === "string") notify(res.warning, "stays");
+    else notify(text);
     void navigate({ to: "/" });
     return res;
   };
