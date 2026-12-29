@@ -2,6 +2,7 @@ import copy
 import base64
 import hashlib
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -164,6 +165,17 @@ class DraftRecordTests(unittest.TestCase):
         self.profile.validate({"$type": "com.opendatingprotocol.profile", "kind": "single",
                                "displayName": "Example: Kit", "example": True,
                                "people": [{"name": "Kit"}]})
+
+    def test_the_shared_words_are_the_words_the_sample_app_writes(self):
+        # Cherry Seed keeps a word as `talk_flirt` and writes it into a record as `talk-flirt`.
+        spec = (ROOT / "spec/PROTOCOL.md").read_text(encoding="utf-8")
+        app = (ROOT / "apps/cherry-seed/src/protocol/actions.ts").read_text(encoding="utf-8")
+        for field, name in (("where", "place"), ("openTo", "openTo"), ("coupleMix", "mix")):
+            row = re.search(rf"^\| `{field}` \| (.+) \|$", spec, re.M).group(1)
+            words = re.search(rf"^const {name} = z\.enum\(\[(.+?)\]\)", app, re.M | re.S).group(1)
+            with self.subTest(field=field):
+                self.assertEqual(sorted(re.findall(r"`([^`]+)`", row)),
+                                 sorted(word.replace("_", "-") for word in re.findall(r'"([^"]+)"', words)))
 
     def test_every_demo_fixture_is_marked_and_named_as_an_example(self):
         for item in DEMO_FIXTURES["accounts"]:
