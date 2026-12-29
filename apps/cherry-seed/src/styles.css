@@ -1545,10 +1545,12 @@ video.pl-media-item {
 }
 
 /* likes */
+/* The line is drawn inside the row, so the chosen tab's mark covers it without standing out of the row: a tab one
+   pixel lower than the row gave it a scroll bar of its own wherever scroll bars are always shown (Windows). */
 .pl-tabs-row {
   display: flex;
   gap: var(--space-2);
-  border-bottom: 1px solid var(--line);
+  box-shadow: inset 0 -1px 0 var(--line);
   margin-bottom: var(--space-5);
   overflow-x: auto;
 }
@@ -1565,7 +1567,6 @@ video.pl-media-item {
   font: 700 1rem/1 var(--font-sans);
   cursor: pointer;
   white-space: nowrap;
-  margin-bottom: -1px;
 }
 .pl-tabs-row button[aria-selected="true"] {
   color: var(--ink);
@@ -2937,7 +2938,6 @@ video.pl-media-item {
   font: 700 1rem/1 var(--font-sans);
   text-decoration: none;
   white-space: nowrap;
-  margin-bottom: -1px;
 }
 .pl-tabs-row a[aria-selected="true"] {
   color: var(--ink);

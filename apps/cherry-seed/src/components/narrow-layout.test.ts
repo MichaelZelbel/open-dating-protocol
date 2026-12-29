@@ -20,3 +20,15 @@ describe("narrow phones", () => {
     );
   });
 });
+
+// Windows always shows scroll bars: a tab one pixel lower than its row gave the sign-in page's two tabs a
+// scroll bar of their own.
+describe("a row of tabs", () => {
+  it("scrolls sideways only, because no tab stands out of the row", () => {
+    const rules = [...css.matchAll(/\.pl-tabs-row(?: (?:a|button))? \{([^}]*)\}/g)].map(
+      (m) => m[1],
+    );
+    expect(rules.length).toBeGreaterThanOrEqual(3);
+    for (const rule of rules) expect(rule).not.toMatch(/margin-bottom:\s*-\d/);
+  });
+});

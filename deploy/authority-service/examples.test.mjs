@@ -9,6 +9,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import test from 'node:test'
+import {spawnSync} from 'node:child_process'
 import {createHash, randomUUID} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import {DatabaseSync} from 'node:sqlite'
@@ -634,4 +635,10 @@ test('each example gets its own deterministic abstract image and listing key', a
   const keys=examples.EXAMPLE_IDS.map(examples.listingKey)
   assert.equal(new Set(keys).size,10)
   assert.ok(keys.every(key=>key.length===13&&/^[234567a-z]{13}$/.test(key)))
+})
+
+test('a script that only loads the loader does not start it, whatever its first argument is',()=>{
+  const load=`import ${JSON.stringify(new URL('./examples.mjs',import.meta.url).href)}; console.log('loaded')`
+  const run=spawnSync(process.execPath,['--input-type=module','-e',load,'No such file'],{encoding:'utf8'})
+  assert.equal(run.stdout.trim(),'loaded',run.stderr)
 })

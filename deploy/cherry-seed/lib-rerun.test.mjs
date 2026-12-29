@@ -115,7 +115,7 @@ test('the command works when the checkout is reached through a link', { skip: pr
 })
 
 test('a script that only loads one of the commands does not start it, whatever its first argument is', () => {
-  for (const script of ['lib.mjs', 'instance-tools.mjs', 'send-mail.mjs', '../authority-service/examples.mjs']) {
+  for (const script of ['lib.mjs', 'instance-tools.mjs', 'send-mail.mjs']) {
     const load = `import ${JSON.stringify(new URL(script, import.meta.url).href)}; console.log('loaded')`
     const run = spawnSync(process.execPath, ['--input-type=module', '-e', load, 'No such file'], { encoding: 'utf8' })
     assert.equal(run.stdout.trim(), 'loaded', `${script}: ${run.stderr}`)
